@@ -1,5 +1,41 @@
 # History
 
+## [0.96.12] - 2026-12-05
+
+ROI (`fpv.roiEnabled`) no longer overruns the bitrate target. A negative
+`fpv.roiQp` is now programmed as coarser edges instead of a sharper centre.
+From henkwiedig/waybeam_venc `2898918` (Henk Wiedig).
+
+- **The cause.** ROI deltas are relative to the frame QP the rate controller
+  picks. A centre discount made CBR raise the frame QP to pay for it, and once
+  `frame QP + |roiQp|` passed 51 the frame QP pinned there. Henk's bench,
+  CV610 OS02K10 1080p100, `roiQp -20`, 1000 kbps target: **~25 Mbit/s
+  delivered (25x), every frame at QP 51**.
+- **Every delta is lifted by `|roiQp|`.** The innermost band is programmed
+  at 0, the outer bands at `|roiQp|` minus their taper, and a new full-frame
+  region at index 0 puts the rest of the frame at `+|roiQp|`
+  (`roiSteps + 1` regions, at most 5). The centre is still `|roiQp|`
+  sharper than the edges; CBR now lowers the frame QP instead of raising it.
+  Same bench: 98-100% of target at 1000, 4000, 10000 and 20000 kbps, with
+  the frame QP 2-3 lower than with ROI off (45.5 -> 42.7 at 1000 kbps,
+  33.0 -> 30.1 at 20000). `roiSteps 4` the same. Switching ROI off goes
+  straight back to target (before: ~70% for a while).
+- **Reproduced on CV610 IMX662** (1080p100, preset `sweep`, static scene,
+  `roiQp -20`, 14 s per arm). Before: 12350 kbit/s at a 1000 target and
+  12300 at a 4000 target, every frame at QP 51, and capture-to-ready one
+  frame later (23.3 ms). With the lift: 678 kbit/s at 1000 (ROI off: 713)
+  and 2391 at 4000 (ROI off: 2389), frame QP 37 -> 34.
+- Positive `roiQp` only ever raised QP and is programmed as before.
+- The overrun warning no longer blames `roiQp`, since ROI cannot cause it now.
+- The success log line shows what is programmed:
+  `qp=-20 (centre +0, edges +20)`.
+- The full-frame region is 32-px aligned like the bands, so the bottom 24
+  rows of a 1080-row frame stay at delta 0.
+- Shared code, so Star6E and Maruko get the same region layout. Only CV610
+  has been run on hardware; the SigmaStar parts accept relative deltas of
+  0 and +20 per the SDK range, but that is not device-verified.
+- No API change: same fields, same range, same defaults (ROI ships off).
+
 ## [0.96.11] - 2026-12-05
 
 CV610: an IDR request restarts the rate control from the last P-frame's QP.
