@@ -582,7 +582,12 @@ static td_s32 cmos_set_image_mode(ot_vi_pipe vi_pipe, const ot_isp_cmos_sns_imag
 					  sns_image_mode->fps);
 		return TD_FAILURE;
 	}
-	if (sns_image_mode->fps > 90.0f) {
+	/* A nonzero sns_mode names the setup, and cmos_fps_set() then slows it
+	 * to the rate: a fast setup read out at a low rate (venc's 30 fps fast
+	 * readout row). 0 keeps the pick by rate. */
+	if (sns_image_mode->sns_mode != 0 && sns_image_mode->sns_mode < IMX662_MODE_BUTT) {
+		sns_state->img_mode = sns_image_mode->sns_mode;
+	} else if (sns_image_mode->fps > 90.0f) {
 		sns_state->img_mode = IMX662_SENSOR_2M_100FPS_10BIT_LINEAR_MODE;
 	} else if (sns_image_mode->fps > 60.0f) {
 		sns_state->img_mode = IMX662_SENSOR_2M_90FPS_10BIT_LINEAR_MODE;

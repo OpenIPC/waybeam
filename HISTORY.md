@@ -1,5 +1,23 @@
 # History
 
+## [0.94.0] - 2026-11-28
+
+CV610 IMX662: a 30 fps mode with the 100 fps readout, for a low bitrate that
+needs a low frame rate.
+
+- **New mode 6, "1080p30 RAW10 fast readout":** the 100 fps setup, VMAX
+  stretched to 30, like modes 4 and 5. The row names that setup
+  (`sns_mode` 3) and the IMX662 plugin now honours a nonzero `sns_mode`; by
+  rate alone it would take its 30 fps setup. Rows with `sns_mode` 0 pick as
+  before.
+- **Why:** at about 4 Mbit/s a frame still needs about 10 datagrams for FEC,
+  which means about 30 fps. Measured on the bench CV610 at 720p, 4000 kbit/s,
+  FEC on, 6 slices: capture to frame end 9.9 ms (max 10.1) against 29.9 ms
+  for mode 0, 30.0 fps (ISP interrupt gap 33.3 ms), 14.9 datagrams a frame
+  of which 2.5 parity, 0 drops; 720p94 on the same build 9.8 ms.
+- **Pinned only:** `video0.fps: 30` without `sensor.mode` still selects mode
+  0. Appended last, so pinned `sensor.mode` 0–5 keep their meaning.
+
 ## [0.93.0] - 2026-11-25
 
 CV610 IMX662: a 94 fps sensor mode, the measured best rate for a 100 Hz VRR
