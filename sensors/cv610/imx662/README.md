@@ -7,7 +7,9 @@ MIPI lanes.
 Verified full-frame modes are 1920x1080 at 30 and 60 fps in RAW12, and 90
 and 100 fps in RAW10. The 100 fps mode runs on a 27 MHz sensor clock and the
 others on 37.125 MHz; the daemon sets it per mode through the sys_config's
-`sns0_clk_hz` (`drivers/cv610/`).
+`sns0_clk_hz` (`drivers/cv610/`). The plugin picks its mode from the rate,
+unless the daemon's mode row names one in `sns_mode`: venc's 95, 94 and 50 fps
+rows are the 100 fps mode with a longer frame, on its 27 MHz clock.
 
 Build it with the same public OpenHisilicon headers and OpenIPC ARMv7 musl
 toolchain as the daemon:

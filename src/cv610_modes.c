@@ -3,16 +3,16 @@
 #include <stdlib.h>
 #include <strings.h>
 
-/* ---- IMX662: 1920x1080, six rates ----------------------------------------
+/* ---- IMX662: 1920x1080, seven rates --------------------------------------
  *
- * All six entries are hardware-verified on the IMX662 bring-up board.
+ * All seven entries are hardware-verified on the IMX662 bring-up board.
  *
  * The clock column is the one that bites.  The sensor keeps whatever line
  * timing it was programmed with regardless of the MCLK it is actually fed,
  * so a mismatch is silent: frames simply arrive at fps * actual / expected
  * while /fps/live and /api/v1/modes both still report the nominal rate.
  * Measured 43.6 fps for the 60 fps mode when it ran on the 100 fps mode's
- * 27 MHz clock.  Only the 100 fps setup (100, 95 and 94) takes the sensor's 24 MHz
+ * 27 MHz clock.  Only the 100 fps setup (every 27 MHz row) takes the sensor's 24 MHz
  * INCK profile overclocked to 27 MHz (INCK_SEL 0x04); the rest run 37.125 MHz.
  *
  * 95 fps is the 100 fps mode with a longer frame: the plugin takes its
@@ -20,8 +20,13 @@
  * that mode's clock, bit depth and readout.  It is for a 100 Hz VRR display,
  * where exactly 100 fps queues frames.  94 is the same stretch one step
  * further: measured on a 100 Hz FreeSync panel it is the fastest rate whose
- * every frame still gets its own refresh at 1080p.  Appended last:
- * sensor.mode indices are config and must not move. */
+ * every frame still gets its own refresh at 1080p.
+ *
+ * The 50 is that stretch to 50 fps, for a low bitrate that still needs about
+ * 10 datagrams a frame.  It names the 100 fps setup (sns_mode 3), since by
+ * rate alone the plugin would take its 60 fps setup: it keeps the 100 fps
+ * readout (frame end about 10 ms).  Appended last: sensor.mode indices are
+ * config and must not move. */
 static const Cv610SensorMode g_imx662_modes[] = {
 	{ 1920, 1080,  30, 12, 37125000u, "1080p30 RAW12", 0 },
 	{ 1920, 1080,  60, 12, 37125000u, "1080p60 RAW12", 0 },
@@ -29,6 +34,8 @@ static const Cv610SensorMode g_imx662_modes[] = {
 	{ 1920, 1080, 100, 10, 27000000u, "1080p100 RAW10", 0 },
 	{ 1920, 1080,  95, 10, 27000000u, "1080p95 RAW10", 0 },
 	{ 1920, 1080,  94, 10, 27000000u, "1080p94 RAW10", 0 },
+	/* 3: the plugin's IMX662_SENSOR_2M_100FPS_10BIT_LINEAR_MODE */
+	{ 1920, 1080,  50, 10, 27000000u, "1080p50 RAW10 fast readout", 3 },
 };
 
 /* ---- IMX335: 2592x1944 and crops, five fixed modes -----------------------

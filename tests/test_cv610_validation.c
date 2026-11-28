@@ -132,7 +132,12 @@ static int test_mode_table(void)
 		failures += expect("modes_indices_stable",
 			modes[0].fps == 30 && modes[1].fps == 60 &&
 			modes[2].fps == 90 && modes[3].fps == 100 &&
-			modes[4].fps == 95 && modes[count - 1].fps == 94);
+			modes[4].fps == 95 && modes[5].fps == 94);
+		/* The 50 names the 100 fps setup (src/cv610_modes.c). */
+		failures += expect("modes_50fps_names_100fps_setup",
+			m100 != NULL && modes[6].fps == 50 && modes[6].sns_mode == 3 &&
+			modes[6].sensor_clock_hz == m100->sensor_clock_hz &&
+			modes[6].raw_bit == m100->raw_bit);
 	}
 	return failures;
 }
@@ -200,12 +205,15 @@ static int test_mode_select(void)
 	failures += select_ok("select_auto_exact", -1, 90, 90);
 	/* Between modes rounds UP: never deliver fewer frames than asked while a
 	 * mode that can keep up exists. */
-	failures += select_ok("select_auto_rounds_up", -1, 45, 60);
+	failures += select_ok("select_auto_rounds_up", -1, 55, 60);
+	failures += select_ok("select_auto_exact_50", -1, 50, 50);
+	failures += select_ok("select_auto_rounds_up_to_50", -1, 31, 50);
 	failures += select_ok("select_auto_just_below_top", -1, 99, 100);
 	failures += select_ok("select_auto_exact_95", -1, 95, 95);
 	failures += select_ok("select_auto_exact_94", -1, 94, 94);
 	failures += select_ok("select_auto_rounds_up_to_94", -1, 91, 94);
 	failures += select_ok("select_auto_below_all", -1, 1, 30);
+	failures += select_ok("select_forced_50", 6, 100, 50);
 	/* Above every mode clamps to the FASTEST.  A literal port of SigmaStar's
 	 * sensor_mode_cost tie-break would answer 30 here, which is the wart this
 	 * table exists to pin down. */
@@ -367,13 +375,14 @@ static int test_sensor_table(void)
 		failures += expect("sns_current_imx335_2l",
 			cv610_sensor_current() == two);
 	}
-	/* Every other row is matched by size and rate, on all four lanes. */
+	/* Every other row is matched by size and rate, on all four lanes; on
+	 * IMX662 all but the 50, which names its setup. */
 	for (j = 0; j < imx335->mode_count; j++)
 		failures += expect("sns_imx335_auto_mode",
 			imx335->modes[j].sns_mode == 0);
 	for (j = 0; j < g_imx662->mode_count; j++)
 		failures += expect("sns_imx662_auto_mode",
-			g_imx662->modes[j].sns_mode == 0);
+			g_imx662->modes[j].sns_mode == 0 || j == 6);
 	for (j = 0; j < CV610_SENSOR_LANES_MAX; j++)
 		failures += expect("sns_four_lane_rows",
 			imx335->lane_id[j] == (int8_t)j &&
@@ -629,7 +638,7 @@ int main(void)
 	cfg.video0.height = 1080;
 	failures += expect_valid("cv610_reject_upscale", &cfg, 0);
 	/* A size the sensor can produce, at a rate between two modes: accepted
-	 * now, and the 60 fps mode is what runs.  Geometry is then checked
+	 * now, and the 50 fps mode is what runs.  Geometry is then checked
 	 * against THAT mode, not against the requested rate. */
 	cfg.video0.width = 1920;
 	cfg.video0.height = 1080;
