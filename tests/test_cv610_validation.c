@@ -57,10 +57,7 @@ static int test_mode_table(void)
 
 	for (i = 0; i < count; i++) {
 		m = mode_at_fps(g_imx662, modes[i].fps);
-		/* A row that names a setup may repeat an earlier row's rate: that
-		 * earlier row stays the automatic pick. */
-		failures += expect("modes_every_entry_resolves",
-			m == &modes[i] || (modes[i].sns_mode != 0 && m < &modes[i]));
+		failures += expect("modes_every_entry_resolves", m == &modes[i]);
 		failures += expect("modes_clock_set", modes[i].sensor_clock_hz != 0);
 		failures += expect("modes_raw_bit_sane",
 			modes[i].raw_bit == 10 || modes[i].raw_bit == 12);
@@ -136,12 +133,12 @@ static int test_mode_table(void)
 			modes[0].fps == 30 && modes[1].fps == 60 &&
 			modes[2].fps == 90 && modes[3].fps == 100 &&
 			modes[4].fps == 95 && modes[5].fps == 94);
-		/* The fast 30 names the 100 fps setup (plugin mode 3) and runs on
-		 * its clock and bit depth; row 0, the 30 fps setup, names none. */
-		failures += expect("modes_fast30_names_100fps_setup",
-			m100 != NULL && modes[6].fps == 30 && modes[6].sns_mode == 3 &&
+		/* The 50 names the 100 fps setup (plugin mode 3) and runs on its
+		 * clock and bit depth; by rate the plugin would take its 60. */
+		failures += expect("modes_50fps_names_100fps_setup",
+			m100 != NULL && modes[6].fps == 50 && modes[6].sns_mode == 3 &&
 			modes[6].sensor_clock_hz == m100->sensor_clock_hz &&
-			modes[6].raw_bit == m100->raw_bit && modes[0].sns_mode == 0);
+			modes[6].raw_bit == m100->raw_bit);
 	}
 	return failures;
 }
@@ -209,21 +206,15 @@ static int test_mode_select(void)
 	failures += select_ok("select_auto_exact", -1, 90, 90);
 	/* Between modes rounds UP: never deliver fewer frames than asked while a
 	 * mode that can keep up exists. */
-	failures += select_ok("select_auto_rounds_up", -1, 45, 60);
+	failures += select_ok("select_auto_rounds_up", -1, 55, 60);
+	failures += select_ok("select_auto_exact_50", -1, 50, 50);
+	failures += select_ok("select_auto_rounds_up_to_50", -1, 31, 50);
 	failures += select_ok("select_auto_just_below_top", -1, 99, 100);
 	failures += select_ok("select_auto_exact_95", -1, 95, 95);
 	failures += select_ok("select_auto_exact_94", -1, 94, 94);
 	failures += select_ok("select_auto_rounds_up_to_94", -1, 91, 94);
 	failures += select_ok("select_auto_below_all", -1, 1, 30);
-	/* The fast 30 is pinned only: an automatic 30 stays on row 0. */
-	{
-		int idx = -1;
-
-		failures += expect("select_auto_30_takes_row_0",
-			cv610_mode_select(g_imx662, -1, 30, 0, 0, &idx) ==
-			&g_imx662->modes[0] && idx == 0);
-	}
-	failures += select_ok("select_forced_fast30", 6, 30, 30);
+	failures += select_ok("select_forced_50", 6, 100, 50);
 	/* Above every mode clamps to the FASTEST.  A literal port of SigmaStar's
 	 * sensor_mode_cost tie-break would answer 30 here, which is the wart this
 	 * table exists to pin down. */
@@ -386,7 +377,7 @@ static int test_sensor_table(void)
 			cv610_sensor_current() == two);
 	}
 	/* Every other row is matched by size and rate, on all four lanes; on
-	 * IMX662 all but the fast 30, which names its setup. */
+	 * IMX662 all but the 50, which names its setup. */
 	for (j = 0; j < imx335->mode_count; j++)
 		failures += expect("sns_imx335_auto_mode",
 			imx335->modes[j].sns_mode == 0);

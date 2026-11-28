@@ -22,12 +22,11 @@
  * further: measured on a 100 Hz FreeSync panel it is the fastest rate whose
  * every frame still gets its own refresh at 1080p.
  *
- * The fast 30 is that stretch to 30 fps, for a low bitrate that still needs
- * about 10 datagrams a frame.  It names the 100 fps setup (sns_mode 3), since
- * by rate alone the plugin would take its 30 fps setup: it reads a frame out
- * in about 9 ms instead of about 29.  Pinned only: an automatic 30 fps pick
- * still takes row 0.  Appended last: sensor.mode indices are config and must
- * not move. */
+ * The 50 is that stretch to 50 fps, for a low bitrate that still needs about
+ * 10 datagrams a frame.  It names the 100 fps setup (sns_mode 3), since by
+ * rate alone the plugin would take its 60 fps setup: it keeps the 100 fps
+ * readout (frame end about 10 ms).  Appended last: sensor.mode indices are
+ * config and must not move. */
 static const Cv610SensorMode g_imx662_modes[] = {
 	{ 1920, 1080,  30, 12, 37125000u, "1080p30 RAW12", 0 },
 	{ 1920, 1080,  60, 12, 37125000u, "1080p60 RAW12", 0 },
@@ -36,7 +35,7 @@ static const Cv610SensorMode g_imx662_modes[] = {
 	{ 1920, 1080,  95, 10, 27000000u, "1080p95 RAW10", 0 },
 	{ 1920, 1080,  94, 10, 27000000u, "1080p94 RAW10", 0 },
 	/* 3: the plugin's IMX662_SENSOR_2M_100FPS_10BIT_LINEAR_MODE */
-	{ 1920, 1080,  30, 10, 27000000u, "1080p30 RAW10 fast readout", 3 },
+	{ 1920, 1080,  50, 10, 27000000u, "1080p50 RAW10 fast readout", 3 },
 };
 
 /* ---- IMX335: 2592x1944 and crops, five fixed modes -----------------------

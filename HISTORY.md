@@ -2,24 +2,26 @@
 
 ## [0.94.0] - 2026-11-28
 
-CV610 IMX662: a 30 fps mode with the 100 fps readout, for a low bitrate that
-needs a low frame rate.
+CV610 IMX662: a 50 fps mode with the 100 fps readout, for a low bitrate that
+needs a lower frame rate.
 
-- **New mode 6, "1080p30 RAW10 fast readout":** the 100 fps setup, VMAX
-  stretched to 30, like modes 4 and 5. The row names that setup
-  (`sns_mode` 3) and the IMX662 plugin now honours a nonzero `sns_mode`; by
-  rate alone it would take its 30 fps setup. Rows with `sns_mode` 0 pick as
-  before.
+- **New mode 6, "1080p50 RAW10 fast readout":** the 100 fps setup, VMAX
+  stretched to 50, like modes 4 and 5. By rate alone the plugin would take
+  its 60 fps setup, so the row names the setup (`sns_mode` 3) and the IMX662
+  plugin now honours a nonzero `sns_mode` (one past its table fails the
+  image-mode set). Rows with `sns_mode` 0 pick as before.
+- **Selection:** `video0.fps: 31`–`50` now selects mode 6; before, they ran
+  mode 1 at 60 fps. Appended last, so pinned `sensor.mode` 0–5 keep their
+  meaning.
 - **Why:** at about 4 Mbit/s a frame still needs about 10 datagrams for FEC,
-  which means about 30 fps. Measured on the bench CV610 at 720p, 4000 kbit/s,
-  FEC on, 6 slices: capture to frame end 9.9 ms (max 10.1) against 29.9 ms
-  for mode 0, 30.0 fps (ISP interrupt gap 33.3 ms), 14.9 datagrams a frame
-  of which 2.5 parity, 0 drops; 720p94 on the same build 9.8 ms.
-- **Pinned only:** `video0.fps: 30` without `sensor.mode` still selects mode
-  0. Appended last, so pinned `sensor.mode` 0–5 keep their meaning.
+  so the frame rate comes down with the bitrate; 50 keeps the 100 fps
+  readout. Measured on the bench CV610 at 720p with FEC on, 6 slices: 50.0
+  fps (ISP interrupt gap 20.0 ms), capture to frame end 9.9 ms at 4000
+  kbit/s; 9.7 datagrams a frame at 1400 bytes and 14.3 at 900 (frame end
+  11.1 ms); 0 drops.
 - **Upgrade both files:** mode 6 needs this release's
   `/usr/lib/cv610/libsns_imx662.so` as well as the binary. An older plugin
-  ignores `sns_mode` and takes its 30 fps setup (RAW12, 37.125 MHz) while
+  ignores `sns_mode` and takes its 60 fps setup (RAW12, 37.125 MHz) while
   venc feeds 27 MHz and RAW10: no error, wrong frames. A PQ .bin whose
   stored pub attributes carry an `sns_mode` past the plugin's table now
   fails the image-mode set instead of being ignored.
