@@ -133,8 +133,7 @@ static int test_mode_table(void)
 			modes[0].fps == 30 && modes[1].fps == 60 &&
 			modes[2].fps == 90 && modes[3].fps == 100 &&
 			modes[4].fps == 95 && modes[5].fps == 94);
-		/* The 50 names the 100 fps setup (plugin mode 3) and runs on its
-		 * clock and bit depth; by rate the plugin would take its 60. */
+		/* The 50 names the 100 fps setup (src/cv610_modes.c). */
 		failures += expect("modes_50fps_names_100fps_setup",
 			m100 != NULL && modes[6].fps == 50 && modes[6].sns_mode == 3 &&
 			modes[6].sensor_clock_hz == m100->sensor_clock_hz &&
