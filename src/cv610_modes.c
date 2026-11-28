@@ -12,7 +12,7 @@
  * so a mismatch is silent: frames simply arrive at fps * actual / expected
  * while /fps/live and /api/v1/modes both still report the nominal rate.
  * Measured 43.6 fps for the 60 fps mode when it ran on the 100 fps mode's
- * 27 MHz clock.  Only the 100 fps setup (100, 95, 94 and the fast 30) takes the sensor's 24 MHz
+ * 27 MHz clock.  Only the 100 fps setup (every 27 MHz row) takes the sensor's 24 MHz
  * INCK profile overclocked to 27 MHz (INCK_SEL 0x04); the rest run 37.125 MHz.
  *
  * 95 fps is the 100 fps mode with a longer frame: the plugin takes its
@@ -35,6 +35,7 @@ static const Cv610SensorMode g_imx662_modes[] = {
 	{ 1920, 1080, 100, 10, 27000000u, "1080p100 RAW10", 0 },
 	{ 1920, 1080,  95, 10, 27000000u, "1080p95 RAW10", 0 },
 	{ 1920, 1080,  94, 10, 27000000u, "1080p94 RAW10", 0 },
+	/* 3: the plugin's IMX662_SENSOR_2M_100FPS_10BIT_LINEAR_MODE */
 	{ 1920, 1080,  30, 10, 27000000u, "1080p30 RAW10 fast readout", 3 },
 };
 

@@ -582,10 +582,12 @@ static td_s32 cmos_set_image_mode(ot_vi_pipe vi_pipe, const ot_isp_cmos_sns_imag
 					  sns_image_mode->fps);
 		return TD_FAILURE;
 	}
-	/* A nonzero sns_mode names the setup, and cmos_fps_set() then slows it
-	 * to the rate: a fast setup read out at a low rate (venc's 30 fps fast
-	 * readout row). 0 keeps the pick by rate. */
-	if (sns_image_mode->sns_mode != 0 && sns_image_mode->sns_mode < IMX662_MODE_BUTT) {
+	/* A nonzero sns_mode names the setup; cmos_fps_set() slows it to the rate. */
+	if (sns_image_mode->sns_mode >= IMX662_MODE_BUTT) {
+		isp_err_trace("IMX662: unsupported sns_mode %u\n", sns_image_mode->sns_mode);
+		return TD_FAILURE;
+	}
+	if (sns_image_mode->sns_mode != 0) {
 		sns_state->img_mode = sns_image_mode->sns_mode;
 	} else if (sns_image_mode->fps > 90.0f) {
 		sns_state->img_mode = IMX662_SENSOR_2M_100FPS_10BIT_LINEAR_MODE;

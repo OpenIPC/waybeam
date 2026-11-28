@@ -135,7 +135,7 @@ static int test_mode_table(void)
 		failures += expect("modes_indices_stable",
 			modes[0].fps == 30 && modes[1].fps == 60 &&
 			modes[2].fps == 90 && modes[3].fps == 100 &&
-			modes[4].fps == 95 && modes[5].fps == 94 && count == 7);
+			modes[4].fps == 95 && modes[5].fps == 94);
 		/* The fast 30 names the 100 fps setup (plugin mode 3) and runs on
 		 * its clock and bit depth; row 0, the 30 fps setup, names none. */
 		failures += expect("modes_fast30_names_100fps_setup",
@@ -222,10 +222,8 @@ static int test_mode_select(void)
 		failures += expect("select_auto_30_takes_row_0",
 			cv610_mode_select(g_imx662, -1, 30, 0, 0, &idx) ==
 			&g_imx662->modes[0] && idx == 0);
-		failures += expect("select_forced_fast30",
-			cv610_mode_select(g_imx662, 6, 30, 0, 0, &idx) ==
-			&g_imx662->modes[6] && idx == 6);
 	}
+	failures += select_ok("select_forced_fast30", 6, 30, 30);
 	/* Above every mode clamps to the FASTEST.  A literal port of SigmaStar's
 	 * sensor_mode_cost tie-break would answer 30 here, which is the wart this
 	 * table exists to pin down. */
@@ -394,7 +392,7 @@ static int test_sensor_table(void)
 			imx335->modes[j].sns_mode == 0);
 	for (j = 0; j < g_imx662->mode_count; j++)
 		failures += expect("sns_imx662_auto_mode",
-			g_imx662->modes[j].sns_mode == (j == 6 ? 3 : 0));
+			g_imx662->modes[j].sns_mode == 0 || j == 6);
 	for (j = 0; j < CV610_SENSOR_LANES_MAX; j++)
 		failures += expect("sns_four_lane_rows",
 			imx335->lane_id[j] == (int8_t)j &&

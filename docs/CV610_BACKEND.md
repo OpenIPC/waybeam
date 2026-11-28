@@ -354,10 +354,8 @@ endpoint lists is exactly what `/api/v1/set` accepts — for the sensor
 that is a slower frame of an existing plugin mode: IMX662's 95 and 94 fps
 rows are the plugin's 100 fps mode with VMAX stretched by `cmos_fps_set()`,
 so they have no plugin row of their own.  The fast 30 (index 6) is the same
-stretch to 30 fps; it names the plugin's 100 fps mode in its `sns_mode` column
-(3), because by rate alone the plugin would take its 30 fps mode.  It reads a
-frame out in about 9 ms instead of about 29, for a low bitrate that needs a
-low frame rate.  Append new rows: `sensor.mode`
+stretch to 30 fps, and names that mode in its `sns_mode` column (see
+`src/cv610_modes.c`).  Append new rows: `sensor.mode`
 indices are config.  The geometry listed by `/api/v1/modes` is what the
 sensor captures, not the encoded size.
 
@@ -368,10 +366,10 @@ request.
 
 ## Sensor clock
 
-The IMX662 runs 30/60/90 fps on a 37.125 MHz input clock and 94/95/100 fps and
-the fast 30 on
-27 MHz — the latter feeds 27 MHz while the sensor selects its 24 MHz INCK
-profile (register `0x3014 = 0x04`). The two halves must agree: the sensor
+The IMX662 runs 30/60/90 fps on a 37.125 MHz input clock and its 100 fps setup
+(100, 95, 94 and the fast 30) on 27 MHz — the latter feeds 27 MHz while the
+sensor selects its 24 MHz INCK profile (register `0x3014 = 0x04`). The two
+halves must agree: the sensor
 keeps its programmed line timing regardless, so a mismatch is silent and
 scales the rate by the clock ratio (a 60 fps mode on the 27 MHz clock
 delivers 43.6 fps, measured, while every status surface still reports 60).

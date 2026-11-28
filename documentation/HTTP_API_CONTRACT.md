@@ -1830,10 +1830,9 @@ CV610 preserves the same envelope and `selected_pad` / `selected_mode` /
 modes of the sensor `$SENSOR` names (see `docs/CV610_BACKEND.md`, "Sensor
 selection"); each entry has equal `min_fps` and `max_fps`. IMX662 lists seven,
 not in rate order: 1080p30/60 RAW12, 1080p90/100 RAW10, then 1080p95 RAW10 at
-index 4 (appended in 0.92.0), 1080p94 RAW10 at index 5 (0.93.0) and
-"1080p30 RAW10 fast readout" at index 6 (0.94.0), appended so the earlier
-indices kept their meaning. Index 6 repeats index 0's rate and is taken only
-when pinned: `video0.fps: 30` alone still selects index 0; IMX335 lists five (2592x1944p30
+index 4 (0.92.0), 1080p94 RAW10 at index 5 (0.93.0) and "1080p30 RAW10 fast
+readout" at index 6 (0.94.0, pinned only: `video0.fps: 30` selects index 0),
+appended so the earlier indices kept their meaning; IMX335 lists five (2592x1944p30
 RAW12, 1296x972p60 binned, 1080p90 crop, 2592x1944p40, 2592x1520p30 crop);
 its two-lane row `imx335_2l` lists four (2592x1944p30, p40 and p45 and a
 2560x1440p60 window, RAW10).
