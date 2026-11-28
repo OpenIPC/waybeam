@@ -1869,7 +1869,7 @@ pad — and anything else is `409`, as is a `sensor.mode` past the end of the
 list.
 
 A substituted rate is announced on the daemon's log
-(`Requested 45 fps, using 60 fps (sensor mode 1: 1080p60 RAW12)`) and is
+(`Requested 55 fps, using 60 fps (sensor mode 1: 1080p60 RAW12)`) and is
 visible over HTTP as `/api/v1/fps/live` disagreeing with
 `/api/v1/fps/config`. Neither endpoint measures anything, so that pair states
 the *intended* rate, not the delivered one. A client must not read a mode's `width` / `height` as the stream

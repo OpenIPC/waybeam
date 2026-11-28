@@ -638,7 +638,7 @@ int main(void)
 	cfg.video0.height = 1080;
 	failures += expect_valid("cv610_reject_upscale", &cfg, 0);
 	/* A size the sensor can produce, at a rate between two modes: accepted
-	 * now, and the 60 fps mode is what runs.  Geometry is then checked
+	 * now, and the 50 fps mode is what runs.  Geometry is then checked
 	 * against THAT mode, not against the requested rate. */
 	cfg.video0.width = 1920;
 	cfg.video0.height = 1080;
