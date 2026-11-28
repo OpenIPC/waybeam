@@ -17,6 +17,12 @@ needs a low frame rate.
   of which 2.5 parity, 0 drops; 720p94 on the same build 9.8 ms.
 - **Pinned only:** `video0.fps: 30` without `sensor.mode` still selects mode
   0. Appended last, so pinned `sensor.mode` 0–5 keep their meaning.
+- **Upgrade both files:** mode 6 needs this release's
+  `/usr/lib/cv610/libsns_imx662.so` as well as the binary. An older plugin
+  ignores `sns_mode` and takes its 30 fps setup (RAW12, 37.125 MHz) while
+  venc feeds 27 MHz and RAW10: no error, wrong frames. A PQ .bin whose
+  stored pub attributes carry an `sns_mode` past the plugin's table now
+  fails the image-mode set instead of being ignored.
 
 ## [0.93.0] - 2026-11-25
 

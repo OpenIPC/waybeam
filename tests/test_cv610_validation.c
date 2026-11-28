@@ -60,7 +60,7 @@ static int test_mode_table(void)
 		/* A row that names a setup may repeat an earlier row's rate: that
 		 * earlier row stays the automatic pick. */
 		failures += expect("modes_every_entry_resolves",
-			m == &modes[i] || modes[i].sns_mode != 0);
+			m == &modes[i] || (modes[i].sns_mode != 0 && m < &modes[i]));
 		failures += expect("modes_clock_set", modes[i].sensor_clock_hz != 0);
 		failures += expect("modes_raw_bit_sane",
 			modes[i].raw_bit == 10 || modes[i].raw_bit == 12);
