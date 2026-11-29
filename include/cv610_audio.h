@@ -4,6 +4,7 @@
 #include "audio_ring.h"
 #include "venc_config.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct Cv610AudioState Cv610AudioState;
@@ -38,5 +39,17 @@ int cv610_audio_is_running(Cv610AudioState *state);
  *  wanted and could not be programmed. */
 int cv610_audio_apply_server(Cv610AudioState *state, const VencConfig *config,
 	const VencOutputUri *video_output);
+
+/** The CV610 AENC Opus adapter prefixes each packet with a BE32 length and
+ *  the 4-byte final range (the opus_demo layout); RTP and the TS recorder
+ *  need the bare packet.  Returns 8 when that prefix is present (length
+ *  field == len - 8), else 0. */
+static inline size_t cv610_opus_packet_offset(const uint8_t *data, size_t len)
+{
+	if (len <= 8)
+		return 0;
+	return ((uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 |
+		(uint32_t)data[2] << 8 | data[3]) == len - 8 ? 8 : 0;
+}
 
 #endif /* CV610_AUDIO_H */

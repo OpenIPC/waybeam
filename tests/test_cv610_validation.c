@@ -1,3 +1,4 @@
+#include "cv610_audio.h"
 #include "cv610_modes.h"
 #include "cv610_encoder_config.h"
 #include "venc_api.h"
@@ -743,6 +744,24 @@ int main(void)
 	cfg.outgoing.audio_port = 0;
 	failures += expect_valid("cv610_reject_frame_shm_audio_port_zero",
 		&cfg, 0);
+
+	{
+		/* As captured on CV610: BE32 length 3, final range, then a
+		 * CELT FB 20 ms TOC (0xF8). */
+		const uint8_t framed[] = { 0, 0, 0, 3, 0xde, 0xad, 0xbe, 0xef,
+			0xF8, 0x01, 0x02 };
+		const uint8_t bare[] = { 0xF8, 0, 0, 0, 0, 0, 0, 0, 0x01 };
+		const uint8_t mismatch[] = { 0, 0, 0, 4, 0, 0, 0, 0, 0xF8, 1 };
+
+		failures += expect("cv610_opus_strips_demo_prefix",
+			cv610_opus_packet_offset(framed, sizeof(framed)) == 8);
+		failures += expect("cv610_opus_keeps_bare_packet",
+			cv610_opus_packet_offset(bare, sizeof(bare)) == 0);
+		failures += expect("cv610_opus_keeps_length_mismatch",
+			cv610_opus_packet_offset(mismatch, sizeof(mismatch)) == 0);
+		failures += expect("cv610_opus_keeps_prefix_only",
+			cv610_opus_packet_offset(framed, 8) == 0);
+	}
 
 	return failures ? 1 : 0;
 }

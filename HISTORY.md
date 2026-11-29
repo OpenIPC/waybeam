@@ -1,5 +1,26 @@
 # History
 
+## [0.94.1] - 2026-11-29
+
+CV610: Opus audio packets are bare again.
+
+- **Fix:** the CV610 AENC Opus adapter puts an 8-byte prefix in front of
+  every packet: a big-endian u32 packet length, then the 4-byte encoder
+  final range (the libopus `opus_demo` bitstream layout). venc sent that
+  prefix in RTP and teed it into the recording ring. A receiver reads byte
+  0 (0x00) as the TOC, i.e. SILK NB 10 ms, and plays 10 ms per 20 ms frame:
+  choppy audio with clicks. venc now strips the prefix before both the RTP
+  send and the record ring, only when the length field equals the payload
+  length minus 8, so a bare packet passes untouched. The audio frame and
+  byte counters now count the bare packet.
+- **Measured on the bench CV610, same ground receiver:** on 0.94.0, 283 of
+  283 packets started with 0x00 (the prefix), 1961 of 1961 decoded buffers
+  were 10 ms, and 1421 of 1422 frames had a gap. On 0.94.1, 1043 of 1043
+  packets started with TOC 0xF8 (CELT FB 20 ms mono), 1040 of 1040 buffers
+  were 20 ms, and 3 of 1007 frames had a gap (late packets, link jitter).
+- Star6E and Maruko do not use this path: they encode with libopus
+  directly, and `opus_encode` returns a bare packet.
+
 ## [0.94.0] - 2026-11-28
 
 CV610 IMX662: a 50 fps mode with the 100 fps readout, for a low bitrate that
