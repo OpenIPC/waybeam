@@ -429,6 +429,10 @@ static void *cv610_audio_thread(void *opaque)
 		if (stream.len > 0 && stream.stream) {
 			AudioRing *rec = __atomic_load_n(&state->rec_ring,
 				__ATOMIC_ACQUIRE);
+			size_t skip = cv610_opus_packet_offset(stream.stream,
+				stream.len);
+			const uint8_t *packet = stream.stream + skip;
+			size_t packet_len = stream.len - skip;
 			int sent = 0;
 
 			/* Tee before the transport: a recording must capture the
@@ -437,15 +441,14 @@ static void *cv610_audio_thread(void *opaque)
 				struct timespec now;
 
 				clock_gettime(CLOCK_MONOTONIC, &now);
-				audio_ring_push(rec, stream.stream,
-					(uint16_t)stream.len,
+				audio_ring_push(rec, packet, (uint16_t)packet_len,
 					(uint64_t)now.tv_sec * 1000000ull +
 						(uint64_t)now.tv_nsec / 1000ull);
 			}
 			cv610_audio_begin_frame(state);
 			if (state->tx.socket_handle >= 0 &&
 				rtp_packetizer_send_packet(&state->rtp,
-					cv610_audio_write, state, stream.stream, stream.len,
+					cv610_audio_write, state, packet, packet_len,
 					NULL, 0, first) == 0) {
 				sent = 1;
 			} else {
@@ -456,7 +459,7 @@ static void *cv610_audio_thread(void *opaque)
 			}
 			/* RTP time follows capture cadence even when transport drops. */
 			state->rtp.timestamp += state->ticks_per_frame;
-			cv610_audio_note_frame(state, stream.len, sent);
+			cv610_audio_note_frame(state, packet_len, sent);
 			if (sent)
 				first = 0;
 		}
