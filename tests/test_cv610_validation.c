@@ -750,8 +750,7 @@ int main(void)
 		 * CELT FB 20 ms TOC (0xF8). */
 		const uint8_t framed[] = { 0, 0, 0, 3, 0xde, 0xad, 0xbe, 0xef,
 			0xF8, 0x01, 0x02 };
-		const uint8_t bare[] = { 0xF8, 0x01, 0x02, 0x03, 0x04, 0x05,
-			0x06, 0x07, 0x08 };
+		const uint8_t bare[] = { 0xF8, 0, 0, 0, 0, 0, 0, 0, 0x01 };
 		const uint8_t mismatch[] = { 0, 0, 0, 4, 0, 0, 0, 0, 0xF8, 1 };
 
 		failures += expect("cv610_opus_strips_demo_prefix",

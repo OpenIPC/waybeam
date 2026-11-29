@@ -40,13 +40,10 @@ int cv610_audio_is_running(Cv610AudioState *state);
 int cv610_audio_apply_server(Cv610AudioState *state, const VencConfig *config,
 	const VencOutputUri *video_output);
 
-/** The CV610 AENC Opus adapter emits each packet in the libopus opus_demo
- *  bitstream layout: a big-endian u32 packet length, the 4-byte encoder final
- *  range, then the packet.  RTP (RFC 7587) and the TS recorder want the bare
- *  packet; a receiver handed the prefix reads byte 0 (0x00) as the TOC, i.e.
- *  SILK NB 10 ms, and plays 10 ms per 20 ms frame.  Returns the offset of the
- *  bare packet: 8 when the prefix is present (length field == len - 8), else
- *  0, so a stream that ever arrives bare passes through untouched. */
+/** The CV610 AENC Opus adapter prefixes each packet with a BE32 length and
+ *  the 4-byte final range (the opus_demo layout); RTP and the TS recorder
+ *  need the bare packet.  Returns 8 when that prefix is present (length
+ *  field == len - 8), else 0. */
 static inline size_t cv610_opus_packet_offset(const uint8_t *data, size_t len)
 {
 	if (len <= 8)

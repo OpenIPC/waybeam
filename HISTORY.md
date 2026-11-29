@@ -13,10 +13,11 @@ CV610: Opus audio packets are bare again.
   send and the record ring, only when the length field equals the payload
   length minus 8, so a bare packet passes untouched. The audio frame and
   byte counters now count the bare packet.
-- **Measured on the bench CV610 (0.94.0):** 283 of 283 packets carried the
-  prefix, and the real packet's TOC was always 0xF8 (CELT FB 20 ms mono).
-  A ground receiver decoded 10 ms buffers with 1421 gaps in 1422 frames;
-  with the prefix stripped, 20 ms buffers and 0 gaps in 1008 frames.
+- **Measured on the bench CV610, same ground receiver:** on 0.94.0, 283 of
+  283 packets started with 0x00 (the prefix), 1961 of 1961 decoded buffers
+  were 10 ms, and 1421 of 1422 frames had a gap. On 0.94.1, 1043 of 1043
+  packets started with TOC 0xF8 (CELT FB 20 ms mono), 1040 of 1040 buffers
+  were 20 ms, and 3 of 1007 frames had a gap (late packets, link jitter).
 - Star6E and Maruko do not use this path: they encode with libopus
   directly, and `opus_encode` returns a bare packet.
 
