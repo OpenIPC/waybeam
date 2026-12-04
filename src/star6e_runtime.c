@@ -79,7 +79,7 @@ static volatile sig_atomic_t g_signal_count = 0;
 
 /* ── Encoded-frame decoders ───────────────────────────────────────────── */
 
-static uint32_t star6e_scene_frame_size(const MI_VENC_Stream_t *s)
+static uint32_t star6e_stream_frame_size(const MI_VENC_Stream_t *s)
 {
 	uint32_t t = 0;
 	unsigned int i;
@@ -163,7 +163,7 @@ static void star6e_patch_stream_to_trail_n(MI_VENC_Stream_t *s)
 }
 
 /* HEVC-only since 0.10.12: IDR_W_RADL = nal_type 19. */
-static uint8_t star6e_scene_is_idr(const MI_VENC_Stream_t *s)
+static uint8_t star6e_stream_is_idr(const MI_VENC_Stream_t *s)
 {
 	unsigned int i;
 	if (!s || !s->packet) return 0;
@@ -188,8 +188,8 @@ static void star6e_report_frame_gate_setup(FrameGateSetupStatus st,
 
 /* output.request_idr: goes through the shared 100 ms limiter, and a
  * coalesced request is not an error — another is already in flight.
- * Mirrors maruko_scene_request_idr(). */
-static void star6e_scene_request_idr(void *ctx)
+ * Mirrors maruko_output_request_idr(). */
+static void star6e_output_request_idr(void *ctx)
 {
 	int venc_chn = *(const int *)ctx;
 
@@ -1054,7 +1054,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	 * forced IDRs coalesce through one 100 ms window.  Set here rather
 	 * than in the pipeline because the callback is runtime-local, and
 	 * after star6e_output_init(), whose reset would clear it. */
-	ps->output.request_idr = star6e_scene_request_idr;
+	ps->output.request_idr = star6e_output_request_idr;
 	ps->output.idr_ctx = &ps->venc_channel;
 
 	/* Adaptive frame gate.  Set up here, after star6e_output_init(), so the
@@ -1552,8 +1552,8 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 
 	{
 		RtpSidecarEncInfo enc_info;
-		uint32_t frame_size = star6e_scene_frame_size(&stream);
-		uint8_t is_idr = star6e_scene_is_idr(&stream);
+		uint32_t frame_size = star6e_stream_frame_size(&stream);
+		uint8_t is_idr = star6e_stream_is_idr(&stream);
 
 		g_osd_enc_bytes += frame_size;
 		rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
