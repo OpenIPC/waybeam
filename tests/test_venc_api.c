@@ -2384,21 +2384,21 @@ static int test_outgoing_fec_live(void)
 }
 
 /* audioPort=0 shares the video destination, which frame-shm:// does not
- * have.  Every backend refuses it, at load and on /api/v1/set; CV610 was
- * the only one before 0.96.9.  Audio off, output off or a dedicated port
- * are the controls. */
+ * have.  At load every backend starts with audio forced off (video must
+ * survive an audio misconfig); /api/v1/set refuses to create it (409).
+ * Audio off, output off or a dedicated port are the controls. */
 static int test_audio_port_zero_needs_socket(void)
 {
 	static const struct {
 		const char *name, *server;
 		bool audio, outgoing;
 		int port;
-		bool ok;
+		bool audio_after;
 	} c[] = {
 		{ "audio0 udp", "udp://127.0.0.1:5600", true, true, 0, true },
 		{ "audio0 unix", "unix://now-video", true, true, 0, true },
-		{ "audio0 frame-shm", "frame-shm://x", true, true, 0, false },
-		{ "audio0 frame-shm, audio off", "frame-shm://x", false, true, 0, true },
+		{ "audio0 frame-shm: starts, audio forced off", "frame-shm://x", true, true, 0, false },
+		{ "audio0 frame-shm, audio off", "frame-shm://x", false, true, 0, false },
 		{ "audio0 frame-shm, output off", "frame-shm://x", true, false, 0, true },
 		{ "audio5601 frame-shm", "frame-shm://x", true, true, 5601, true },
 		{ "audio-1 frame-shm", "frame-shm://x", true, true, -1, true },
@@ -2417,8 +2417,8 @@ static int test_audio_port_zero_needs_socket(void)
 		cfg.audio.enabled = c[i].audio;
 		cfg.outgoing.enabled = c[i].outgoing;
 		cfg.outgoing.audio_port = c[i].port;
-		CHECK(c[i].name,
-			(venc_api_validate_loaded_config(&cfg) == NULL) == c[i].ok);
+		CHECK(c[i].name, venc_api_validate_loaded_config(&cfg) == NULL &&
+			cfg.audio.enabled == c[i].audio_after);
 	}
 
 	for (i = 0; i < sizeof(backends) / sizeof(backends[0]); i++) {
@@ -2444,6 +2444,18 @@ static int test_audio_port_zero_needs_socket(void)
 				"outgoing.server=unix://now-video", &status, response,
 				sizeof(response)) == 0 && status == 200 &&
 			g_api_cb_state.apply_server_calls == 1);
+		venc_api_clear_reinit();
+
+		/* The load path's outcome (table above): frame-shm with audio
+		 * forced off.  Turning audio back on must be refused. */
+		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
+			"frame-shm://x");
+		cfg.audio.enabled = false;
+		CHECK("audio0 live: audio.enabled on frame-shm rejected",
+			apply_set_query_http(&cfg, be, &cb, "audio.enabled=true",
+				&status, response, sizeof(response)) == 0 &&
+			status == 409 && !cfg.audio.enabled &&
+			strstr(response, "audioPort=0") != NULL);
 		venc_api_clear_reinit();
 	}
 	return failures;

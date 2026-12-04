@@ -4,21 +4,27 @@
 
 Post-removal cleanups; one validation change.
 
-- **Behaviour change (Star6E, Maruko):** `audio.enabled` +
+- **Behaviour change (all backends):** `audio.enabled` +
   `outgoing.enabled` + `outgoing.audioPort=0` with a `frame-shm://` server
-  is refused, as CV610 already did. `audioPort=0` sends audio to the video
-  destination and the frame ring has none, so these two backends loaded the
-  config and silently sent no audio. The rule moved from
-  `cv610_validate_config()` into the shared `venc_api.c` validation, so all
-  three backends apply it identically: only with audio and output enabled,
-  and only for a server that parses as something other than `udp://` /
-  `unix://`. At startup venc prints `[venc_config] ERROR: invalid value in
-  /etc/waybeam.json: outgoing.audioPort=0 shares the video destination and
-  requires a udp:// or unix:// server` and exits 1 (CV610's behaviour
-  before, with different wording); `/api/v1/set` that would create the
-  combination answers 409 `validation_failed` and changes nothing. Use a
-  nonzero `audioPort` (dedicated local UDP) or `-1` (record only). HTTP
-  contract 0.46.0.
+  has no audio destination — `audioPort=0` sends audio to the video
+  destination and the frame ring has none. Star6E and Maruko loaded it and
+  silently sent no audio; CV610 refused to start. All three now apply one
+  shared rule (moved from `cv610_validate_config()` into `venc_api.c`),
+  only with audio and output enabled and only for a server that parses as
+  something other than `udp://` / `unix://`:
+  - **config load:** venc starts video normally with audio off for this
+    run, printing `[venc_config] WARNING: outgoing.audioPort=0 shares the video
+    destination and requires a udp:// or unix:// server; audio disabled for
+    this run`. The file is not rewritten (a later save of another key
+    persists `audio.enabled=false`). An FPV craft must not lose video over
+    an audio setting, and the hub and link bench scripts write the file
+    directly. CV610 exited 1 here before.
+  - **`/api/v1/set`** that would create the combination (a `frame-shm://`
+    server, `audio.enabled=true`, `audioPort=0`) answers 409
+    `validation_failed` and changes nothing.
+
+  Use a nonzero `audioPort` (dedicated local UDP) or `-1` (record only).
+  HTTP contract 0.46.0 (`/api/v1/set` gains a 409).
 - **Performance (Star6E):** with a sidecar port configured but nobody
   subscribed, each frame no longer takes the RTP/seq snapshot, a clock read
   and the capture timestamp only to discard them; the socket is still polled
@@ -30,12 +36,15 @@ Post-removal cleanups; one validation change.
   now `*_stream_frame_size` / `*_stream_is_idr` / `*_output_request_idr`);
   Maruko's `maruko_send_frame_rtp()` lost its unused codec argument; and the
   identical Star6E / Maruko transport-pressure observers now share
-  `venc_pressure_observe()` and a `VencPressureCache` in `output_socket.c`.
+  `venc_pressure_observe()` and a `VencPressureCache` in `output_socket.c`;
+  the FEC and audio-destination rules are one `validate_coupled_cfg()`
+  shared by the load and `/api/v1/set` paths.
 - **Tests:** `race_closed_ms_bounded` (frame gate) checked the reader's
   result against a clock loaded before the read, so a reader preempted
   mid-read failed a correct gate (about 1 in 60 runs on a contended CPU).
   It now bounds against the clock loaded after the read. New tests cover
-  the `audioPort=0` rule at load and on `/api/v1/set` for every backend.
+  the `audioPort=0` rule at load (starts, audio forced off) and on
+  `/api/v1/set` (409) for every backend.
 
 ## [0.96.8] - 2026-12-04
 

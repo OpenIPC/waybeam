@@ -1330,8 +1330,9 @@ Notes:
 `unix://` (CV610 from 0.89.1), which suits a link process reading one
 socket; the receiver splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
 `frame-shm://` cannot share audio; a nonzero `audioPort` uses a dedicated
-local UDP destination, and `audioPort=0` with audio on is refused on every
-backend (config load fails, `/api/v1/set` answers 409).
+local UDP destination. `audioPort=0` with audio on has no destination
+there: on every backend a config file carrying it starts with audio off
+(one warning) and `/api/v1/set` refuses to create it (409).
 
 > **`unix://` requires a deep datagram queue.** Unlike UDP, an AF_UNIX
 > datagram sender blocks on the *receiver's* queue depth. The kernel

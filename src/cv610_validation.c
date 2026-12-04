@@ -90,7 +90,7 @@ const char *cv610_validate_config(const VencConfig *cfg)
 }
 
 #ifndef HAVE_CV610_HTTP_API
-const char *venc_api_validate_loaded_config(const VencConfig *cfg)
+const char *venc_api_validate_loaded_config(VencConfig *cfg)
 {
 	return cv610_validate_config(cfg);
 }
