@@ -2453,8 +2453,22 @@ static int test_audio_port_zero_needs_socket(void)
 			g_api_cb_state.apply_server_calls == 1);
 		venc_api_clear_reinit();
 
-		/* The load path's outcome (table above): frame-shm with audio
-		 * forced off.  Turning audio back on must be refused. */
+		/* A config that already carries the combination (loaded from a
+		 * file, audio record-only) must not block unrelated sets: only
+		 * a set that creates it is refused. */
+		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
+			"frame-shm://x");
+		cfg.audio.enabled = true;
+		cfg.outgoing.audio_port = 0;
+		CHECK("audio0 live: carried combination, unrelated set accepted",
+			apply_set_query_http(&cfg, be, &cb,
+				"outgoing.sidecar_port=5603", &status, response,
+				sizeof(response)) == 0 && status == 200 &&
+			cfg.outgoing.sidecar_port == 5603);
+		venc_api_clear_reinit();
+
+		/* Audio off on frame-shm: turning it on creates the combination
+		 * and must be refused. */
 		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
 			"frame-shm://x");
 		cfg.audio.enabled = false;

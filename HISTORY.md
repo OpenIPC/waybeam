@@ -23,7 +23,9 @@ Post-removal cleanups; one validation change.
     and failed each send.
   - **`/api/v1/set`** that would create the combination (a `frame-shm://`
     server, `audio.enabled=true`, `audioPort=0`) answers 409
-    `validation_failed` and changes nothing.
+    `validation_failed` and changes nothing. A set on a config that already
+    carries it (loaded from a file) is not refused, so a link's bitrate
+    writes keep working on that craft.
 
   Use a nonzero `audioPort` (dedicated local UDP) or `-1` (record only).
   HTTP contract 0.46.0 (`/api/v1/set` gains a 409).

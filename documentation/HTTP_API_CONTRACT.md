@@ -624,7 +624,7 @@ curl "http://<device-ip>/api/v1/set?outgoing.server=udp://<receiver-ip>:5600"
 - If `connectedUdp` is enabled, the UDP socket is re-connected to the new destination.
 - Live redirects support `udp://` and `unix://`. Live switch to/from `frame-shm://` is not supported (restart required).
 - `connectedUdp` applies only to `udp://`.
-- `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio. With audio and output enabled, `audioPort=0` on `frame-shm://` has no audio destination. On every backend `/api/v1/set` refuses to create it (`409 validation_failed`), and a config file carrying it starts with audio record-only (captured into recordings, never streamed) plus one `[venc_config] WARNING` line — video always comes up, and the config is not changed, so a later save persists nothing new (since venc 0.96.9; before, CV610 refused to start and Star6E and Maruko recorded audio and failed every send).
+- `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio. With audio and output enabled, `audioPort=0` on `frame-shm://` has no audio destination. On every backend `/api/v1/set` refuses to create it (`409 validation_failed`; a set on a config that already carries it is not refused), and a config file carrying it starts with audio record-only (captured into recordings, never streamed) plus one `[venc_config] WARNING` line — video always comes up, and the config is not changed, so a later save persists nothing new (since venc 0.96.9; before, CV610 refused to start and Star6E and Maruko recorded audio and failed every send).
 - On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`, always as RTP with the same payload types as a dedicated port (Maruko sent an `AA 01`-framed raw chunk over `unix://` until venc 0.96.7). Audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
 - On Star6E and Maruko, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://` or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
 - `frame-shm://` publishes whole Annex-B frames into an 8-slot SPSC ring (384 KB per slot on Star6E and Maruko, 512 KB on CV610 — 16 × 512 KB is the ring *format*'s default, not what any venc backend creates); each slot is prefixed with an 8-byte `VencFrameMeta` (`pts`, `codec`, `flags`; `flags` bit 0 = IDR). On a full ring the encoder drops the frame and keeps running (never blocks). `outgoing.maxPayloadSize` does not apply (no packetization). `GET /api/v1/transport/status` reports `"transport":"frame-shm"` with `framesSent`/`fillPct`/`transportDrops`/`oversizeDrops`.
@@ -1863,7 +1863,8 @@ in Notes. As of `contract_version: 0.29.0`:
 - `0.46.0` (**breaking**, narrower validation; from venc 0.96.9):
   `audio.enabled` + `outgoing.enabled` + `outgoing.audioPort=0` with a
   `frame-shm://` server: an `/api/v1/set` that would create it returns
-  `409 validation_failed` on every backend (CV610 already did; Star6E and
+  `409 validation_failed` on every backend (a set on a config that already
+  carries it is not refused) (CV610 already did; Star6E and
   Maruko accepted it and silently sent no audio). A config file carrying it
   now starts on every backend with video up, audio record-only and one
   warning (CV610 refused to start before); the config is not changed.

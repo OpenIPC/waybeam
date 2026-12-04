@@ -2489,10 +2489,19 @@ static int collect_live_groups(SetQueryParam *params, size_t param_count,
 static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 	size_t param_count, int *status_code, char **response_json)
 {
+	const char *err;
+	CoupledRule rule, carried;
 	size_t i;
 
 	if (!cfg || !params || !status_code || !response_json)
 		return -1;
+
+	/* cfg is still the live config here.  A file can already carry the
+	 * audio-destination combination (load accepts it and runs audio
+	 * record-only), so only a set that CREATES it is refused: otherwise
+	 * every unrelated set on that craft, a link's bitrate writes
+	 * included, would answer 409 until someone fixed audioPort. */
+	carried = validate_coupled_cfg(cfg, &err);
 
 	for (i = 0; i < param_count; i++) {
 		const char *field_err;
@@ -2511,16 +2520,15 @@ static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 		}
 	}
 
-	{
-		const char *err;
-
-		if (validate_coupled_cfg(cfg, &err) == COUPLED_OK)
-			err = validate_backend_config(g_backend, cfg);
-		if (err) {
-			*status_code = 409;
-			return make_error_json("validation_failed", err,
-				response_json) == 0 ? 1 : -1;
-		}
+	rule = validate_coupled_cfg(cfg, &err);
+	if (rule == COUPLED_AUDIO_DEST && carried == COUPLED_AUDIO_DEST)
+		rule = COUPLED_OK;
+	if (rule == COUPLED_OK)
+		err = validate_backend_config(g_backend, cfg);
+	if (err) {
+		*status_code = 409;
+		return make_error_json("validation_failed", err,
+			response_json) == 0 ? 1 : -1;
 	}
 
 	return 0;
