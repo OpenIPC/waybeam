@@ -1373,7 +1373,7 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		if (venc_config_apply_resilience_preset(cfg->video0.resilience,
 				&probe) != 0)
 			return "resilience must be one of: off, rescue, quality, "
-				"sprint, racing, endurance, patrol, rally, range, "
+				"sprint, racing, sweep, endurance, patrol, rally, range, "
 				"fpv, ltr, ltr:<1-255>";
 	}
 	if (strcmp(key, "attitude.mount_deg") == 0) {

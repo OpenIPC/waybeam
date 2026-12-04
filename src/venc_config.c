@@ -485,11 +485,8 @@ int venc_config_apply_resilience_preset(const char *name, VencConfigVideo *v)
 		{ "quality",    "off",      0, 0, 4.0 },
 		{ "sprint",     "fast",     0, 0, 0.5 },   /* intra-refresh + aggressive IDR */
 		{ "racing",     "fast",     0, 0, 2.0 },
-		/* racing everywhere but CV610, whose encoder refreshes once per GOP
-		 * and restarts the sweep with a P picture: there the GOP is one
-		 * sweep and rate control is tuned against late pictures
-		 * (cv610_encoder_config_derive).  On Star6E/Maruko a GOP start
-		 * is an IDR, so a one-sweep GOP would be IDR spam. */
+		/* racing, but one-sweep GOP on CV610 (cv610_encoder_config_derive);
+		 * Star6E/Maruko start a GOP with an IDR, so not there. */
 		{ "sweep",      "fast",     0, 0, 2.0 },
 		{ "endurance",  "balanced", 0, 0, 2.0 },
 		{ "patrol",     "balanced", 0, 0, 4.0 },

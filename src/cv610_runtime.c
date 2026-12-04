@@ -2322,8 +2322,10 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 	 * already in force (its rollback step) and accept it as a no-op, so it has
 	 * to be computed the way the API computes it. `gop` above can diverge: it
 	 * takes the intra-derived auto-GOP whenever a config enables intra refresh
-	 * without pinning gop_size, and then the replay would be refused and report
-	 * "rollback incomplete" against a channel nothing had touched. */
+	 * without pinning gop_size, or always under resilience "sweep", and then the
+	 * replay would be refused and report "rollback incomplete" against a channel
+	 * nothing had touched.  The cost: writing the config's own gopSize back is
+	 * accepted while the auto GOP stays in force. */
 	ctx->applied_gop_frames = pipeline_common_gop_frames(
 		ctx->config.video0.gop_size, ctx->pipeline.fps);
 	if (cv610_apply_encoder_config(ctx, &enc) != 0)
