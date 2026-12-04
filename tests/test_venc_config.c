@@ -310,8 +310,7 @@ static int test_load_full_json(void)
 		 * here proves migration: the JSON value is ignored and the
 		 * always-on default (true) drives the cold-boot register hook. */
 		"  \"sensor\": { \"index\": 2, \"mode\": 3, \"unlockEnabled\": false },"
-		/* aeEngine "custom" is retired/removed — parser must migrate a
-		 * stale value to "sdk" (with a warning) rather than reject it. */
+		/* aeEngine is retired (0.96.1) — parser must ignore it. */
 		"  \"isp\": { \"sensorBin\": \"/etc/sensors/imx415.bin\","
 		"    \"aeEngine\": \"custom\","
 		"    \"gainMax\": 8192, \"shutterMaxUs\": 8000,"
@@ -344,8 +343,6 @@ static int test_load_full_json(void)
 	CHECK("load_unlock_legacy_ignored",
 		cfg.sensor.unlock_enabled == true);   /* JSON had false; default wins */
 	CHECK("load_isp_bin", strcmp(cfg.isp.sensor_bin, "/etc/sensors/imx415.bin") == 0);
-	CHECK("load_ae_engine_custom_migrates_sdk",
-		strcmp(cfg.isp.ae_engine, "sdk") == 0);   /* JSON had "custom"; falls back */
 	CHECK("load_isp_gain_max", cfg.isp.gain_max == 8192);
 	CHECK("load_isp_shutter_max", cfg.isp.shutter_max_us == 8000);
 	CHECK("load_isp_gain_min", cfg.isp.gain_min == 1500);
@@ -588,10 +585,14 @@ static int test_uri_parsing(void)
 	CHECK("unix_output_uri_name",
 		strcmp(parsed.endpoint, "waybeam_venc") == 0);
 
+	ret = venc_config_parse_output_uri("frame-shm://venc_ring", &parsed);
+	CHECK("frame_shm_output_uri_ok", ret == 0);
+	CHECK("frame_shm_output_uri_type", parsed.type == VENC_OUTPUT_URI_FRAME_SHM);
+	CHECK("frame_shm_output_uri_name", strcmp(parsed.endpoint, "venc_ring") == 0);
+
+	/* The packet-ring scheme was removed: now just an unknown scheme. */
 	ret = venc_config_parse_output_uri("shm://venc_ring", &parsed);
-	CHECK("shm_output_uri_ok", ret == 0);
-	CHECK("shm_output_uri_type", parsed.type == VENC_OUTPUT_URI_SHM);
-	CHECK("shm_output_uri_name", strcmp(parsed.endpoint, "venc_ring") == 0);
+	CHECK("shm_output_uri_unknown_scheme", ret == -1);
 
 	/* Bad scheme */
 	ret = venc_config_parse_server_uri("http://bad:80",

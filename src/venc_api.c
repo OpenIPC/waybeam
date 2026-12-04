@@ -42,15 +42,10 @@
 #include <unistd.h>
 
 /* Guard the live max_payload_size ceiling against future tightenings:
- * - RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
- *   truncates above it).
- * - SHM ring slot_data_size is uint32 in the header but published as
- *   uint16-fitting (slot_data + 12 must fit into the 65535 cap that
- *   venc_ring_create rejects). */
+ * RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
+ * truncates above it). */
 _Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= RTP_BUFFER_MAX,
 	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES exceeds RTP_BUFFER_MAX cap");
-_Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= 65535,
-	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES would overflow SHM slot_data_size");
 
 /* ── Shared state (set by venc_api_register) ─────────────────────────── */
 
@@ -626,7 +621,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(discovery, name,         FT_STRING, MUT_RESTART),
 	FIELD(discovery, bare_alias,   FT_BOOL,   MUT_RESTART),
 
-	FIELD(isp, ae_engine,         FT_STRING, MUT_RESTART),
 	FIELD(isp, ae_fps,            FT_UINT,   MUT_RESTART),
 	FIELD_UI(isp, awb_fps,        FT_UINT,   MUT_LIVE,    &ui_awb_fps),
 	FIELD(isp, keep_aspect,       FT_BOOL,   MUT_RESTART),
@@ -790,7 +784,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "fpv.roiSteps", "fpv.roi_steps" },
 	{ "fpv.roiCenter", "fpv.roi_center" },
 	{ "fpv.noiseLevel", "fpv.noise_level" },
-	{ "isp.aeEngine", "isp.ae_engine" },
 	{ "isp.aeFps", "isp.ae_fps" },
 	{ "isp.awbFps", "isp.awb_fps" },
 	{ "isp.keepAspect", "isp.keep_aspect" },
@@ -1303,10 +1296,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		    strcmp(cfg->isp.awb_mode, "ct_manual") != 0)
 			return "awb_mode must be 'auto' or 'ct_manual'";
 	}
-	if (strcmp(key, "isp.ae_engine") == 0) {
-		if (strcmp(cfg->isp.ae_engine, "sdk") != 0)
-			return "ae_engine must be 'sdk'";
-	}
 	if (strcmp(key, "isp.sensor_bin") == 0) {
 		/* Empty string opts into the /etc/sensors/<sensor>.bin fallback on
 		 * the SigmaStar backends -- on CV610 it is a no-op, and there is no
@@ -1542,8 +1531,7 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		/* Lower bound keeps RTP/FU header overhead a small fraction of
 		 * payload; upper bound fits inside the per-slot scratch
 		 * (STAR6E_OUTPUT_BATCH_SLOT_SCRATCH/MARUKO_OUTPUT_BATCH_SLOT_SCRATCH
-		 * = 4096 minus 12-byte RTP header) and inside the SHM ring slot
-		 * sized at startup. Above that range UDP datagrams exceed any
+		 * = 4096 minus 12-byte RTP header). Above that range UDP datagrams exceed any
 		 * realistic single-hop MTU and IP fragmentation defeats the
 		 * point. */
 		if (v < VENC_OUTPUT_PAYLOAD_MIN_BYTES ||

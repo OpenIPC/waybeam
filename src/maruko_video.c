@@ -13,11 +13,6 @@
 
 /* MARUKO_REFTYPE_ENHANCE_P_NOTFORREF (=5) is defined in maruko_video.h. */
 
-typedef struct {
-	MarukoOutput *output;
-	venc_ring_t *ring;
-} MarukoRtpWriteContext;
-
 /* Two passes — size, then copy — rather than a growing buffer: the sizes are
  * already known and an IRAP can be megabytes, so a realloc loop would copy it
  * repeatedly on the encode loop.  Mirrors star6e_output_stream_flatten(). */
@@ -183,25 +178,10 @@ static int maruko_rtp_write(const uint8_t *header, size_t header_len,
 	const uint8_t *payload1, size_t payload1_len,
 	const uint8_t *payload2, size_t payload2_len, void *opaque)
 {
-	const MarukoRtpWriteContext *ctx = opaque;
-	MarukoOutput *output;
+	MarukoOutput *output = opaque;
 
-	if (!ctx || !header || !payload1 || header_len == 0 || payload1_len == 0)
-		return -1;
-
-	/* SHM path: write RTP packet to ring buffer (zero pre-flatten copy). */
-	if (ctx->ring) {
-		size_t total_payload = payload1_len + payload2_len;
-		if (header_len > UINT16_MAX || total_payload > UINT16_MAX)
-			return -1;
-		return venc_ring_write3(ctx->ring,
-			header, (uint16_t)header_len,
-			payload1, (uint16_t)payload1_len,
-			payload2, (uint16_t)payload2_len);
-	}
-
-	output = ctx->output;
-	if (!output)
+	if (!output || !header || !payload1 || header_len == 0 ||
+	    payload1_len == 0)
 		return -1;
 
 	/* Batched path: enqueue into sendmmsg() batch when active. */
@@ -238,7 +218,7 @@ sent:
 /* H.265-only frame sender: iterates the stream, delegates AP aggregation
  * and FU-A fragmentation to the shared hevc_rtp module. */
 static size_t maruko_send_frame_hevc(const i6c_venc_strm *stream,
-	MarukoRtpWriteContext *ctx, MarukoRtpState *rtp, H26xParamSets *params,
+	MarukoOutput *output, MarukoRtpState *rtp, H26xParamSets *params,
 	size_t max_payload, HevcRtpStats *stats)
 {
 	RtpPacketizerState state;
@@ -288,7 +268,7 @@ static size_t maruko_send_frame_hevc(const i6c_venc_strm *stream,
 				((pack->packNum > 0 && k == nal_count - 1) ||
 				 (pack->packNum == 0));
 			total_bytes += hevc_rtp_send_annexb(data, length, params,
-				&state, maruko_rtp_write, ctx, last_nal, max_payload,
+				&state, maruko_rtp_write, output, last_nal, max_payload,
 				stats);
 		}
 	}
@@ -301,10 +281,6 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 	MarukoOutput *output, MarukoRtpState *rtp, H26xParamSets *params,
 	PAYLOAD_TYPE_E codec, size_t max_payload, HevcRtpStats *stats)
 {
-	MarukoRtpWriteContext ctx = {
-		.output = output,
-		.ring = output ? output->ring : NULL,
-	};
 	HevcRtpStats frame_stats = {0};
 	size_t total_bytes;
 
@@ -314,14 +290,14 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 	 * non-PT_H265 branch removed. */
 	(void)codec;
 
-	/* Open sendmmsg batch for UDP; no-op for SHM. */
+	/* Open sendmmsg batch for UDP. */
 	maruko_output_begin_frame(output);
 	if (output->fec.frame)
 		max_payload = venc_fec_payload_size((uint16_t)max_payload,
 			output->slice_avg);
 	if (!stats)
 		stats = &frame_stats; /* slice sizes, every frame */
-	total_bytes = maruko_send_frame_hevc(stream, &ctx, rtp, params,
+	total_bytes = maruko_send_frame_hevc(stream, output, rtp, params,
 		max_payload, stats);
 	(void)maruko_output_end_frame(output);
 	if (stats->rtp_packets)
@@ -560,19 +536,16 @@ size_t maruko_video_send_frame(const i6c_venc_strm *stream,
 	if (output->frame_ring)
 		return maruko_send_frame_ring(stream, output);
 
-	if (output->socket_handle < 0 && !output->ring)
+	if (output->socket_handle < 0)
 		return 0;
 
 	if (cfg->stream_mode == MARUKO_STREAM_RTP) {
 		total_bytes = maruko_send_frame_rtp(stream, output, rtp, params,
 			cfg->rc_codec, cfg->rtp_payload_size, stats);
-	} else if (!output->ring) {
+	} else {
 		total_bytes = maruko_send_frame_compact(stream,
 			output->socket_handle, &output->dst, output->dst_len,
 			output->connected_udp, cfg->max_frame_size);
-	} else {
-		/* Compact mode not supported over SHM */
-		return 0;
 	}
 
 	return total_bytes;

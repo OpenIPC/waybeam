@@ -2277,13 +2277,12 @@ static int test_outgoing_fec_validation(void)
 		uint16_t payload;
 		bool fec, ok;
 	} c[] = {
-		{ "fec off, shm, 4000 B (control)", "shm://x", "rtp", 4000, false, true },
+		{ "fec off, frame-shm, 4000 B (control)", "frame-shm://x", "rtp", 4000, false, true },
 		{ "fec udp 1400", "udp://127.0.0.1:5600", "rtp", 1400, true, true },
 		{ "fec unix 1400", "unix://now-video", "rtp", 1400, true, true },
 		{ "fec no server", "", "rtp", 1400, true, true },
 		{ "fec 3780 B", "udp://127.0.0.1:5600", "rtp", 3780, true, true },
 		{ "fec 3781 B", "udp://127.0.0.1:5600", "rtp", 3781, true, false },
-		{ "fec shm", "shm://x", "rtp", 1400, true, false },
 		{ "fec frame-shm", "frame-shm://x", "rtp", 1400, true, false },
 		{ "fec compact", "udp://127.0.0.1:5600", "compact", 1400, true, false },
 	};

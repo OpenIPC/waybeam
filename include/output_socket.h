@@ -72,8 +72,8 @@ typedef struct {
 /** Whether a parsed URI names a destination this module can actually use.
  *
  *  Answers the question without touching anything, so a caller that is about
- *  to mutate live transport state can refuse a bad URI first.  Ring URIs
- *  (shm://, frame-shm://) carry no sockaddr and always answer 0 -- their
+ *  to mutate live transport state can refuse a bad URI first.  A ring URI
+ *  (frame-shm://) carries no sockaddr and always answers 0 -- its
  *  validity is checked where the ring is created, not here.
  *
  *  output_socket_configure() already validates before it mutates, so a caller
@@ -185,5 +185,45 @@ void output_socket_note_saturation(int socket_handle, OutputSocketQueue *queue);
  * Returns 0 on success, -1 on getsockopt failure or fd < 0 (in which case
  * the whole struct is zeroed). */
 int output_socket_capture_capacity(int socket_handle, OutputSocketQueue *queue);
+
+/* Hysteresis watermarks for transport-pressure observation.  Hardcoded
+ * (not configurable) — the prior `outgoing.{backpressure,highWaterPct,
+ * lowWaterPct}` config knobs were dropped because the value never lived
+ * outside the sidecar trailer (frame-skip was rolled back in v0.9.2)
+ * and exposing tuning knobs for a passive telemetry signal was more
+ * noise than useful.  75/50 matches the values that shipped during the
+ * v0.9.2 hardware-bench. */
+#define VENC_PRESSURE_HIGH_WATER_PCT 75u
+#define VENC_PRESSURE_LOW_WATER_PCT  50u
+
+/* Observe transport pressure for telemetry only (NOT a skip directive).
+ *
+ * History: this function used to return 1 to mean "skip-this-frame", and
+ * star6e_runtime / maruko_pipeline used that return value to bypass
+ * the encoder output for backpressure-driven frames.  That was wrong:
+ * H.264/H.265 inter-frame coding requires the reference chain to be
+ * intact, so dropping a P-frame post-encode left every following P-frame
+ * in the GOP undecodable at the receiver.  Adaptation belongs upstream
+ * of encode (lower bitrate, lower fps) — driven by link_controller
+ * reading the trailer.  This helper just maintains the hysteresis flag
+ * and the "frames observed in pressure" counter (wire field name
+ * `pressure_drops` retained for ABI stability across the rollback). */
+static inline void venc_observe_pressure(uint8_t fill_pct,
+	int *in_pressure, uint32_t *pressure_drops)
+{
+	if (!in_pressure || !pressure_drops)
+		return;
+
+	if (*in_pressure) {
+		if (fill_pct < VENC_PRESSURE_LOW_WATER_PCT)
+			*in_pressure = 0;
+	} else {
+		if (fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT)
+			*in_pressure = 1;
+	}
+
+	if (*in_pressure)
+		(*pressure_drops)++;
+}
 
 #endif /* OUTPUT_SOCKET_H */

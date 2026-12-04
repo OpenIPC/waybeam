@@ -77,7 +77,6 @@ static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 	if (ao->port_override == 0) {
 		/* Shared video target. */
 		if (ao->video_output->socket_handle < 0 ||
-		    ao->video_output->ring ||
 		    ao->video_output->dst_len == 0)
 			return -1;
 		*out_socket = ao->video_output->socket_handle;
@@ -240,7 +239,7 @@ static void *capture_fn(void *arg)
 
 static int video_output_is_rtp(const MarukoOutput *out)
 {
-	return out && out->transport == VENC_OUTPUT_URI_UDP && !out->ring;
+	return out && out->transport == VENC_OUTPUT_URI_UDP;
 }
 
 static void *encode_fn(void *arg)

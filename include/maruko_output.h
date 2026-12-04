@@ -5,7 +5,6 @@
 #include "venc_config.h"
 #include "venc_fec.h"
 #include "venc_frame_ring.h"
-#include "venc_ring.h"
 
 #include <stdint.h>
 #include <sys/socket.h>
@@ -65,7 +64,6 @@ typedef struct {
 	struct sockaddr_storage dst;
 	socklen_t dst_len;
 	VencOutputUriType transport;
-	venc_ring_t *ring;
 	venc_frame_ring_t *frame_ring;
 	/* Window state for the reading above.  PER OUTPUT, not a file-static
 	 * singleton: a second frame-shm output (dual-stream ch1) is a second
@@ -136,15 +134,12 @@ typedef struct {
 int maruko_output_init(MarukoOutput *output, const VencOutputUri *uri,
 	int requested_connected_udp, int allow_unix_encoder_stall);
 
-/** Initialize SHM output: create shared memory ring buffer. */
-int maruko_output_init_shm(MarukoOutput *output, const char *shm_name);
-
 /** Initialize frame-level SHM output: create frame ring buffer. */
 int maruko_output_init_frame_shm(MarukoOutput *output, const char *shm_name);
 
 /** Observe transport pressure for telemetry.  Mirrors
  *  star6e_output_observe_pressure: hysteresis flag + in-pressure counter,
- *  caches fill_pct and SHM lifetime stats for the sidecar emit /
+ *  caches fill_pct and transport lifetime stats for the sidecar emit /
  *  /api/v1/transport/status to read without a second query.  Should
  *  only be called when there is a sidecar subscriber — the data has
  *  no other live consumer on the producer hot path. */
@@ -168,15 +163,14 @@ int maruko_output_set_fec(MarukoOutput *output, int on);
  * the batch is active. */
 int maruko_output_flush(MarukoOutput *output);
 
-/** Begin accumulating RTP packets for a frame. When the transport is UDP
- *  and SHM is not in use, subsequent enqueues queue into a sendmmsg()
- *  batch. The batch is flushed by maruko_output_end_frame(). Safe to call
- *  when the transport is SHM — it becomes a no-op in that case. */
+/** Begin accumulating RTP packets for a frame. When the transport is UDP,
+ *  subsequent enqueues queue into a sendmmsg() batch. The batch is flushed
+ *  by maruko_output_end_frame(). */
 void maruko_output_begin_frame(MarukoOutput *output);
 
 /** Flush any batched RTP packets for the current frame via sendmmsg().
  *  Returns number of messages successfully sent, or 0 if batching is
- *  inactive (no packets queued or SHM transport). */
+ *  inactive (no packets queued). */
 int maruko_output_end_frame(MarukoOutput *output);
 
 /** Queue one RTP packet into the active batch. Returns 0 on success,

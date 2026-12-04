@@ -1,5 +1,64 @@
 # History
 
+## [0.96.2] - 2026-12-04
+
+0.96 streamline series: the packet `shm://` output is removed.
+
+- **Removed:** the `shm://` RTP-packet ring output (`src/venc_ring.c`,
+  `include/venc_ring.h`), its test (`tests/test_venc_ring.c`), the
+  `tools/shm_consumer_test.c` / `tools/shm_ring_stats.c` tools,
+  `documentation/SHM_HARDENING.md`, every `shm://` branch in the Star6E,
+  Maruko and CV610 output/control/validation paths, the `shm` set of
+  `/api/v1/transport/status` fields and the `shm://` rewrite in
+  `init.d/S95waybeam`. It was a private experiment that fed wfb-air and
+  has no users; `frame-shm://` (the whole-frame ring) is the shared-memory
+  transport and is unchanged.
+- **Kept:** the transport-pressure telemetry. `VENC_PRESSURE_*` and
+  `venc_observe_pressure()` moved to `include/output_socket.h`; the
+  hysteresis test now drives `venc_observe_pressure()` directly and the
+  "always sends under pressure" guard (the 0.9.2 rollback) runs over
+  `unix://`.
+- **Compatibility:** `shm://` is now an unknown scheme: a config file
+  naming it is refused at startup exactly like any other unsupported
+  scheme, and `/api/v1/set` of a `shm://` server is rejected. No compat
+  shim, since nothing used it. HTTP contract 0.40.0 (breaking: a value is
+  removed).
+
+## [0.96.1] - 2026-12-04
+
+0.96 streamline series: `isp.ae_engine` is removed.
+
+- **Removed:** the `isp.ae_engine` field (file key `isp.aeEngine`), its
+  alias, validation, dashboard control and capabilities entry, and the
+  `aeEngine` line in the default configs. `"sdk"` has been its only accepted
+  value since 0.47.0 (the `"custom"` userspace AE was retired in 0.22.0 on
+  Maruko and 0.47.0 on Star6E), so it selected nothing. AE is unchanged: the
+  SDK firmware/bin AE with the supervisory limits thread at `isp.aeFps`
+  (plus the paced native 3A on Maruko).
+- **Compatibility:** an `aeEngine` key in an existing `/etc/waybeam.json`
+  loads silently and is dropped at the next save. `/api/v1/set` of
+  `isp.ae_engine` / `isp.aeEngine` returns 404. HTTP contract 0.39.0
+  (breaking: a field is removed).
+
+## [0.96.0] - 2026-12-04
+
+Opens the 0.96 streamline series: a stack of removals of features with no
+consumer. This one removes the env-gated Maruko bench probes.
+
+- **Removed:** the Phase 5a stab-fill probe (`MARUKO_STABFILL_PROBE`,
+  `src/maruko_stabfill_probe.c`), the Phase-1 SCL stab bench (`STAB_BENCH=1`
+  build option, `WAYBEAM_STAB_BENCH`, `src/maruko_stab_bench.c`), the
+  dual-VENC SDK probe (`MARUKO_DUAL_VENC_PROBE`), the 3A freeze toggle
+  (`WAYBEAM_NO_3A`) and the global IQ API-bypass loop
+  (`MARUKO_IQ_BYPASS_ALL`). All were bench-only: they did nothing unless an
+  environment variable or build flag was set, and their questions are
+  answered (see the Maruko stab specs and HISTORY entries that used them).
+- **Kept:** the real stab path (`maruko_setup_stabfill_venc`), the paced
+  native 3A (`g_inj_setrunmode`), `VENC_RT_PRIO` and `SENSOR`.
+- **Compatibility:** no config keys or API routes change. A launch that
+  still sets one of the removed variables simply runs the normal path;
+  `make STAB_BENCH=1` builds the normal binary.
+
 ## [0.95.0] - 2026-12-04
 
 New resilience preset `sweep`: on CV610, a GOP of one intra-refresh sweep.
