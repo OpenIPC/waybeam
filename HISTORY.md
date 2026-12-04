@@ -20,8 +20,9 @@ Maruko audio is RTP on every transport, as on Star6E and CV610.
   `scripts/audio_verify.sh` loses `--mode compact`.
 - **Tests:** `tests/test_maruko_audio.c` drives the Maruko send path over
   `unix://` shared, `udp://` shared and a dedicated port (V=2, PT, seq,
-  timestamp advance, SSRC, payload verbatim) and pins the PT/tick table to
-  Star6E's.
+  timestamp advance, SSRC, payload verbatim), checks the PT/tick values
+  (which match Star6E's table), the L16 byte swap on the real encode path,
+  and audio following a live `unix://` server change.
 - **Compatibility:** no API or config change. A Maruko `unix://` consumer
   that parsed the `AA 01` framing must parse RTP instead.
 

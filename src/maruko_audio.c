@@ -235,7 +235,7 @@ static void *capture_fn(void *arg)
 	return NULL;
 }
 
-static void *encode_fn(void *arg)
+void *maruko_audio_encode_fn(void *arg)
 {
 	MarukoAudioState *st = arg;
 	uint8_t enc_buf[4096];
@@ -434,7 +434,7 @@ static int start_threads(MarukoAudioState *st)
 				"(run as root?)\n");
 	}
 
-	if (pthread_create(&st->encode_thread, NULL, encode_fn, st) != 0) {
+	if (pthread_create(&st->encode_thread, NULL, maruko_audio_encode_fn, st) != 0) {
 		fprintf(stderr, "[audio] encode thread create failed\n");
 		st->running = 0;
 		audio_ring_wake(&st->cap_ring);

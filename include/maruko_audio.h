@@ -81,6 +81,10 @@ void maruko_audio_output_teardown(MarukoAudioOutput *ao);
  *  tick advance from state->codec_type and state->sample_rate. */
 void maruko_audio_rtp_init(MarukoAudioState *state);
 
+/** Encode thread body: drains cap_ring until !running and empty, sends RTP.
+ *  Exposed so tests can drive the real encode path without MI_AI. */
+void *maruko_audio_encode_fn(void *arg);
+
 /** Initialize audio capture, encoder and RTP/UDP output thread.
  *  Returns 0 on success or when audio is disabled by config; never returns
  *  non-zero — failure is non-fatal (warning + continue without audio). */

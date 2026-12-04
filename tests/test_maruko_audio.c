@@ -66,6 +66,7 @@ static int mk_audio_output(MarukoOutput *out, const char *server)
 	VencOutputUri uri;
 
 	memset(out, 0, sizeof(*out));
+	out->socket_handle = -1;
 	if (venc_config_parse_output_uri(server, &uri) != 0)
 		return -1;
 	return maruko_output_init(out, &uri, 0, 0);
@@ -242,6 +243,99 @@ static int test_maruko_audio_dedicated_port_is_rtp(void)
 	return failures;
 }
 
+/* Real encode path, PCM L16: host little-endian samples must reach the
+ * wire byte-swapped (network order, RFC 3551). */
+static int test_maruko_audio_l16_is_big_endian(void)
+{
+	static MarukoAudioState st;
+	MarukoOutput out;
+	char name[64], server[80];
+	uint8_t pkt[64];
+	static const uint8_t pcm[8] = { 0x01, 0x02, 0x03, 0x04,
+		0xFE, 0xFF, 0x00, 0x80 };
+	int failures = 0, rx;
+	ssize_t n;
+
+	snprintf(name, sizeof(name), "test_mk_audio_l16_%ld", (long)getpid());
+	snprintf(server, sizeof(server), "unix://%s", name);
+	rx = mk_audio_unix_receiver(name);
+	CHECK("mk audio l16: receiver", rx >= 0);
+	CHECK("mk audio l16: video output", mk_audio_output(&out, server) == 0);
+	memset(&st, 0, sizeof(st));
+	st.codec_type = AUDIO_CODEC_TYPE_RAW;
+	st.sample_rate = 16000;
+	st.channels = 1;
+	CHECK("mk audio l16: shared init",
+		maruko_audio_output_init(&st.output, &out, 0) == 0);
+	maruko_audio_rtp_init(&st);
+	audio_ring_init(&st.cap_ring);
+	audio_ring_push(&st.cap_ring, pcm, sizeof(pcm), 1);
+	/* running == 0: the encode loop drains the ring and returns. */
+	(void)maruko_audio_encode_fn(&st);
+	n = rx >= 0 ? recv(rx, pkt, sizeof(pkt), 0) : -1;
+	CHECK("mk audio l16: one packet", n == 12 + (ssize_t)sizeof(pcm));
+	CHECK("mk audio l16: payload byte-swapped",
+		n == 12 + (ssize_t)sizeof(pcm) &&
+		pkt[12] == 0x02 && pkt[13] == 0x01 &&
+		pkt[14] == 0x04 && pkt[15] == 0x03 &&
+		pkt[16] == 0xFF && pkt[17] == 0xFE &&
+		pkt[18] == 0x80 && pkt[19] == 0x00);
+	audio_ring_destroy(&st.cap_ring);
+	maruko_audio_output_teardown(&st.output);
+	maruko_output_teardown(&out);
+	if (rx >= 0)
+		close(rx);
+	return failures;
+}
+
+/* A live outgoing.server change to another unix:// name must redirect
+ * audio on a shared output (transport_gen cache invalidation). */
+static int test_maruko_audio_retarget_follows_video(void)
+{
+	MarukoOutput out;
+	MarukoAudioOutput ao;
+	MarukoAudioState st;
+	static const uint8_t payload[3] = { 1, 2, 3 };
+	char name_a[64], name_b[64], server[80];
+	uint8_t pkt[64];
+	int failures = 0, rx_a, rx_b;
+
+	snprintf(name_a, sizeof(name_a), "test_mk_audio_ra_%ld", (long)getpid());
+	snprintf(name_b, sizeof(name_b), "test_mk_audio_rb_%ld", (long)getpid());
+	rx_a = mk_audio_unix_receiver(name_a);
+	rx_b = mk_audio_unix_receiver(name_b);
+	CHECK("mk audio retarget: receivers", rx_a >= 0 && rx_b >= 0);
+	snprintf(server, sizeof(server), "unix://%s", name_a);
+	CHECK("mk audio retarget: video output",
+		mk_audio_output(&out, server) == 0);
+	CHECK("mk audio retarget: init",
+		maruko_audio_output_init(&ao, &out, 0) == 0);
+	memset(&st, 0, sizeof(st));
+	st.codec_type = AUDIO_CODEC_TYPE_OPUS;
+	st.sample_rate = 48000;
+	maruko_audio_rtp_init(&st);
+	CHECK("mk audio retarget: first send",
+		maruko_audio_output_send_rtp(&ao, payload, sizeof(payload),
+		&st.rtp, st.rtp_frame_ticks) == 0);
+	CHECK("mk audio retarget: first packet at A",
+		rx_a >= 0 && recv(rx_a, pkt, sizeof(pkt), 0) == 12 + 3);
+	snprintf(server, sizeof(server), "unix://%s", name_b);
+	CHECK("mk audio retarget: apply server",
+		maruko_output_apply_server(&out, server) == 0);
+	CHECK("mk audio retarget: second send",
+		maruko_audio_output_send_rtp(&ao, payload, sizeof(payload),
+		&st.rtp, st.rtp_frame_ticks) == 0);
+	CHECK("mk audio retarget: second packet at B",
+		rx_b >= 0 && recv(rx_b, pkt, sizeof(pkt), 0) == 12 + 3);
+	maruko_audio_output_teardown(&ao);
+	maruko_output_teardown(&out);
+	if (rx_a >= 0)
+		close(rx_a);
+	if (rx_b >= 0)
+		close(rx_b);
+	return failures;
+}
+
 int test_maruko_audio(void)
 {
 	int failures = 0;
@@ -250,5 +344,7 @@ int test_maruko_audio(void)
 	failures += test_maruko_audio_unix_shared_is_rtp();
 	failures += test_maruko_audio_udp_shared_is_rtp();
 	failures += test_maruko_audio_dedicated_port_is_rtp();
+	failures += test_maruko_audio_l16_is_big_endian();
+	failures += test_maruko_audio_retarget_follows_video();
 	return failures;
 }
