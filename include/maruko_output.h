@@ -130,12 +130,7 @@ int maruko_output_init(MarukoOutput *output, const VencOutputUri *uri,
 /** Initialize frame-level SHM output: create frame ring buffer. */
 int maruko_output_init_frame_shm(MarukoOutput *output, const char *shm_name);
 
-/** Observe transport pressure for telemetry.  Mirrors
- *  star6e_output_observe_pressure: hysteresis flag + in-pressure counter,
- *  caches fill_pct and transport lifetime stats for the sidecar emit /
- *  /api/v1/transport/status to read without a second query.  Should
- *  only be called when there is a sidecar subscriber — the data has
- *  no other live consumer on the producer hot path. */
+/** venc_pressure_observe() here; call only with a sidecar subscriber. */
 void maruko_output_observe_pressure(MarukoOutput *output);
 
 /* Snapshot the frame-shm ring occupancy for the low-water measurement.

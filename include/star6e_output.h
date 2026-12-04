@@ -194,16 +194,7 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup);
  * udp:// / unix:// RTP or the allocation fails. */
 int star6e_output_set_fec(Star6eOutput *output, int on);
 
-/** Observe transport pressure for telemetry. Updates the hysteresis
- *  flag (`output->pressure.in_pressure`), the in-pressure counter
- *  (`pressure.pressure_drops`), and caches the latest fill_pct + transport
- *  lifetime counters (`pressure.last_*`) for later sidecar emit / HTTP
- *  status read with no extra query.  Never directs the caller to skip
- *  — the caller MUST always emit the frame.  See
- *  `venc_observe_pressure` in output_socket.h for the rationale (skip-on-
- *  pressure broke H.265 reference chains).  Should only be called when
- *  there is a sidecar subscriber — the data has no other live consumer
- *  on the producer hot path. */
+/** venc_pressure_observe() here; call only with a sidecar subscriber. */
 void star6e_output_observe_pressure(Star6eOutput *output);
 
 /* Snapshot the frame-shm ring occupancy for the low-water measurement.

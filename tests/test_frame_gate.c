@@ -68,15 +68,8 @@ static void *race_reader(void *arg)
 			continue;
 		}
 		closed_ms = strtoull(p + 15, NULL, 10);
-		/* Bound against the writer's clock AFTER the read, not the `now`
-		 * passed in: a reader preempted between loading `now` and
-		 * reading the gate sees counters the writer advanced in the
-		 * meantime, so a stale `now` flagged a correct gate (about 1 in
-		 * 60 runs on a contended CPU).  The writer publishes its clock
-		 * before each observe, so `after` covers every interval the
-		 * read could have seen.  A racing reopen may count the last
-		 * interval twice, never more; the bug this guards against was
-		 * off by the whole 1e12 us epoch. */
+		/* Bound against the writer's clock AFTER the read: a preempted
+		 * reader sees intervals newer than any `now` loaded before it. */
 		after = __atomic_load_n(&race_now, __ATOMIC_ACQUIRE);
 		if (closed_ms * MS > after - RACE_EPOCH_US + 50 * MS)
 			race_bad++;
