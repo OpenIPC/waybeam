@@ -10,7 +10,6 @@
   },
   "isp": {
     "sensorBin": "",
-    "aeEngine": "sdk",
     "aeFps": 15,
     "gainMax": 0,
     "gainMin": 0,

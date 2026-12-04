@@ -523,7 +523,6 @@ assert_get "sensor.mode" int
 
 # ISP
 assert_get "isp.sensor_bin" string
-assert_get "isp.ae_engine" string
 assert_get "isp.exposure" uint
 assert_get "isp.awb_mode" string
 assert_get "isp.awb_ct" uint

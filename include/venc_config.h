@@ -110,14 +110,7 @@ typedef struct {
 
 typedef struct {
 	char sensor_bin[VENC_CONFIG_STRING_MAX];
-	/* AE engine selector.  "sdk" is the only value: the SDK firmware/bin AE
-	 * drives convergence and a supervisory thread enforces the gain/shutter
-	 * limits beside it (Star6E), or the paced-native 3A runs (Maruko).  The
-	 * historical "custom" userspace governor was retired (Maruko 0.22.0,
-	 * Star6E 0.47.0) and the value removed entirely — any non-"sdk" value now
-	 * warns and falls back to "sdk". */
-	char ae_engine[8];     /* "sdk" (only valid value) */
-	uint32_t ae_fps;       /* custom AE rate in Hz (default 15) */
+	uint32_t ae_fps;       /* supervisory AE limits rate in Hz (default 15) */
 	uint32_t awb_fps;      /* userspace AWB loop rate in Hz (default 15, 0=off).
 	                        * Decoupled from frame rate by design — this is
 	                        * what keeps AWB affordable at 120fps. */
