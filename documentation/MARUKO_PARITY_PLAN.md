@@ -298,11 +298,11 @@ machine + TS mux verbatim; only the per-backend NAL extraction differs.
 
 ### Phase 7 — Dual VENC probe + port (DONE; dual-stream live, dual-record awaits Phase 6)
 
-**Probe (PR #85, env-gated, kept long-term):**
+**Probe (PR #85, env-gated; removed in 0.96.0 with the other bench probes):**
 - [x] All three SDK stages returned 0 (`CreateChn` / `SetInputSourceConfig` /
   `StartRecvPic`) for chn 1 on dev 0 after chn 0 was bound.  Probe code
-  in `maruko_start_venc()` lives behind `MARUKO_DUAL_VENC_PROBE=1` so
-  a future SDK refresh can be re-checked with one env var.
+  in `maruko_start_venc()` lived behind `MARUKO_DUAL_VENC_PROBE=1`; the
+  dual-VENC port below supersedes it.
 
 **Port (branch `feature/maruko-dual-venc-port`):**
 - [x] `MarukoDualVenc` lifecycle (alloc / create chn 1 / bind / drain
