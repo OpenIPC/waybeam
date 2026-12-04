@@ -624,7 +624,7 @@ curl "http://<device-ip>/api/v1/set?outgoing.server=udp://<receiver-ip>:5600"
 - If `connectedUdp` is enabled, the UDP socket is re-connected to the new destination.
 - Live redirects support `udp://` and `unix://`. Live switch to/from `frame-shm://` is not supported (restart required).
 - `connectedUdp` applies only to `udp://`.
-- `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio. With audio and output enabled, `audioPort=0` on `frame-shm://` has no audio destination. On every backend `/api/v1/set` refuses to create it (`409 validation_failed`), and a config file carrying it starts with audio forced off for that run plus one `[venc_config] WARNING` line — video always comes up. The file itself is not rewritten, but the next save of any key (for example an `/api/v1/set`) persists `audio.enabled=false` (since venc 0.96.9; before, CV610 refused to start and Star6E and Maruko ran with audio on and sent nothing).
+- `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio. With audio and output enabled, `audioPort=0` on `frame-shm://` has no audio destination. On every backend `/api/v1/set` refuses to create it (`409 validation_failed`), and a config file carrying it starts with audio record-only (captured into recordings, never streamed) plus one `[venc_config] WARNING` line — video always comes up, and the config is not changed, so a later save persists nothing new (since venc 0.96.9; before, CV610 refused to start and Star6E and Maruko recorded audio and failed every send).
 - On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`, always as RTP with the same payload types as a dedicated port (Maruko sent an `AA 01`-framed raw chunk over `unix://` until venc 0.96.7). Audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
 - On Star6E and Maruko, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://` or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
 - `frame-shm://` publishes whole Annex-B frames into an 8-slot SPSC ring (384 KB per slot on Star6E and Maruko, 512 KB on CV610 — 16 × 512 KB is the ring *format*'s default, not what any venc backend creates); each slot is prefixed with an 8-byte `VencFrameMeta` (`pts`, `codec`, `flags`; `flags` bit 0 = IDR). On a full ring the encoder drops the frame and keeps running (never blocks). `outgoing.maxPayloadSize` does not apply (no packetization). `GET /api/v1/transport/status` reports `"transport":"frame-shm"` with `framesSent`/`fillPct`/`transportDrops`/`oversizeDrops`.
@@ -1865,9 +1865,8 @@ in Notes. As of `contract_version: 0.29.0`:
   `frame-shm://` server: an `/api/v1/set` that would create it returns
   `409 validation_failed` on every backend (CV610 already did; Star6E and
   Maruko accepted it and silently sent no audio). A config file carrying it
-  now starts on every backend with video up, audio forced off for that run
-  and one warning (CV610 refused to start before); the next save of any key
-  persists `audio.enabled=false`.
+  now starts on every backend with video up, audio record-only and one
+  warning (CV610 refused to start before); the config is not changed.
 - `0.45.0` (**breaking**, IMU removed; from venc 0.96.8): the whole `imu.*`
   section (`enabled`, `i2c_device`, `i2c_addr`, `sample_rate_hz`,
   `gyro_range_dps`, `cal_file`, `cal_samples`) is gone with its
@@ -2479,7 +2478,7 @@ in Notes. As of `contract_version: 0.29.0`:
     Both must be `0` (default) or a multiple of 32 (`>=64`).
   - `detect.confThresh` / `nmsIou` accept `[0, 1)` (0 = plugin default);
     `netWidth` / `netHeight` accept `0` or a `>=64` multiple of 32.
-- `0.57.0` (additive — new config field + new response fields).  **All of it
+- `0.57.0` (additive — new config field + new response fields; numbered on an earlier fork line and unrelated to the current numbering).  **All of it
   removed again in `0.19.0`; kept here so a reader of an older device can
   still decode what it sees.**
   - Added `outgoing.shm_throttle` (boolean, default `true`, `MUT_LIVE`,
@@ -2493,7 +2492,7 @@ in Notes. As of `contract_version: 0.29.0`:
   - Sidecar `TRANSPORT_INFO` trailer: `_pad[2]` became
     `throttle_permille` (u16, network order).  Trailer stays 16 bytes and
     later trailers keep their offsets; `0` means "not reported".
-- `0.46.0` (additive — new config fields):
+- `0.46.0` (additive — new config fields; numbered on an earlier fork line and unrelated to the 0.46.0 at the top of this log):
   - Added `isp.gain_min` (min sensor gain floor) and `isp.shutter_min_us`
     (min exposure floor, µs) to the config schema.  Both default `0` =
     "use the ISP bin's calibrated floor" (no override), symmetric with the

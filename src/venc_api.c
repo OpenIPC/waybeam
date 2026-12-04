@@ -1534,13 +1534,14 @@ const char *venc_api_validate_loaded_config(VencConfig *cfg)
 		if (err)
 			return err;
 	}
-	/* The audio-destination rule only costs audio, so a file carrying it
-	 * (hub and link bench scripts write it directly) must still bring up
-	 * video: warn and run without audio rather than refuse to start. */
+	/* The audio-destination rule only costs the audio stream, so a file
+	 * carrying it (hub and link bench scripts write it directly) must still
+	 * bring up video: warn, and the backends run audio record-only
+	 * (venc_audio_record_only).  cfg is left as loaded, so a later save
+	 * does not persist an override. */
 	if (validate_coupled_cfg(cfg, &err) == COUPLED_AUDIO_DEST) {
-		fprintf(stderr, "[venc_config] WARNING: %s; audio disabled for "
-			"this run\n", err);
-		cfg->audio.enabled = false;
+		fprintf(stderr, "[venc_config] WARNING: %s; audio is recorded "
+			"but not streamed\n", err);
 		err = NULL;
 	}
 	if (err)

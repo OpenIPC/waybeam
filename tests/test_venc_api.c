@@ -2384,8 +2384,9 @@ static int test_outgoing_fec_live(void)
 }
 
 /* audioPort=0 shares the video destination, which frame-shm:// does not
- * have.  At load every backend starts with audio forced off (video must
- * survive an audio misconfig); /api/v1/set refuses to create it (409).
+ * have.  At load the config is accepted unchanged (video must survive an
+ * audio misconfig, and a later save must not persist an override) and the
+ * backends run audio record-only; /api/v1/set refuses to create it (409).
  * Audio off, output off or a dedicated port are the controls. */
 static int test_audio_port_zero_needs_socket(void)
 {
@@ -2393,16 +2394,18 @@ static int test_audio_port_zero_needs_socket(void)
 		const char *name, *server;
 		bool audio, outgoing;
 		int port;
-		bool audio_after;
+		bool record_only;
 	} c[] = {
-		{ "audio0 udp", "udp://127.0.0.1:5600", true, true, 0, true },
-		{ "audio0 unix", "unix://now-video", true, true, 0, true },
-		{ "audio0 frame-shm: starts, audio forced off", "frame-shm://x", true, true, 0, false },
-		{ "audio0 frame-shm, audio off", "frame-shm://x", false, true, 0, false },
+		{ "audio0 udp", "udp://127.0.0.1:5600", true, true, 0, false },
+		{ "audio0 unix", "unix://now-video", true, true, 0, false },
+		{ "audio0 frame-shm: starts, record-only, cfg kept", "frame-shm://x", true, true, 0, true },
+		{ "audio0 frame-shm, audio off", "frame-shm://x", false, true, 0, true },
 		{ "audio0 frame-shm, output off", "frame-shm://x", true, false, 0, true },
-		{ "audio5601 frame-shm", "frame-shm://x", true, true, 5601, true },
+		{ "audio5601 frame-shm", "frame-shm://x", true, true, 5601, false },
 		{ "audio-1 frame-shm", "frame-shm://x", true, true, -1, true },
+		{ "audio-1 udp", "udp://127.0.0.1:5600", true, true, -1, true },
 	};
+	VencOutputUri uri;
 	static const char *const backends[] = { "star6e", "cv610", "maruko" };
 	VencConfig cfg;
 	VencApplyCallbacks cb;
@@ -2418,7 +2421,11 @@ static int test_audio_port_zero_needs_socket(void)
 		cfg.outgoing.enabled = c[i].outgoing;
 		cfg.outgoing.audio_port = c[i].port;
 		CHECK(c[i].name, venc_api_validate_loaded_config(&cfg) == NULL &&
-			cfg.audio.enabled == c[i].audio_after);
+			cfg.audio.enabled == c[i].audio &&
+			cfg.outgoing.audio_port == c[i].port &&
+			venc_config_parse_output_uri(cfg.outgoing.server, &uri) == 0 &&
+			venc_audio_record_only(cfg.outgoing.audio_port, uri.type) ==
+				c[i].record_only);
 	}
 
 	for (i = 0; i < sizeof(backends) / sizeof(backends[0]); i++) {

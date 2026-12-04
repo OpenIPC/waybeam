@@ -463,7 +463,8 @@ int maruko_audio_init(MarukoAudioState *state, const MarukoBackendConfig *cfg,
 	if (open_ai_device(state, cfg->audio.volume, cfg->audio.mute) != 0)
 		goto fail;
 
-	state->stream_disabled = (cfg->audio_port < 0);
+	state->stream_disabled = venc_audio_record_only(cfg->audio_port,
+		output->transport);
 	if (state->stream_disabled) {
 		/* Record-only: capture+encode thread still runs to feed rec_ring,
 		 * but no UDP output socket is created and no packets are sent. */

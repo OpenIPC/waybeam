@@ -1331,8 +1331,8 @@ Notes:
 socket; the receiver splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
 `frame-shm://` cannot share audio; a nonzero `audioPort` uses a dedicated
 local UDP destination. `audioPort=0` with audio on has no destination
-there: on every backend a config file carrying it starts with audio off
-(one warning) and `/api/v1/set` refuses to create it (409).
+there: on every backend a config file carrying it starts with audio
+record-only (one warning) and `/api/v1/set` refuses to create it (409).
 
 > **`unix://` requires a deep datagram queue.** Unlike UDP, an AF_UNIX
 > datagram sender blocks on the *receiver's* queue depth. The kernel

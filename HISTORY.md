@@ -12,13 +12,15 @@ Post-removal cleanups; one validation change.
   shared rule (moved from `cv610_validate_config()` into `venc_api.c`),
   only with audio and output enabled and only for a server that parses as
   something other than `udp://` / `unix://`:
-  - **config load:** venc starts video normally with audio off for this
-    run, printing `[venc_config] WARNING: outgoing.audioPort=0 shares the video
-    destination and requires a udp:// or unix:// server; audio disabled for
-    this run`. The file is not rewritten (a later save of another key
-    persists `audio.enabled=false`). An FPV craft must not lose video over
-    an audio setting, and the hub and link bench scripts write the file
-    directly. CV610 exited 1 here before.
+  - **config load:** venc starts video normally and runs audio
+    record-only (captured into recordings, not streamed), printing
+    `[venc_config] WARNING: outgoing.audioPort=0 shares the video
+    destination and requires a udp:// or unix:// server; audio is recorded
+    but not streamed`. The loaded config is not changed, so a later save
+    persists nothing new. An FPV craft must not lose video over an audio
+    setting, and the hub and link bench scripts write the file directly.
+    CV610 exited 1 here before; Star6E and Maruko already recorded audio
+    and failed each send.
   - **`/api/v1/set`** that would create the combination (a `frame-shm://`
     server, `audio.enabled=true`, `audioPort=0`) answers 409
     `validation_failed` and changes nothing.
@@ -45,7 +47,7 @@ Post-removal cleanups; one validation change.
   result against a clock loaded before the read, so a reader preempted
   mid-read failed a correct gate (about 1 in 60 runs on a contended CPU).
   It now bounds against the clock loaded after the read. New tests cover
-  the `audioPort=0` rule at load (starts, audio forced off) and on
+  the `audioPort=0` rule at load (starts, record-only, config unchanged) and on
   `/api/v1/set` (409) for every backend.
 
 Closes the 0.96 streamline series (0.96.0-0.96.9): eight removals with no
