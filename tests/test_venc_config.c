@@ -62,7 +62,6 @@ static int test_defaults(void)
 	CHECK("defaults_zoom_y", cfg.video0.zoom_y == 0.5);
 	CHECK("defaults_enabled", cfg.outgoing.enabled == false);
 	CHECK("defaults_server", cfg.outgoing.server[0] == '\0');
-	CHECK("defaults_stream_mode", strcmp(cfg.outgoing.stream_mode, "rtp") == 0);
 	CHECK("defaults_payload", cfg.outgoing.max_payload_size == 1400);
 	CHECK("defaults_connected_udp", cfg.outgoing.connected_udp == true);
 	CHECK("defaults_allow_unix_encoder_stall",
@@ -81,8 +80,6 @@ static int test_defaults(void)
 	CHECK("defaults_audio_codec", strcmp(cfg.audio.codec, "opus") == 0);
 	CHECK("defaults_audio_vol", cfg.audio.volume == 80);
 	CHECK("defaults_audio_port", cfg.outgoing.audio_port == 5601);
-	CHECK("defaults_scene_threshold_off", cfg.video0.scene_threshold == 0);
-	CHECK("defaults_scene_holdoff", cfg.video0.scene_holdoff == 2);
 	CHECK("defaults_slice_count_off", cfg.video0.slice_count == 1);
 
 	CHECK("defaults_ref_base_off", cfg.video0.ref_base == 0);
@@ -310,19 +307,23 @@ static int test_load_full_json(void)
 		 * here proves migration: the JSON value is ignored and the
 		 * always-on default (true) drives the cold-boot register hook. */
 		"  \"sensor\": { \"index\": 2, \"mode\": 3, \"unlockEnabled\": false },"
-		/* aeEngine "custom" is retired/removed — parser must migrate a
-		 * stale value to "sdk" (with a warning) rather than reject it. */
+		/* aeEngine is retired (0.96.1) — parser must ignore it. */
 		"  \"isp\": { \"sensorBin\": \"/etc/sensors/imx415.bin\","
 		"    \"aeEngine\": \"custom\","
 		"    \"gainMax\": 8192, \"shutterMaxUs\": 8000,"
 		"    \"gainMin\": 1500, \"shutterMinUs\": 200 },"
 		"  \"image\": { \"mirror\": true, \"flip\": true },"
 		"  \"video0\": { \"codec\": \"h264\", \"rcMode\": \"vbr\", \"fps\": 90,"
-		/* "codec" above is intentionally legacy — parser must silently drop it. */
+		/* "codec" above is intentionally legacy — parser must silently drop it.
+		 * sceneThreshold/sceneHoldoff are retired (0.96.4) — ignored too. */
 		"    \"size\": \"1280x720\", \"bitrate\": 4096, \"gopSize\": 1, \"qpDelta\": -7,"
+		"    \"sceneThreshold\": 150, \"sceneHoldoff\": 3,"
 		"    \"framing\": \"zoom-2x\", \"zoomX\": 0.25, \"zoomY\": 0.75 },"
+		/* streamMode is retired (0.96.3) — parser must ignore it. */
 		"  \"outgoing\": { \"enabled\": true, \"server\": \"udp://10.0.0.1:6000\", \"streamMode\": \"compact\", \"maxPayloadSize\": 1200, \"connectedUdp\": false, \"allowUnixEncoderStall\": true },"
-		"  \"fpv\": { \"roiEnabled\": true, \"roiQp\": -18, \"roiSteps\": 2, \"noiseLevel\": 5 }"
+		"  \"fpv\": { \"roiEnabled\": true, \"roiQp\": -18, \"roiSteps\": 2, \"noiseLevel\": 5 },"
+		/* The attitude section is retired (0.96.5) — parser must ignore it. */
+		"  \"attitude\": { \"enabled\": true, \"mountDeg\": 90 }"
 		"}";
 
 	char *path = write_temp_json(json);
@@ -344,8 +345,6 @@ static int test_load_full_json(void)
 	CHECK("load_unlock_legacy_ignored",
 		cfg.sensor.unlock_enabled == true);   /* JSON had false; default wins */
 	CHECK("load_isp_bin", strcmp(cfg.isp.sensor_bin, "/etc/sensors/imx415.bin") == 0);
-	CHECK("load_ae_engine_custom_migrates_sdk",
-		strcmp(cfg.isp.ae_engine, "sdk") == 0);   /* JSON had "custom"; falls back */
 	CHECK("load_isp_gain_max", cfg.isp.gain_max == 8192);
 	CHECK("load_isp_shutter_max", cfg.isp.shutter_max_us == 8000);
 	CHECK("load_isp_gain_min", cfg.isp.gain_min == 1500);
@@ -365,7 +364,6 @@ static int test_load_full_json(void)
 	CHECK("load_zoom_y", cfg.video0.zoom_y == 0.75);
 	CHECK("load_enabled", cfg.outgoing.enabled == true);
 	CHECK("load_server", strcmp(cfg.outgoing.server, "udp://10.0.0.1:6000") == 0);
-	CHECK("load_stream_mode", strcmp(cfg.outgoing.stream_mode, "compact") == 0);
 	CHECK("load_payload", cfg.outgoing.max_payload_size == 1200);
 	CHECK("load_connected_udp", cfg.outgoing.connected_udp == false);
 	CHECK("load_allow_unix_encoder_stall",
@@ -414,7 +412,6 @@ static int test_load_full_json(void)
 			unlink(p2); free(p2);
 		}
 	}
-	/* scene_threshold/scene_holdoff live in video0 section */
 
 	return failures;
 }
@@ -588,10 +585,14 @@ static int test_uri_parsing(void)
 	CHECK("unix_output_uri_name",
 		strcmp(parsed.endpoint, "waybeam_venc") == 0);
 
+	ret = venc_config_parse_output_uri("frame-shm://venc_ring", &parsed);
+	CHECK("frame_shm_output_uri_ok", ret == 0);
+	CHECK("frame_shm_output_uri_type", parsed.type == VENC_OUTPUT_URI_FRAME_SHM);
+	CHECK("frame_shm_output_uri_name", strcmp(parsed.endpoint, "venc_ring") == 0);
+
+	/* The packet-ring scheme was removed: now just an unknown scheme. */
 	ret = venc_config_parse_output_uri("shm://venc_ring", &parsed);
-	CHECK("shm_output_uri_ok", ret == 0);
-	CHECK("shm_output_uri_type", parsed.type == VENC_OUTPUT_URI_SHM);
-	CHECK("shm_output_uri_name", strcmp(parsed.endpoint, "venc_ring") == 0);
+	CHECK("shm_output_uri_unknown_scheme", ret == -1);
 
 	/* Bad scheme */
 	ret = venc_config_parse_server_uri("http://bad:80",
@@ -628,7 +629,6 @@ static int test_roundtrip(void)
 	cfg.video0.bitrate = 12000;
 	cfg.video0.qp_delta = 6;
 	cfg.system.verbose = true;
-	cfg.video0.scene_threshold = 150;
 	strcpy(cfg.video0.framing, "zoom-2x");  /* zoom_pct derived on reload */
 	cfg.video0.zoom_x = 0.25;
 	cfg.video0.zoom_y = 0.75;
@@ -654,7 +654,6 @@ static int test_roundtrip(void)
 	CHECK("roundtrip_bitrate", cfg2.video0.bitrate == 12000);
 	CHECK("roundtrip_qp_delta", cfg2.video0.qp_delta == 6);
 	CHECK("roundtrip_verbose", cfg2.system.verbose == true);
-	CHECK("roundtrip_scene_threshold", cfg2.video0.scene_threshold == 150);
 	CHECK("roundtrip_framing", strcmp(cfg2.video0.framing, "zoom-2x") == 0);
 	CHECK("roundtrip_zoom_pct", cfg2.video0.zoom_pct == 0.5);
 	CHECK("roundtrip_zoom_x", cfg2.video0.zoom_x == 0.25);
@@ -1071,7 +1070,6 @@ static int test_sample_config_file(void)
 	}
 	CHECK("sample_enabled", cfg.outgoing.enabled == false);
 	CHECK("sample_server", strcmp(cfg.outgoing.server, "") == 0);
-	CHECK("sample_stream_mode", strcmp(cfg.outgoing.stream_mode, "rtp") == 0);
 	CHECK("sample_bitrate", cfg.video0.bitrate == 8192);
 	CHECK("sample_web_port", cfg.system.web_port == 80);
 	CHECK("sample_audio_off", cfg.audio.enabled == false);

@@ -1852,7 +1852,6 @@ static int prepare_pipeline_config(Star6ePipelineState *state,
 		return -1;
 	}
 	if (star6e_output_prepare(&pconf->output_setup, vcfg->outgoing.server,
-	    vcfg->outgoing.stream_mode,
 	    vcfg->outgoing.connected_udp) != 0)
 		return -1;
 	pconf->output_setup.allow_unix_encoder_stall =
@@ -2326,8 +2325,7 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 			"set outgoing.server over the API to recover\n");
 	}
 
-	star6e_video_init(&state->video, vcfg, pconf->sensor_framerate,
-		&state->output);
+	star6e_video_init(&state->video, vcfg, pconf->sensor_framerate);
 
 	/* Resolve isp.sensorBin: configured path takes precedence; if empty
 	 * or unreadable, fall back to /etc/sensors/<sensor>.bin keyed off
@@ -2393,12 +2391,7 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 
 	star6e_pipeline_set_hw_clocks(pconf->oc_level, vcfg->system.verbose);
 
-	if (star6e_output_is_shm(&state->output) &&
-	    vcfg->outgoing.audio_port == 0) {
-		printf("[audio] Disabled in SHM mode (audioPort=0 has no socket to share)\n");
-	} else {
-		star6e_audio_init(&state->audio, vcfg, &state->output);
-	}
+	star6e_audio_init(&state->audio, vcfg, &state->output);
 
 	/* IMU */
 	if (vcfg->imu.enabled) {

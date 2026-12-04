@@ -29,11 +29,10 @@ int maruko_output_init(MarukoOutput *output, const VencOutputUri *uri,
 {
 	if (!output)
 		return -1;
-	if (!uri || uri->type == VENC_OUTPUT_URI_SHM)
+	if (!uri)
 		return -1;
 
 	output->socket_handle = -1;
-	output->ring = NULL;
 	output->dst_len = 0;
 	output->transport = VENC_OUTPUT_URI_UDP;
 	memset(&output->dst, 0, sizeof(output->dst));
@@ -67,61 +66,12 @@ int maruko_output_init(MarukoOutput *output, const VencOutputUri *uri,
 	return 0;
 }
 
-int maruko_output_init_shm(MarukoOutput *output, const char *shm_name)
-{
-	uint32_t slot_data;
-
-	if (!output || !shm_name || !shm_name[0])
-		return -1;
-
-	output->socket_handle = -1;
-	output->ring = NULL;
-	output->dst_len = 0;
-	output->transport = VENC_OUTPUT_URI_UDP;
-	memset(&output->dst, 0, sizeof(output->dst));
-	output->requested_connected_udp = 0;
-	output->connected_udp = 0;
-	output->allow_unix_encoder_stall = 0;
-	output->send_errors = 0;
-	output->trunc_warned = 0;
-	output->oversize_warned = 0;
-	output->bad_au_drops = 0;
-	/* The window state too, not just the published scalar: a stale
-	 * low_water_ready would skip the reset on the next ring and let a
-	 * carried-over low_slots of 0 swallow the new ring's first sample,
-	 * publishing "perfectly drained" over a ring that is full. */
-	output->low_water_ready = 0;
-	memset(&output->low_water, 0, sizeof(output->low_water));
-	memset(&output->send_queue, 0, sizeof(output->send_queue));
-	__atomic_store_n(&output->socket_drops, 0, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->socket_writes, 0, __ATOMIC_RELAXED);
-	memset(&output->batch, 0, sizeof(output->batch));
-	output->batch.socket_handle = -1;
-
-	/* Slot fits the validated payload ceiling so any value in
-	 * [VENC_OUTPUT_PAYLOAD_MIN_BYTES, VENC_OUTPUT_PAYLOAD_CEILING_BYTES]
-	 * applies live without restart, matching UDP/unix:// behavior. */
-	slot_data = (uint32_t)VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12;
-	output->ring = venc_ring_create(shm_name, 512, slot_data);
-	if (!output->ring) {
-		fprintf(stderr, "ERROR: [maruko] venc_ring_create(%s) failed\n",
-			shm_name);
-		return -1;
-	}
-
-	printf("> [maruko] SHM output: %s (slot_data=%u)\n", shm_name,
-		slot_data);
-	__atomic_fetch_add(&output->transport_gen, 2, __ATOMIC_RELEASE);
-	return 0;
-}
-
 int maruko_output_init_frame_shm(MarukoOutput *output, const char *shm_name)
 {
 	if (!output || !shm_name || !shm_name[0])
 		return -1;
 
 	output->socket_handle = -1;
-	output->ring = NULL;
 	output->frame_ring = NULL;
 	output->dst_len = 0;
 	output->transport = VENC_OUTPUT_URI_FRAME_SHM;
@@ -176,16 +126,7 @@ void maruko_output_observe_pressure(MarukoOutput *output)
 	if (!output)
 		return;
 
-	if (output->ring) {
-		venc_ring_fill_t fill;
-		if (venc_ring_get_fill(output->ring, &fill) == 0) {
-			fill_pct = fill.fill_pct;
-			full_drops = (uint32_t)fill.full_drops;
-			writes = (uint32_t)fill.writes;
-			oversize_drops = (uint32_t)fill.oversize_drops;
-			have_fill = 1;
-		}
-	} else if (output->frame_ring) {
+	if (output->frame_ring) {
 		venc_frame_ring_fill_t fill;
 		if (venc_frame_ring_get_fill(output->frame_ring, &fill) == 0) {
 			fill_pct = fill.fill_pct;
@@ -229,11 +170,7 @@ int maruko_output_apply_server(MarukoOutput *output, const char *uri)
 	if (!output || !uri)
 		return -1;
 
-	/* SHM output doesn't support live server change */
-	if (output->ring) {
-		fprintf(stderr, "ERROR: [maruko] cannot change server in SHM mode\n");
-		return -1;
-	}
+	/* frame-SHM output doesn't support live server change */
 	if (output->frame_ring) {
 		fprintf(stderr, "ERROR: [maruko] cannot change server in "
 			"frame-SHM mode\n");
@@ -242,10 +179,9 @@ int maruko_output_apply_server(MarukoOutput *output, const char *uri)
 
 	if (venc_config_parse_output_uri(uri, &parsed) != 0)
 		return -1;
-	if (parsed.type == VENC_OUTPUT_URI_SHM ||
-	    parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
+	if (parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		fprintf(stderr, "ERROR: [maruko] cannot change server to "
-			"shm:// or frame-shm:// live\n");
+			"frame-shm:// live\n");
 		return -1;
 	}
 
@@ -402,13 +338,11 @@ static int maruko_batch_flush(MarukoOutput *output)
 	return (int)sent_total;
 }
 
-/* No RTP stream-mode check here: validation holds outgoing.fec to
- * streamMode=rtp, and streamMode is restart-only. */
 int maruko_output_set_fec(MarukoOutput *output, int on)
 {
 	if (!output)
 		return -1;
-	if (on && !output->fec.arena && (output->ring || output->frame_ring ||
+	if (on && !output->fec.arena && (output->frame_ring ||
 	    (output->transport != VENC_OUTPUT_URI_UDP &&
 	     output->transport != VENC_OUTPUT_URI_UNIX)))
 		return -1;
@@ -437,10 +371,6 @@ void maruko_output_begin_frame(MarukoOutput *output)
 	b->discard_as_error = 0;
 	venc_fec_begin_frame(&output->fec);
 	output->fec_lost0 = maruko_output_lost(output);
-
-	/* SHM output is not batched — skip the snapshot entirely. */
-	if (output->ring)
-		return;
 
 	/* Seqlock read of transport state: retry while apply_server() holds
 	 * an odd generation. Matches the writer pattern in
@@ -592,10 +522,6 @@ void maruko_output_teardown(MarukoOutput *output)
 	if (!output)
 		return;
 
-	if (output->ring) {
-		venc_ring_destroy(output->ring);
-		output->ring = NULL;
-	}
 	if (output->frame_ring) {
 		venc_frame_ring_destroy(output->frame_ring);
 		output->frame_ring = NULL;

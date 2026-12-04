@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # audio_verify.sh — Receive and verify audio from venc UDP output
 #
-# Supports both RTP mode (PT 110) and compact mode (0xAA header).
+# Supports RTP (PT 110) and compact raw audio (0xAA header), which Maruko
+# sends when the video server is not udp://.
 # Uses GStreamer or ffmpeg depending on what's available.
 #
 # Usage:
@@ -12,7 +13,7 @@
 #   --codec CODEC      Audio codec: pcm, g711a, g711u, g726 (default: pcm)
 #   --rate RATE        Sample rate in Hz (default: 16000)
 #   --channels CH      Channel count: 1 or 2 (default: 1)
-#   --mode MODE        Stream mode: rtp or compact (default: rtp)
+#   --mode MODE        Audio framing: rtp or compact (default: rtp)
 #   --duration SEC     Recording duration in seconds (default: 5)
 #   --output FILE      Output file (default: /tmp/venc_audio_test.wav)
 #   --play             Play audio through speakers instead of saving
@@ -100,7 +101,7 @@ echo ""
 
 if [[ $DUMP -eq 1 ]]; then
 	echo "Listening for UDP packets on port $PORT (${DURATION}s)..."
-	echo "Tip: First byte 0x80 = RTP, 0xAA = compact audio, other = compact video"
+	echo "Tip: First byte 0x80 = RTP, 0xAA = compact (raw) audio"
 	echo ""
 	if has_socat; then
 		timeout "$DURATION" socat -x UDP-LISTEN:"$PORT",reuseaddr /dev/null 2>&1 || true
@@ -183,7 +184,7 @@ if [[ "$MODE" == "compact" ]]; then
 	if [[ "$RAW_SIZE" -eq 0 ]]; then
 		echo "WARNING: No data received. Check that:"
 		echo "  - venc is running with audio.enabled=true"
-		echo "  - outgoing.streamMode is 'compact'"
+		echo "  - the backend is Maruko and outgoing.server is not udp://"
 		echo "  - Destination IP points to this machine, port $PORT"
 		rm -f "$RAW_FILE"
 		exit 1
@@ -270,7 +271,7 @@ if [[ "$TOOL" == "gstreamer" ]]; then
 				echo ""
 				echo "WARNING: Output file is very small ($SIZE bytes)."
 				echo "  - Is venc running with audio.enabled=true?"
-				echo "  - Is outgoing.streamMode set to 'rtp'?"
+				echo "  - On Maruko with a non-udp:// server, audio is raw: use --mode compact"
 				echo "  - Is the destination IP correct?"
 			fi
 		else
