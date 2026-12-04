@@ -264,7 +264,6 @@ ssh root@<HOST> "killall waybeam; sleep 2"
 scp -O out/star6e/waybeam root@<HOST>:/usr/bin/waybeam
 
 # 4. (Optional) Modify config — always use json_cli, never sed
-ssh root@<HOST> "json_cli -s .isp.aeEngine '\"custom\"' -i /etc/waybeam.json"
 ssh root@<HOST> "json_cli -s .system.verbose true -i /etc/waybeam.json"
 
 # 5. Start waybeam as a daemon with log capture
@@ -288,7 +287,6 @@ ssh root@<HOST> "wget -q -O- http://127.0.0.1/api/v1/ae"
 ssh root@<HOST> "grep 'limits updated' /tmp/waybeam.log"
 
 # 11. Cleanup — restore config and stop
-ssh root@<HOST> "json_cli -s .isp.aeEngine '\"sdk\"' -i /etc/waybeam.json"
 ssh root@<HOST> "json_cli -s .system.verbose false -i /etc/waybeam.json"
 ssh root@<HOST> "killall waybeam"
 ```
@@ -512,7 +510,7 @@ layers above; prefer the data-driven `FIELD_UI` path for new module fields.
 
 Key naming conventions:
 - C struct fields: `snake_case` (e.g., `sample_rate_hz`)
-- API field names: `section.snake_case` (e.g., `imu.sample_rate_hz`)
+- API field names: `section.snake_case` (e.g., `audio.sample_rate`)
 - Config JSON keys: `camelCase` (e.g., `sampleRateHz`)
 - WebUI SECTIONS keys: must match config JSON keys exactly
 - Alias table: maps config JSON camelCase → API snake_case

@@ -234,7 +234,7 @@ static void *star6e_audio_encode_fn(void *arg)
 					audio_ring_push(state->rec_ring, enc_buf,
 						(uint16_t)encoded, ts_us);
 				if (!state->stream_disabled)
-					(void)star6e_audio_output_send(&state->output,
+					(void)star6e_audio_output_send_rtp(&state->output,
 						enc_buf, (size_t)encoded,
 						&state->rtp, state->rtp_frame_ticks);
 				off += chunk_bytes;
@@ -249,24 +249,15 @@ static void *star6e_audio_encode_fn(void *arg)
 			len = audio_codec_encode_g711((const int16_t *)data, n,
 				enc_buf, state->codec_type);
 			data = enc_buf;
-		} else if (len > 0 && state->codec_type < 0 &&
-		           star6e_output_is_rtp(state->output.video_output)) {
-			/* RFC 3551: L16 samples are carried in network byte order.
-			 * The MI_AI pipeline yields native (little-endian) S16, so
-			 * swap into enc_buf before RTP packetization. */
-			size_t pairs = (len & ~(size_t)1) / 2;
-			if (pairs > sizeof(enc_buf) / 2)
-				pairs = sizeof(enc_buf) / 2;
-			for (size_t i = 0; i < pairs; i++) {
-				enc_buf[2 * i]     = data[2 * i + 1];
-				enc_buf[2 * i + 1] = data[2 * i];
-			}
+		} else if (len > 0 && state->codec_type < 0) {
+			/* RFC 3551: L16 in network byte order; MI_AI yields LE S16. */
+			len  = audio_codec_l16_to_be(data, len, enc_buf,
+				sizeof(enc_buf));
 			data = enc_buf;
-			len  = pairs * 2;
 		}
 
 		if (len > 0 && !state->stream_disabled)
-			(void)star6e_audio_output_send(&state->output, data, len,
+			(void)star6e_audio_output_send_rtp(&state->output, data, len,
 				&state->rtp, state->rtp_frame_ticks);
 	}
 
@@ -352,44 +343,12 @@ static int start_audio_output_and_thread(Star6eAudioState *state,
 		 * but no UDP output socket is created and no packets are sent. */
 		star6e_audio_output_reset(&state->output);
 	} else if (star6e_audio_output_init(&state->output, output,
-	    (uint16_t)vcfg->outgoing.audio_port,
-	    vcfg->outgoing.max_payload_size) != 0) {
+	    (uint16_t)vcfg->outgoing.audio_port) != 0) {
 		return -1;
 	}
 
-	if (star6e_output_is_rtp(output)) {
-		state->rtp.seq = (uint16_t)(rand() & 0xFFFF);
-		state->rtp.timestamp = (uint32_t)rand();
-		state->rtp.ssrc = ((uint32_t)rand() << 16) ^ (uint32_t)rand() ^ 0xA0D1DEAD;
-		/* Use standard static PTs when rate matches RFC 3551,
-		 * dynamic PTs for non-standard rates */
-		if (state->codec_type == AUDIO_TYPE_G711U &&
-		    state->sample_rate == 8000)
-			state->rtp.payload_type = 0;   /* PCMU 8kHz mono */
-		else if (state->codec_type == AUDIO_TYPE_G711A &&
-		         state->sample_rate == 8000)
-			state->rtp.payload_type = 8;   /* PCMA 8kHz mono */
-		else if (state->codec_type == AUDIO_TYPE_G711U)
-			state->rtp.payload_type = 112; /* PCMU non-8kHz */
-		else if (state->codec_type == AUDIO_TYPE_G711A)
-			state->rtp.payload_type = 113; /* PCMA non-8kHz */
-		else if (state->codec_type == AUDIO_TYPE_OPUS)
-			state->rtp.payload_type = 98; /* dynamic PT for Opus (majestic convention) */
-		else if (state->codec_type < 0 &&
-		         state->sample_rate == 44100)
-			state->rtp.payload_type = 11;  /* L16 44.1kHz mono */
-		else
-			state->rtp.payload_type = 110; /* dynamic PCM */
-		/* Opus uses a 48kHz nominal RTP clock per RFC 7587 §4.2.
-		 * All other codecs use samples per frame at the capture rate. */
-		if (state->codec_type == AUDIO_TYPE_OPUS)
-			state->rtp_frame_ticks = OPUS_RTP_CLOCK_HZ / 50;
-		else
-			state->rtp_frame_ticks = (unsigned int)(state->sample_rate / 50);
-	} else {
-		memset(&state->rtp, 0, sizeof(state->rtp));
-		state->rtp_frame_ticks = 0;
-	}
+	audio_codec_rtp_setup(&state->rtp, state->codec_type,
+		state->sample_rate, &state->rtp_frame_ticks);
 
 	if (!state->stream_disabled &&
 	    output->transport == VENC_OUTPUT_URI_UDP &&

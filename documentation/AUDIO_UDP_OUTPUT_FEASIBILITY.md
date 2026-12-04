@@ -117,6 +117,8 @@ Standard RTP packetization with 12-byte header:
 
 ### Compact mode (`"streamMode": "compact"`)
 
+> Historical: compact mode and the 0xAA framing were removed in 0.96.3/0.96.7.
+
 4-byte header followed by audio payload:
 
 ```

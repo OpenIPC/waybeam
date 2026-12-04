@@ -9,7 +9,7 @@ survives across sessions.
 - **Feature:** opt-in DIS on the VPE pipeline. A thread drains VPE port0,
   runs `MI_IVE_Shift_Detector` on a centre Y patch, and `MI_SYS_BufBlitPa`-
   crops a shifted window into VENC ch0's input. AE meter follows the crop.
-  IMU gyro samples flow into a ring as a fusion seam (optical-only today).
+  The estimate is optical-only (the IMU gyro ring was removed in 0.96.8).
 - **Key code:** `src/star6e_pipeline.c` (stab block + `bind_and_finalize`),
   `src/star6e_runtime.c` (OSD panel anchor), `src/debug_osd.c`.
 - **Config fields (video0):** `stabCropPct` (0=off, 50..100=crop %),
@@ -120,7 +120,7 @@ ssh root@192.168.1.13 "killall waybeam"
 - [ ] ch0 main stream stays alive (no stall); dual ch1 is NOT started.
 - **Expect:** warning logged, ch0 healthy. **Result:** PASS (with a behavior note). `record.mode=dual` + `stabCropPct=80` → warning fires: `dual recording disabled while image stabilization is active … cannot share VPE port0`. ch0 stays healthy (stab streaming 2048x1536, ~40 fps); no second VPE-port0 channel started. **NOTE: it does not fully disable recording — `[ts_recorder] started: …rec_…opus.ts` still fires and writes one .ts of the stabilized main stream (graceful downgrade dual→main-channel record). Confirm this is intended vs. a guard gap.** (The wedge that hit during this restart, see T6, was later reproduced on a plain stab toggle too, so it is not specific to dual.)
 
-### T5 — IMU gyro ring plumbing (only if an IMU is wired)
+### T5 — IMU gyro ring plumbing (retired: IMU removed in 0.96.8)
 - [ ] `json_cli -s .imu.enabled true`, set `i2cDevice`/`i2cAddr` for the
       board, restart with stab ON.
 - [ ] `grep 'stab tick' /tmp/waybeam.log` → `gyro_n` > 0 and `gyro=(…)`

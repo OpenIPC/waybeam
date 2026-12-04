@@ -10,15 +10,12 @@
  * Each slot carries an 8-byte metadata header (VencFrameMeta) followed
  * by the Annex B frame data (NALs with start codes preserved).
  *
- * Differs from venc_ring (RTP-packet ring):
+ * Design notes:
  *   - uint32_t slot lengths (frames can exceed 64 KB)
- *   - larger default slot_data_size (384 KB SigmaStar / 512 KB CV610,
- *     vs ~4 KB)
+ *   - slot_data_size 384 KB SigmaStar / 512 KB CV610
  *   - staged write API (begin/append/commit) to gather scattered NAL
  *     data from the encoder without a separate staging buffer
- *   - separate magic/version to prevent cross-type attach
- *
- * Memory ordering and futex wake follow the same pattern as venc_ring.
+ *   - its own magic/version so a consumer refuses any other ring layout
  */
 
 #include <stddef.h>

@@ -2,19 +2,18 @@
  * Per-VENC-channel IDR rate limiter.
  *
  * IDR (keyframe) requests originate from several unrelated producers:
- * scene detector, HTTP API (/api/v1/idr, /api/v1/dual/idr), recorder
- * start, controls-apply paths.  Without coordination a bug-driven burst
- * (for example a mis-tuned scene threshold during a camera pan) can
- * crater per-frame bitrate by back-to-back forced keyframes.  This
- * module enforces a minimum spacing between honored IDRs per channel;
- * requests inside the lockout window are silently coalesced and counted
- * in a rate-limited counter.
+ * HTTP API (/api/v1/idr, /api/v1/dual/idr), recorder start, output
+ * malformed-AU recovery, controls-apply paths.  Without coordination a
+ * bug-driven burst can crater per-frame bitrate by back-to-back forced
+ * keyframes.  This module enforces a minimum spacing between honored
+ * IDRs per channel; requests inside the lockout window are silently
+ * coalesced and counted in a rate-limited counter.
  *
  * Policy is compile-time:
  *   IDR_RATE_LIMIT_MIN_SPACING_US = 100000 (100 ms)
  *
  * 100 ms at 120 fps = 12 frames between honored IDRs, well above the
- * sensible scene-cooldown floor and well below the typical GOP period
+ * sensible recovery floor and well below the typical GOP period
  * (≈83 ms at GOP=10) — so auto-GOP IDRs are unaffected (they're not
  * RequestIdr-driven), forced IDRs coalesce when fired in a storm.
  *
@@ -45,7 +44,7 @@ int idr_rate_limit_allow(int venc_chn);
 /* Honor a BOOTSTRAP IDR unconditionally, bypassing the spacing check.
  *
  * The spacing gate exists to coalesce storms from producers that are merely
- * asking for a fresher picture — the scene detector, /api/v1/idr.  Losing one
+ * asking for a fresher picture — /api/v1/idr, AU recovery.  Losing one
  * of those costs nothing: another is already in flight, which is exactly why
  * idr_rate_limit_allow() reports a coalesced request as success.
  *

@@ -18,8 +18,6 @@
 #include "maruko_framing.h"
 #include "maruko_framing_host.h"
 #include "maruko_recorder.h"
-#include "maruko_stab_bench.h"
-#include "maruko_stabfill_probe.h"
 #include "maruko_ts_recorder.h"
 #include "maruko_video.h"
 #include "output_socket.h"
@@ -62,8 +60,7 @@ static void mk_mirror_record_locks_init(MarukoBackendContext *ctx);
 static void maruko_recorder_start_idr(MarukoBackendContext *ctx);
 static void maruko_service_record_control(MarukoBackendContext *ctx);
 
-/* Rate-limited forced IDR — defined next to the scene detector that was its
- * first caller, and also wired as MarukoOutput::request_idr in
+/* Rate-limited forced IDR — wired as MarukoOutput::request_idr in
  * bind_maruko_pipeline(). */
 static void maruko_report_frame_gate_setup(FrameGateSetupStatus st,
 	const FrameGate *g, uint32_t slot_count);
@@ -2245,60 +2242,6 @@ static int maruko_start_venc(const MarukoBackendConfig *cfg,
 		framerate, cfg->rc_codec);
 	/* refPred is applied earlier (pre-StartRecvPic); see comment above. */
 
-	/* Phase 7 dual-VENC SDK probe (debug-only, env-gated).
-	 *
-	 * Set MARUKO_DUAL_VENC_PROBE=1 to attempt CreateChn(dev, 1, ...)
-	 * after channel 0 is fully started.  Reports a 3-stage signal:
-	 *   (a) CreateChn ret  — does SDK accept a 2nd channel on dev 0?
-	 *   (b) SetInputSourceConfig ret — RING_DMA path accepts ch1?
-	 *   (c) StartRecvPic ret — channel actually starts?
-	 *
-	 * Channel 1 is torn down immediately; this does NOT bind VPE -> ch1.
-	 * Use the result to decide whether to commit to a full Phase 7 port
-	 * (Gemini-style mirror or per-channel resolution) on Maruko.
-	 */
-	if (getenv("MARUKO_DUAL_VENC_PROBE")) {
-		MI_VENC_CHN probe_ch = 1;
-		i6c_venc_chn probe_attr = attr;  /* mirror chn 0 attrs */
-		MI_S32 probe_ret;
-
-		printf("> [maruko][probe] dual-VENC SDK probe BEGIN "
-			"(dev=%d, probe_chn=%d)\n",
-			(int)venc_dev, (int)probe_ch);
-
-		probe_ret = maruko_mi_venc_create_chn(venc_dev, probe_ch,
-			&probe_attr);
-		printf("> [maruko][probe] CreateChn(dev=%d, chn=%d) ret=%d\n",
-			(int)venc_dev, (int)probe_ch, (int)probe_ret);
-
-		if (probe_ret == 0) {
-			i6c_venc_src_conf src = I6C_VENC_SRC_CONF_RING_DMA;
-			MI_S32 src_ret = maruko_mi_venc_set_input_source(
-				venc_dev, probe_ch, &src);
-			printf("> [maruko][probe] SetInputSourceConfig(chn=%d,"
-				" RING_DMA) ret=%d\n",
-				(int)probe_ch, (int)src_ret);
-
-			MI_S32 start_ret = maruko_mi_venc_start_recv(venc_dev,
-				probe_ch);
-			printf("> [maruko][probe] StartRecvPic(chn=%d) ret=%d\n",
-				(int)probe_ch, (int)start_ret);
-			if (start_ret == 0)
-				(void)maruko_mi_venc_stop_recv(venc_dev, probe_ch);
-
-			(void)maruko_mi_venc_destroy_chn(venc_dev, probe_ch);
-			printf("> [maruko][probe] DestroyChn(chn=%d) — torn down\n",
-				(int)probe_ch);
-		}
-
-		printf("> [maruko][probe] dual-VENC SDK probe END\n");
-	}
-
-	/* Phase 5a stab-fill go/no-go: does the i6c VENC accept manual
-	 * ChnInputPort pushes? (env-gated; see maruko_stabfill_probe.h). */
-	if (getenv("MARUKO_STABFILL_PROBE"))
-		maruko_stabfill_probe_run((int)venc_dev, &attr, width, height);
-
 	return 0;
 }
 
@@ -2781,29 +2724,9 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 		 * the value removed entirely in 0.47.0 — paced native is the only
 		 * AE (HISTORY 0.22.0). */
 
-		/* Experimental bench toggle: WAYBEAM_NO_3A=1 freezes 3A entirely —
-		 * pause the vendor auto-run (SetRunMode OFF) and start NO pacer /
-		 * supervisory thread, so AE/AWB hold at the ISP-bin defaults (static
-		 * exposure). Sheds all per-frame 3A/apply cost, to test whether 3A —
-		 * vs the raw ISP per-frame time budget — is what caps high fps.
-		 * Bench use only (exposure no longer adapts). */
-		const char *no_3a_env = getenv("WAYBEAM_NO_3A");
-		int no_3a = (no_3a_env && no_3a_env[0] && no_3a_env[0] != '0');
-		if (no_3a) {
-			if (g_inj_setrunmode) {
-				int rm = g_inj_setrunmode(0, 0, 1); /* E_CUS3A_MODE_OFF */
-				printf("> [maruko] WAYBEAM_NO_3A: CUS3A_SetRunMode(OFF) "
-					"ret=%d — 3A FROZEN (static IQ, no pacer/"
-					"supervisory)\n", rm);
-			} else {
-				printf("> [maruko] WAYBEAM_NO_3A set but CUS3A_SetRunMode "
-					"symbol missing — vendor 3A stays active\n");
-			}
-		}
-
 		/* Supervisory thread: limits-only (enforces isp.gainMax and
 		 * the fps-derived shutter ceiling on the vendor algo). */
-		if (!no_3a && ctx->cfg.ae_fps > 0) {
+		if (ctx->cfg.ae_fps > 0) {
 			MarukoCus3aConfig ae_cfg;
 			maruko_cus3a_config_defaults(&ae_cfg);
 			ae_cfg.sensor_fps    = ctx->sensor.fps;
@@ -2842,7 +2765,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 		 * auto-run.  If any is missing, leave the vendor auto-run
 		 * active (full-rate, correct image, higher CPU) rather than
 		 * pausing it and ticking an unarmed RunOnce (frozen 3A). */
-		if (!no_3a && g_inj_setrunmode && g_inj_runonce && g_inj_runonce_now) {
+		if (g_inj_setrunmode && g_inj_runonce && g_inj_runonce_now) {
 			g_inj_run = 1;
 			if (pthread_create(&g_inj_flip_thread, NULL,
 					maruko_ae_pacer_thread, NULL) != 0)
@@ -2852,7 +2775,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 			printf("> [maruko] AE mode: paced native 3A "
 				"(vendor AE+AWB, pacer @%u Hz after "
 				"convergence)\n", g_inj_fps);
-		else if (!no_3a)
+		else
 			printf("> [maruko] AE mode: native full-rate "
 				"(pacer unavailable — CUS3A symbols "
 				"missing)\n");
@@ -2865,15 +2788,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 	 * parity — see star6e_ae_crop_mark_ready. */
 	maruko_ae_crop_mark_ready(ctx);
 
-	if (ctx->cfg.output_uri.type == VENC_OUTPUT_URI_SHM) {
-		if (ctx->cfg.stream_mode != MARUKO_STREAM_RTP) {
-			fprintf(stderr, "ERROR: [maruko] shm:// requires RTP mode\n");
-			return -1;
-		}
-		if (maruko_output_init_shm(&ctx->output,
-		    ctx->cfg.output_uri.endpoint) != 0)
-			return -1;
-	} else if (ctx->cfg.output_uri.type == VENC_OUTPUT_URI_FRAME_SHM) {
+	if (ctx->cfg.output_uri.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		if (maruko_output_init_frame_shm(&ctx->output,
 		    ctx->cfg.output_uri.endpoint) != 0)
 			return -1;
@@ -2921,9 +2836,8 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 			return -1;
 	}
 
-	/* After the init above, whose reset would clear it.  Same
-	 * rate-limited primitive the scene detector uses, so both producers
-	 * of forced IDRs coalesce through one 100 ms window. */
+	/* After the init above, whose reset would clear it.  Rate-limited,
+	 * so forced IDRs coalesce through one 100 ms window. */
 	ctx->output.request_idr = maruko_scene_request_idr;
 	ctx->output.idr_ctx = ctx;
 
@@ -2940,16 +2854,6 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 	}
 
 	return 0;
-}
-
-/* IMU push callback: stub.  Drained samples are discarded for now —
- * the callback exists so a future telemetry / sidecar consumer can
- * slot in without rewiring imu_init.  Mirrors star6e_pipeline.c's
- * star6e_pipeline_imu_push. */
-static void maruko_pipeline_imu_push(void *ctx, const ImuSample *sample)
-{
-	(void)ctx;
-	(void)sample;
 }
 
 /* ── Dual VENC (Phase 7) ─────────────────────────────────────────────────
@@ -3665,43 +3569,6 @@ int maruko_pipeline_configure_graph(MarukoBackendContext *ctx)
 				"continuing without overlay\n");
 	}
 
-	/* IMU: opt-in BMI270 reader, FIFO mode (frame-synced via imu_drain
-	 * in the per-frame loop).  The push callback is a stub right now —
-	 * samples are read and discarded; future telemetry/sidecar export
-	 * can replace the stub without touching the lifecycle.
-	 *
-	 * Init MUST run BEFORE bind_maruko_pipeline() because that path
-	 * calls MI_VENC_StartRecvPic, and the IMU's auto-bias calibration
-	 * is a blocking ~2 s loop (400 samples @ 200 Hz default).  On
-	 * Maruko, blocking the main thread for 2 s after StartRecvPic
-	 * leaves the VENC fd in a state where poll() never returns
-	 * POLLIN and the stream loop never progresses (verified empirically
-	 * on 192.168.2.12: drops to 0 fps with 2 s cal, recovers cleanly
-	 * with 250 ms cal — the issue is the blocking duration vs the
-	 * VENC's internal queue, not the IMU code itself).  Star6E does
-	 * not exhibit this; pre-init only on Maruko. */
-	if (ctx->cfg.imu.enabled && !ctx->imu) {
-		ImuConfig imu_cfg = {
-			.i2c_device = ctx->cfg.imu.i2c_device,
-			.i2c_addr = ctx->cfg.imu.i2c_addr,
-			.sample_rate_hz = ctx->cfg.imu.sample_rate_hz,
-			.gyro_range_dps = ctx->cfg.imu.gyro_range_dps,
-			.cal_file = ctx->cfg.imu.cal_file,
-			.cal_samples = ctx->cfg.imu.cal_samples,
-			.push_fn = maruko_pipeline_imu_push,
-			.push_ctx = ctx,
-			.use_thread = 0,
-		};
-		ctx->imu = imu_init(&imu_cfg);
-		if (ctx->imu) {
-			imu_start(ctx->imu);
-		} else {
-			fprintf(stderr,
-				"WARNING: [maruko] IMU init failed, "
-				"continuing without IMU\n");
-		}
-	}
-
 	if (bind_maruko_pipeline(ctx) != 0)
 		return -1;
 	/* Initial zoom is built into SCL setup above (zoom rect = precrop,
@@ -3821,7 +3688,7 @@ int maruko_pipeline_configure_graph(MarukoBackendContext *ctx)
 	return 0;
 }
 
-/* ── Scene-detector stream decoders (i6c_venc_strm) ──────────────────── */
+/* ── Encoded-frame decoders (i6c_venc_strm) ──────────────────────────── */
 
 static uint32_t maruko_scene_frame_size(const i6c_venc_strm *s)
 {
@@ -3908,8 +3775,7 @@ typedef struct {
 #define MARUKO_IDLE_ABORT_US ((uint64_t)20 * 1000000ULL)
 #define MARUKO_IDLE_WARN_US  ((uint64_t)1 * 1000000ULL)
 #define MARUKO_PKTZR_VERBOSE_ACTIVE(ctx) ((ctx)->cfg.verbose && \
-	(ctx)->cfg.rc_codec == PT_H265 && \
-	(ctx)->cfg.stream_mode == MARUKO_STREAM_RTP)
+	(ctx)->cfg.rc_codec == PT_H265)
 
 static pthread_mutex_t g_sensor_fps_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -3938,13 +3804,11 @@ static void maruko_pipeline_init_streaming(MarukoBackendContext *ctx,
 {
 	memset(rt, 0, sizeof(*rt));
 	rt->fps_kick_frame = ctx->sensor.fps;
-	if (ctx->cfg.stream_mode == MARUKO_STREAM_RTP) {
-		maruko_video_init_rtp_state(&rt->rtp_state, ctx->cfg.rc_codec,
-			ctx->sensor.fps);
-		__atomic_store_n(&ctx->rtp_frame_ticks,
-			rt->rtp_state.frame_ticks, __ATOMIC_RELAXED);
-		rtp_sidecar_sender_init(&rt->sidecar, ctx->cfg.sidecar_port);
-	}
+	maruko_video_init_rtp_state(&rt->rtp_state, ctx->cfg.rc_codec,
+		ctx->sensor.fps);
+	__atomic_store_n(&ctx->rtp_frame_ticks,
+		rt->rtp_state.frame_ticks, __ATOMIC_RELAXED);
+	rtp_sidecar_sender_init(&rt->sidecar, ctx->cfg.sidecar_port);
 	if (ctx->cfg.verbose) {
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
@@ -3958,19 +3822,11 @@ static void maruko_pipeline_init_streaming(MarukoBackendContext *ctx,
 	rt->venc_fd = maruko_mi_venc_get_fd(ctx->venc_device, ctx->venc_channel);
 	rt->last_activity_us = wb_monotonic_us();
 	rt->last_warn_us = rt->last_activity_us;
-
-	/* Phase-1 stab SCL bench (development builds only; no-op stub in
-	 * production).  Runs once, inert unless WAYBEAM_STAB_BENCH is set. */
-	maruko_stab_bench_maybe_start(ctx);
 }
 
 static void maruko_pipeline_cleanup_streaming(MarukoBackendContext *ctx,
 	MarukoStreamRuntime *rt)
 {
-	/* Join the bench thread before tearing down ports (mirrors the stab
-	 * teardown ordering rule: never disable a tapped port with the reader
-	 * still live). */
-	maruko_stab_bench_stop();
 	if (rt->venc_fd >= 0) {
 		maruko_mi_venc_close_fd(ctx->venc_device, ctx->venc_channel);
 		rt->venc_fd = -1;
@@ -4665,13 +4521,6 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 	}
 	stream.packet = rt->cached_packs;
 
-	/* Drain IMU FIFO BEFORE GetStream so any future telemetry/sidecar
-	 * consumer sees fresh samples for the frame currently being
-	 * captured.  Cheap when imu.enabled=false (state pointer is NULL).
-	 * Mirrors star6e_runtime.c:727-728. */
-	if (ctx->imu)
-		imu_drain(ctx->imu);
-
 	MI_S32 ret = maruko_mi_venc_get_stream(ctx->venc_device,
 		ctx->venc_channel, &stream, 10);
 	if (ret != 0) {
@@ -4948,10 +4797,9 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 	uint32_t frame_size = maruko_scene_frame_size(&stream);
 	uint8_t is_idr = maruko_scene_is_idr(&stream, codec);
 	g_osd_enc_bytes += frame_size;
-	scene_update(&ctx->scene, frame_size, is_idr,
-		maruko_scene_request_idr, ctx);
-	RtpSidecarEncInfo enc_info = {0};
-	scene_fill_sidecar(&ctx->scene, &enc_info);
+	RtpSidecarEncInfo enc_info;
+	rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
+		frame_size, is_idr);
 	pipeline_common_rate_watch(&ctx->rate_watch, maruko_controls_vcfg(),
 		frame_size, ready_us);
 
@@ -5087,7 +4935,7 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 		 * maruko_output_observe_pressure() above — read the cache
 		 * instead of re-querying.  One SIOCOUTQ ioctl / ring-fill
 		 * load per frame, not two. */
-		if (ctx->output.ring || ctx->output.frame_ring ||
+		if (ctx->output.frame_ring ||
 		    ((ctx->output.transport == VENC_OUTPUT_URI_UNIX ||
 		      ctx->output.transport == VENC_OUTPUT_URI_UDP) &&
 		     ctx->output.socket_handle >= 0)) {
@@ -5121,7 +4969,7 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 		rtp_sidecar_send_frame_detect(&rt->sidecar,
 			rt->rtp_state.ssrc, frame_rtp_ts, seq_before,
 			(uint16_t)(rt->rtp_state.seq - seq_before),
-			capture_us, ready_us, &enc_info, tinfo_ptr, NULL,
+			capture_us, ready_us, &enc_info, tinfo_ptr,
 			detect_ptr, detect_len);
 	}
 
@@ -5153,22 +5001,19 @@ int maruko_pipeline_run(MarukoBackendContext *ctx)
 	 * and output_socket_send_parts() refuses with EINVAL, so frames are
 	 * counted as drops.  The operator gets an HTTP-reachable craft and can
 	 * fix outgoing.server live. */
-	if (ctx->output.socket_handle < 0 && !ctx->output.ring &&
-	    !ctx->output.frame_ring)
+	if (ctx->output.socket_handle < 0 && !ctx->output.frame_ring)
 		fprintf(stderr, "WARNING: [maruko] running with no video output; "
 			"set outgoing.server over the API to bring one up\n");
 
-	if (ctx->cfg.stream_mode == MARUKO_STREAM_RTP &&
-	    ctx->cfg.rc_codec != PT_H265) {
+	if (ctx->cfg.rc_codec != PT_H265) {
 		fprintf(stderr,
-			"ERROR: [maruko] RTP output mode requires codec=h265;"
+			"ERROR: [maruko] output requires codec=h265;"
 			" rc_codec=%d not supported — aborting pipeline\n",
 			(int)ctx->cfg.rc_codec);
 		return -1;
 	}
 
-	if (ctx->cfg.stream_mode == MARUKO_STREAM_RTP)
-		printf("> [maruko] RTP packetizer enabled\n");
+	printf("> [maruko] RTP packetizer enabled\n");
 	printf("> [maruko] entering stream loop\n");
 
 	maruko_pipeline_init_streaming(ctx, &rt);
@@ -5300,15 +5145,6 @@ void maruko_pipeline_teardown_graph(MarukoBackendContext *ctx)
 			memset(&ctx->audio_recorder_ring, 0,
 				sizeof(ctx->audio_recorder_ring));
 		}
-	}
-	/* IMU stop+destroy next — push callback is a stub so order vs
-	 * other teardown steps doesn't matter, but keeping the
-	 * stop-then-destroy split lets a future telemetry consumer slot
-	 * in without rework (Star6E parity). */
-	if (ctx->imu) {
-		imu_stop(ctx->imu);
-		imu_destroy(ctx->imu);
-		ctx->imu = NULL;
 	}
 	if (ctx->debug_osd) {
 		debug_osd_destroy(ctx->debug_osd);

@@ -1,5 +1,246 @@
 # History
 
+## [0.96.8] - 2026-12-04
+
+The BMI270 IMU is removed from every backend.
+
+- **Removed:** the BMI270 driver (`src/imu_bmi270.c`, `include/imu_bmi270.h`,
+  `include/bmi270_config_file.h`) and the sample ring (`include/imu_ring.h`,
+  `tests/test_imu_ring.c`). On Star6E: the pipeline ring, its push callback,
+  `star6e_pipeline_imu_ring()`, the IMU bring-up and teardown, the per-frame
+  FIFO drain, the verbose `[imu]` line, and the stabilizer's gyro window with
+  the `gyro_n` / `gyro=(...)` fields of the `stab tick` debug line. On Maruko:
+  the stub push callback, the pre-bind init, the per-frame drain and the
+  teardown. The seven `imu.*` keys (`enabled`, `i2cDevice`, `i2cAddr`,
+  `sampleRateHz`, `gyroRangeDps`, `calFile`, `calSamples`) with their
+  aliases, default-config blocks and WebUI section. Star6E fed the samples
+  only to a debug log line; Maruko discarded them; CV610 has no IMU.
+- **Unchanged:** image stabilization (`stab` / `stab-fill`) was already
+  optical-only (`MI_IVE_Shift_Detector`) and behaves exactly as before; the
+  `stab tick` line keeps every other field. The sidecar ATTITUDE layout,
+  including `imu_age_ms`, stays reserved.
+- **Fixed by removal:** on Maruko with `imu.enabled=true` the ~2 s blocking
+  auto-bias calibration had to run before `MI_VENC_StartRecvPic` or the
+  stream never started; that ordering hazard is gone.
+- **Compatibility:** an `imu` section in an existing `/etc/waybeam.json`
+  loads silently and is dropped at the next save. `/api/v1/set` of any
+  `imu.*` key (canonical or alias) returns 404. HTTP contract 0.45.0
+  (breaking: fields removed).
+
+## [0.96.7] - 2026-12-04
+
+Maruko audio is RTP on every transport, as on Star6E and CV610.
+
+- **Fixed:** with a non-`udp://` video server (the `unix://` link setup,
+  `outgoing.audioPort=0` sharing the video socket) Maruko sent each audio
+  frame as a raw `AA 01 len_hi len_lo` chunk, and PCM unswapped, so a
+  receiver splitting the socket by RTP payload type saw garbage. Audio is
+  now always one RTP packet per 20 ms frame — Opus PT 98 on a 48 kHz clock,
+  PCMU/PCMA 0/8 at 8 kHz (112/113 otherwise), L16 11 at 44.1 kHz (110
+  otherwise) in network byte order — with its own SSRC and sequence, on a
+  dedicated `audioPort` (the video host for `udp://`, `127.0.0.1` otherwise)
+  or shared with `udp://` / `unix://` video. `frame-shm://` with
+  `audioPort=0` behaves as on Star6E: no shared destination, nothing sent.
+- **Fixed (both backends):** the audio-target cache on Star6E and Maruko
+  was filled whenever the second `transport_gen` read was even, so a read
+  torn by a live `outgoing.server` change could be cached until the next
+  change. It is now cached only when both reads match and are even; a torn
+  read is used, uncached, for that one send.
+- **Changed:** Star6E and Maruko share `audio_codec_rtp_setup()` (random
+  seq/timestamp/SSRC, PT table, Opus 48 kHz ticks — Star6E's code, moved)
+  and `audio_codec_l16_to_be()` (the L16 network-order swap).
+- **Removed:** the raw chunk path, the `rtp_mode` switch, and the
+  `max_payload_size` copies in `MarukoAudioOutput` / `MarukoBackendConfig`
+  that only sized the raw chunks; the unused `volume_to_db()`.
+  `scripts/audio_verify.sh` loses `--mode compact`.
+- **Tests:** `tests/test_maruko_audio.c` drives the Maruko send path over
+  `unix://` shared, `udp://` shared and a dedicated port (V=2, PT, seq,
+  timestamp advance, SSRC, payload verbatim), checks the shared PT/tick
+  table and L16 swap directly, and audio following a live `unix://` server
+  change.
+- **Compatibility:** no API or config change. A Maruko `unix://` consumer
+  that parsed the `AA 01` framing must parse RTP instead. Old Maruko also
+  sent raw `AA 01` chunks to a dedicated `127.0.0.1:audioPort` whenever
+  video was `unix://` or `frame-shm://` — the waybeam-link vehicle setup
+  that expects RTP Opus on 5601 — and those are now RTP too.
+
+## [0.96.6] - 2026-12-04
+
+0.96 streamline series: inline QR scanning is removed.
+
+- **Removed:** the Star6E overlay-free VPE port1 luma tap
+  (`src/star6e_luma_tap.c` / `.h`) and its scan-window supervisor; the
+  in-daemon cascade glue (`src/qr_scan.c` / `.h`); all of `tools/qr/` — the
+  standalone `qr_decode` helper with vendored quirc (ISC) and stb_image,
+  the marker format, generator, `qr_watch.sh`, test images and `phone.html`;
+  the QR tests (`test_qr_scan.c`, `test_qr_marker.c`, `qr_marker_render.h`,
+  `test_qr_cli.sh`, `test_qr_phone.js`) and `documentation/QR_LUMA_TAP_PLAN.md`;
+  the four `qr.*` keys (`tapEnabled`, `tapWidth`, `tapHeight`, `windowMs`)
+  with aliases, live group, Maruko-unsupported gate and default-config block;
+  the `GET /api/v1/qr/{scan,stop,status,tap.pgm}` routes; and the Makefile
+  `qr-decode` tool / `stage` dependency, `qr-test-host` / `qr-test-cli` /
+  `qr-test-extended` / `qr-test-phone` targets, the `-Itools/qr` flags and
+  `qr_decode` in the `verify` binary lists and the Star6E deploy script.
+  It was Star6E-only, off by default, and its pairing flow lived outside
+  this repository with no consumer in the ecosystem.
+- **Changed:** `venc_api_register()` loses its `backend_ctx` parameter —
+  the QR routes were its only reader; all three runtimes and the tests are
+  updated.
+- **Kept:** `star6e_vpe_ports.c` (stab and detect still arbitrate port1
+  through it; `"qr"` was never more than a caller-side label),
+  `GET /api/v1/snapshot.jpg`, and `MDNS_FLAG_QR` (the DNS query/response
+  header bit, unrelated).
+- **Compatibility:** a `qr` section in an existing `/etc/waybeam.json` loads
+  silently and is dropped at the next save. `/api/v1/set` of any `qr.*` key
+  (canonical or alias) returns 404, as do the four removed routes.
+  HTTP contract 0.44.0 (breaking: fields and routes removed).
+
+## [0.96.5] - 2026-12-04
+
+0.96 streamline series: the on-device attitude estimator is removed.
+
+- **Removed:** `src/attitude_est.c` / `include/attitude_est.h` and
+  `tests/test_attitude_est.c`; the Star6E runtime's estimator state,
+  per-frame update, `/api/v1/attitude` snapshot and level-trim calibration;
+  the `query_attitude` / `attitude_calibrate_level` callbacks; the eight
+  `attitude.*` keys (`enabled`, `mountDeg`, `invertRoll`, `invertPitch`,
+  `axisFwd`, `axisDown`, `trimRollDeg`, `trimPitchDeg`) with aliases,
+  validation, dashboard section and default-config block; the
+  `GET /api/v1/attitude` and `/api/v1/attitude/calibrate_level` routes; and
+  the attitude argument of the sidecar send path
+  (`rtp_sidecar_send_frame_full()` is gone — without it, it was
+  `rtp_sidecar_send_frame_transport()`; `rtp_sidecar_send_frame_detect()`
+  and `star6e_video_send_frame()` lose the argument). It was Star6E-only,
+  off by default, and its one consumer — waybeam-hub `mod_attitude`, the
+  HUD artificial horizon, also off by default — now has no source.
+- **Kept:** the BMI270 driver, the IMU ring and EIS / framing stab (it reads
+  the ring directly), untouched on Star6E and Maruko. Sidecar flag `0x08`
+  and the 12-byte ATTITUDE layout stay in `include/rtp_sidecar.h` and
+  `RTP_SIDECAR_PROTOCOL.md`, marked RESERVED.
+- **Fixed comment:** the "VencConfig is append-only / ISP bin loading
+  breaks" notes in `include/venc_config.h` were folklore — the struct is
+  never written out as a blob and the ISP bin never sees it; replaced by
+  one accurate note.
+- **Compatibility:** an `attitude` section in an existing
+  `/etc/waybeam.json` loads silently and is dropped at the next save.
+  `/api/v1/set` of any `attitude.*` key returns 404, as do the two removed
+  routes. The sidecar never sets `0x08`. HTTP contract 0.43.0 (breaking:
+  fields and routes removed).
+
+## [0.96.4] - 2026-12-04
+
+0.96 streamline series: the scene detector and its two keys are removed.
+
+- **Removed:** `src/scene_detector.c` / `include/scene_detector.h` and the
+  `video0.scene_threshold` / `video0.scene_holdoff` fields (file keys
+  `video0.sceneThreshold` / `sceneHoldoff`) with their aliases, holdoff
+  validation, Maruko backend-config copies, dashboard controls, default
+  config lines and `api_test_suite.sh` save/restore. It shipped off
+  (`sceneThreshold: 0`) and nothing in the ecosystem enabled its IDR
+  insertion.
+- **Telemetry change:** with the threshold at 0 the detector still computed
+  `complexity` on every frame, so Star6E and Maruko on 0.94.x sent a
+  non-zero ENC_INFO `complexity`. It is now always 0; a ground consumer
+  that charts it (waybeam-hub pipeline stats / link-log CSV) sees a flat
+  zero column. waybeam-now does not read it.
+- **Changed:** Star6E and Maruko now fill sidecar ENC_INFO directly, like
+  CV610: `frame_size_bytes`, `frame_type` and a per-backend
+  `frames_since_idr` counter (reset on IDR). `complexity`, `scene_change`
+  and `idr_inserted` are always 0 (`idr_inserted` for CV610's reason: no
+  controller requests a per-frame IDR, and mirroring `frame_type` would
+  double-count). A live `video0.fps` / `video0.gop_size` write now always
+  re-derives the GOP; it was skipped while `scene_threshold > 0`.
+- **Kept:** `*_scene_frame_size`, `*_scene_is_idr` and
+  `*_scene_request_idr` — they feed the OSD byte count, the rate watch and
+  `output.request_idr` malformed-AU recovery.
+- **Compatibility:** `sceneThreshold` / `sceneHoldoff` in an existing
+  `/etc/waybeam.json` load silently and are dropped at the next save.
+  `/api/v1/set` of either key (canonical or alias) returns 404. Sidecar wire
+  layout unchanged. HTTP contract 0.42.0 (breaking: fields removed).
+
+## [0.96.3] - 2026-12-04
+
+0.96 streamline series: the `compact` stream mode and the
+`outgoing.stream_mode` key are removed.
+
+- **Removed:** the `compact` raw-NAL video send paths on Star6E
+  (`star6e_output_send_compact_packet/_frame`) and Maruko
+  (`maruko_send_frame_compact`), Star6E's compact (`AA 01`) audio send, the
+  `Star6eStreamMode` / `MarukoStreamMode` enums, and the
+  `outgoing.stream_mode` field (file key `outgoing.streamMode`) with its
+  alias, validation (`outgoing.fec` and CV610), dashboard control, default
+  config lines and `api_test_suite.sh` asserts. Nothing consumed compact:
+  every receiver in the ecosystem expects RTP. The RTP checks that could no
+  longer be false are now unconditional, `star6e_output_prepare()` loses its
+  mode argument, and the payload-size copies that only sized compact
+  chunks (`max_frame_size`, the Star6E audio `max_payload_size`) are gone.
+- **Kept:** Maruko's transport-selected raw `AA 01` audio framing, used
+  when the video server is not `udp://`.
+- **Compatibility:** a `streamMode` key in an existing `/etc/waybeam.json`
+  loads silently (a `"compact"` value now streams RTP) and is dropped at the
+  next save. `/api/v1/set` of `outgoing.stream_mode` /
+  `outgoing.streamMode` returns 404. HTTP contract 0.41.0 (breaking: a
+  field is removed).
+
+## [0.96.2] - 2026-12-04
+
+0.96 streamline series: the packet `shm://` output is removed.
+
+- **Removed:** the `shm://` RTP-packet ring output (`src/venc_ring.c`,
+  `include/venc_ring.h`), its test (`tests/test_venc_ring.c`), the
+  `tools/shm_consumer_test.c` / `tools/shm_ring_stats.c` tools,
+  `documentation/SHM_HARDENING.md`, every `shm://` branch in the Star6E,
+  Maruko and CV610 output/control/validation paths, the `shm` set of
+  `/api/v1/transport/status` fields and the `shm://` rewrite in
+  `init.d/S95waybeam`. It was a private experiment that fed wfb-air and
+  has no users; `frame-shm://` (the whole-frame ring) is the shared-memory
+  transport and is unchanged.
+- **Kept:** the transport-pressure telemetry. `VENC_PRESSURE_*` and
+  `venc_observe_pressure()` moved to `include/output_socket.h`; the
+  hysteresis test now drives `venc_observe_pressure()` directly and the
+  "always sends under pressure" guard (the 0.9.2 rollback) runs over
+  `unix://`.
+- **Compatibility:** `shm://` is now an unknown scheme: a config file
+  naming it is refused at startup exactly like any other unsupported
+  scheme, and `/api/v1/set` of a `shm://` server is rejected. No compat
+  shim, since nothing used it. HTTP contract 0.40.0 (breaking: a value is
+  removed).
+
+## [0.96.1] - 2026-12-04
+
+0.96 streamline series: `isp.ae_engine` is removed.
+
+- **Removed:** the `isp.ae_engine` field (file key `isp.aeEngine`), its
+  alias, validation, dashboard control and capabilities entry, and the
+  `aeEngine` line in the default configs. `"sdk"` has been its only accepted
+  value since 0.47.0 (the `"custom"` userspace AE was retired in 0.22.0 on
+  Maruko and 0.47.0 on Star6E), so it selected nothing. AE is unchanged: the
+  SDK firmware/bin AE with the supervisory limits thread at `isp.aeFps`
+  (plus the paced native 3A on Maruko).
+- **Compatibility:** an `aeEngine` key in an existing `/etc/waybeam.json`
+  loads silently and is dropped at the next save. `/api/v1/set` of
+  `isp.ae_engine` / `isp.aeEngine` returns 404. HTTP contract 0.39.0
+  (breaking: a field is removed).
+
+## [0.96.0] - 2026-12-04
+
+Opens the 0.96 streamline series: a stack of removals of features with no
+consumer. This one removes the env-gated Maruko bench probes.
+
+- **Removed:** the Phase 5a stab-fill probe (`MARUKO_STABFILL_PROBE`,
+  `src/maruko_stabfill_probe.c`), the Phase-1 SCL stab bench (`STAB_BENCH=1`
+  build option, `WAYBEAM_STAB_BENCH`, `src/maruko_stab_bench.c`), the
+  dual-VENC SDK probe (`MARUKO_DUAL_VENC_PROBE`), the 3A freeze toggle
+  (`WAYBEAM_NO_3A`) and the global IQ API-bypass loop
+  (`MARUKO_IQ_BYPASS_ALL`). All were bench-only: they did nothing unless an
+  environment variable or build flag was set, and their questions are
+  answered (see the Maruko stab specs and HISTORY entries that used them).
+- **Kept:** the real stab path (`maruko_setup_stabfill_venc`), the paced
+  native 3A (`g_inj_setrunmode`), `VENC_RT_PRIO` and `SENSOR`.
+- **Compatibility:** no config keys or API routes change. A launch that
+  still sets one of the removed variables simply runs the normal path;
+  `make STAB_BENCH=1` builds the normal binary.
+
 ## [0.95.0] - 2026-12-04
 
 New resilience preset `sweep`: on CV610, a GOP of one intra-refresh sweep.

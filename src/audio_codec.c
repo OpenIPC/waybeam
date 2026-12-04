@@ -21,6 +21,40 @@ int audio_codec_parse_name(const char *name)
 	return AUDIO_CODEC_TYPE_RAW;
 }
 
+size_t audio_codec_l16_to_be(const uint8_t *pcm, size_t len, uint8_t *out,
+	size_t out_cap)
+{
+	size_t pairs = (len & ~(size_t)1) / 2;
+
+	if (pairs > out_cap / 2)
+		pairs = out_cap / 2;
+	for (size_t i = 0; i < pairs; i++) {
+		out[2 * i]     = pcm[2 * i + 1];
+		out[2 * i + 1] = pcm[2 * i];
+	}
+	return pairs * 2;
+}
+
+void audio_codec_rtp_setup(RtpPacketizerState *rtp, int codec, uint32_t rate,
+	uint32_t *ticks_per_frame)
+{
+	rtp->seq       = (uint16_t)(rand() & 0xFFFF);
+	rtp->timestamp = (uint32_t)rand();
+	rtp->ssrc      = ((uint32_t)rand() << 16) ^ (uint32_t)rand() ^ 0xA0D1DEAD;
+	if (codec == AUDIO_CODEC_TYPE_G711U)
+		rtp->payload_type = (rate == 8000) ? 0 : 112;   /* PCMU */
+	else if (codec == AUDIO_CODEC_TYPE_G711A)
+		rtp->payload_type = (rate == 8000) ? 8 : 113;   /* PCMA */
+	else if (codec == AUDIO_CODEC_TYPE_OPUS)
+		rtp->payload_type = 98;  /* dynamic, majestic convention */
+	else if (codec < 0 && rate == 44100)
+		rtp->payload_type = 11;  /* L16 44.1 kHz mono */
+	else
+		rtp->payload_type = 110; /* dynamic PCM */
+	*ticks_per_frame = (codec == AUDIO_CODEC_TYPE_OPUS)
+		? AUDIO_CODEC_OPUS_RTP_CLOCK_HZ / 50 : rate / 50;
+}
+
 static uint8_t pcm16_to_alaw(int16_t pcm_in)
 {
 	int pcm = pcm_in;
