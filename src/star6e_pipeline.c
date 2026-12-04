@@ -11,7 +11,6 @@
 #include "codec_config.h"
 #include "codec_types.h"
 #include "debug_osd.h"
-#include "imu_ring.h"
 #include "star6e_controls.h"
 #include "star6e_cus3a.h"
 #include "file_util.h"
@@ -728,19 +727,6 @@ static void star6e_pipeline_stop_vpe(void)
 	MI_VPE_StopChannel(0);
 	MI_VPE_DestroyChannel(0);
 }
-
-
-/* ── Gyro motion source (IMU-assisted stabilization seam) ────────────────
- * The BMI270 driver (imu_bmi270.c) already runs frame-synced; when
- * imu.enabled it pushes timestamped 6-axis samples here via
- * star6e_pipeline_imu_push().  Today motion is estimated optically with
- * MI_IVE_Shift_Detector; this ring makes CLOCK_MONOTONIC-stamped gyro data
- * available frame-aligned so a gyro/optical fusion can drop into
- * star6e_stab_estimate_shift() without new plumbing.  Populated whenever the
- * IMU is enabled (also useful for telemetry/sidecar logging), independent of
- * whether stabilization is active. */
-static ImuRing g_imu_ring;
-static volatile int g_imu_ring_ready;
 
 
 /* Compute the effective output dim for digital zoom.
@@ -2010,37 +1996,6 @@ static int select_and_configure_sensor(Star6ePipelineState *state,
 	return 0;
 }
 
-/* IMU push callback: route frame-synced 6-axis samples into the shared
- * gyro ring (g_imu_ring).  The ring is the single home for IMU data —
- * the stabilization motion estimator reads it (see
- * star6e_stab_estimate_shift), and telemetry/sidecar consumers can read the
- * same ring.  Cheap (mutex + copy); a no-op until the ring is initialized in
- * the IMU bring-up block. */
-static void star6e_pipeline_imu_push(void *ctx, const ImuSample *sample)
-{
-	(void)ctx;
-	if (!g_imu_ring_ready || !sample)
-		return;
-	ImuRingSample rs = {
-		.ts      = sample->ts,
-		.gyro_x  = sample->gyro_x,
-		.gyro_y  = sample->gyro_y,
-		.gyro_z  = sample->gyro_z,
-		.accel_x = sample->accel_x,
-		.accel_y = sample->accel_y,
-		.accel_z = sample->accel_z,
-	};
-	imu_ring_push(&g_imu_ring, &rs);
-}
-
-/* Framing-module host service: the pipeline-owned IMU ring, or NULL until
- * imu.enabled init has run.  Read-only consumers (a framing module's motion
- * estimator, telemetry) use this. */
-ImuRing *star6e_pipeline_imu_ring(void)
-{
-	return g_imu_ring_ready ? &g_imu_ring : NULL;
-}
-
 /* Tracks whether CUS3A has been enabled in this MI_SYS lifetime.  Cleared
  * by star6e_pipeline_stop(), which is always followed by MI_SYS_Exit in
  * runner_teardown — so the next process start runs a true cold sequence
@@ -2374,31 +2329,6 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 
 	star6e_audio_init(&state->audio, vcfg, &state->output);
 
-	/* IMU */
-	if (vcfg->imu.enabled) {
-		if (!g_imu_ring_ready) {
-			imu_ring_init(&g_imu_ring);
-			g_imu_ring_ready = 1;
-		}
-		ImuConfig imu_cfg = {
-			.i2c_device = vcfg->imu.i2c_device,
-			.i2c_addr = vcfg->imu.i2c_addr,
-			.sample_rate_hz = vcfg->imu.sample_rate_hz,
-			.gyro_range_dps = vcfg->imu.gyro_range_dps,
-			.cal_file = vcfg->imu.cal_file,
-			.cal_samples = vcfg->imu.cal_samples,
-			.push_fn = star6e_pipeline_imu_push,
-			.push_ctx = state,
-			.use_thread = 0,
-		};
-		state->imu = imu_init(&imu_cfg);
-		if (state->imu) {
-			imu_start(state->imu);
-		} else {
-			fprintf(stderr, "WARNING: IMU init failed, continuing without IMU\n");
-		}
-	}
-
 	/* Debug OSD.  Canvas dim is the encoded frame dim; on Star6E RGN attaches
 	 * at the VPE port output (post-SCL crop), so the canvas is 1:1 with the
 	 * encoded frame.  HW-crop stab is no different (port0 outputs the cropped
@@ -2514,15 +2444,6 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	 * StopRecvPic (thread still draining ch1) → signal thread
 	 * to stop → join thread. */
 
-	/* Stop + destroy IMU.  The push callback is now a stub (EIS was
-	 * removed; see HISTORY 0.8.0) so order vs other teardown steps
-	 * doesn't matter, but keeping the stop-then-destroy split lets a
-	 * future telemetry consumer slot in without rework. */
-	if (state->imu) {
-		imu_stop(state->imu);
-		imu_destroy(state->imu);
-		state->imu = NULL;
-	}
 	if (state->debug_osd) {
 		debug_osd_destroy(state->debug_osd);
 		state->debug_osd = NULL;

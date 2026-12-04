@@ -82,7 +82,6 @@ typedef struct {
 	uint32_t isp_shutter_max_us; /* exposure cap in µs; 0 = auto */
 	uint32_t isp_gain_min;  /* sensor gain floor; 0 = use ISP bin default */
 	uint32_t isp_shutter_min_us; /* exposure floor in µs; 0 = bin default */
-	VencConfigImu imu;
 	/* Audio capture mirror (Phase 5).  Init only runs when
 	 * audio.enabled is set and libmi_ai.so is loaded. */
 	VencConfigAudio audio;

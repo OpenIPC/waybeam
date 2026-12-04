@@ -1,7 +1,6 @@
 #ifndef MARUKO_PIPELINE_H
 #define MARUKO_PIPELINE_H
 
-#include "imu_bmi270.h"
 #include "maruko_audio.h"
 #include "maruko_bindings.h"
 #include "maruko_config.h"
@@ -60,7 +59,6 @@ typedef struct {
   uint16_t frames_since_idr;        /* sidecar ENC_INFO; reset on IDR */
   PipelineRateWatch rate_watch;
   struct DebugOsdState *debug_osd;  /* NULL if debug OSD disabled */
-  ImuState *imu;                    /* NULL if IMU disabled or init failed */
   /* Dual VENC (gemini-style) — heap-allocated, NULL when inactive. */
   struct MarukoDualVenc *dual;
   /* Maruko IPU detector host (SCL0/0/3), private to maruko_ipu_yolo.c. */

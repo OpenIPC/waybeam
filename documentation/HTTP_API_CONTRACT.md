@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.44.0`
+- `contract_version`: `0.45.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.7",
-    "contract_version": "0.44.0",
+    "app_version": "0.96.8",
+    "contract_version": "0.45.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -1860,6 +1860,14 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`). `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **`roi_qp` and `video0.max_qp` interact**: the delta is subtracted from the frame QP, so CBR raises the base QP roughly 1:1 to pay for it and pins at the RC ceiling once `base_qp + |roi_qp|` passes it — at which point the target is missed by multiples. The `±20` bound is calibrated for the *default* ceiling; measured on CV610 at a fixed `roiQp -20`, `max_qp` 45/40/35 delivered 1.4x / **5.8x** / **12.0x** of target with the frame QP pinned at the configured ceiling. Star6E's default ceiling is **48**, not 51 (`/proc/mi_modules/mi_venc/mi_venc0`: `MaxQp 48 MinQp 12`), so it has three fewer QP of margin than CV610. Since 0.80.0 a sustained overrun is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.45.0` (**breaking**, IMU removed; from venc 0.96.8): the whole `imu.*`
+  section (`enabled`, `i2c_device`, `i2c_addr`, `sample_rate_hz`,
+  `gyro_range_dps`, `cal_file`, `cal_samples`) is gone with its
+  `imu.i2cDevice` / `i2cAddr` / `sampleRateHz` / `gyroRangeDps` / `calFile` /
+  `calSamples` aliases and capabilities entries. `/api/v1/set` of any of them
+  returns 404 and an `imu` section in a config file is ignored. Stabilization
+  (`video0.framing=stab` / `stab-fill`) is optical-only and unchanged; the
+  sidecar ATTITUDE layout (with `imu_age_ms`) stays reserved.
 - `0.44.0` (**breaking**, QR scanning removed; from venc 0.96.6):
   `GET /api/v1/qr/scan`, `/qr/stop`, `/qr/status` and `/qr/tap.pgm` are
   gone (404), as is the whole `qr.*` section (`tapEnabled`, `tapWidth`,

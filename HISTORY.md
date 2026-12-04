@@ -1,5 +1,32 @@
 # History
 
+## [0.96.8] - 2026-12-04
+
+The BMI270 IMU is removed from every backend.
+
+- **Removed:** the BMI270 driver (`src/imu_bmi270.c`, `include/imu_bmi270.h`,
+  `include/bmi270_config_file.h`) and the sample ring (`include/imu_ring.h`,
+  `tests/test_imu_ring.c`). On Star6E: the pipeline ring, its push callback,
+  `star6e_pipeline_imu_ring()`, the IMU bring-up and teardown, the per-frame
+  FIFO drain, the verbose `[imu]` line, and the stabilizer's gyro window with
+  the `gyro_n` / `gyro=(...)` fields of the `stab tick` debug line. On Maruko:
+  the stub push callback, the pre-bind init, the per-frame drain and the
+  teardown. The seven `imu.*` keys (`enabled`, `i2cDevice`, `i2cAddr`,
+  `sampleRateHz`, `gyroRangeDps`, `calFile`, `calSamples`) with their
+  aliases, default-config blocks and WebUI section. Star6E fed the samples
+  only to a debug log line; Maruko discarded them; CV610 has no IMU.
+- **Unchanged:** image stabilization (`stab` / `stab-fill`) was already
+  optical-only (`MI_IVE_Shift_Detector`) and behaves exactly as before; the
+  `stab tick` line keeps every other field. The sidecar ATTITUDE layout,
+  including `imu_age_ms`, stays reserved.
+- **Fixed by removal:** on Maruko with `imu.enabled=true` the ~2 s blocking
+  auto-bias calibration had to run before `MI_VENC_StartRecvPic` or the
+  stream never started; that ordering hazard is gone.
+- **Compatibility:** an `imu` section in an existing `/etc/waybeam.json`
+  loads silently and is dropped at the next save. `/api/v1/set` of any
+  `imu.*` key (canonical or alias) returns 404. HTTP contract 0.45.0
+  (breaking: fields removed).
+
 ## [0.96.7] - 2026-12-04
 
 Maruko audio is RTP on every transport, as on Star6E and CV610.

@@ -151,15 +151,6 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->outgoing.audio_port = 5601;
 	cfg->outgoing.sidecar_port = 5602;
 
-	/* imu */
-	cfg->imu.enabled = false;
-	safe_strcpy(cfg->imu.i2c_device, sizeof(cfg->imu.i2c_device), "/dev/i2c-1");
-	cfg->imu.i2c_addr = 0x68;
-	cfg->imu.sample_rate_hz = 200;
-	cfg->imu.gyro_range_dps = 1000;
-	safe_strcpy(cfg->imu.cal_file, sizeof(cfg->imu.cal_file), "/etc/imu.cal");
-	cfg->imu.cal_samples = 400;
-
 	/* record */
 	cfg->record.enabled = false;
 	safe_strcpy(cfg->record.dir, sizeof(cfg->record.dir), RECORDER_DEFAULT_DIR);
@@ -790,26 +781,6 @@ static void load_audio(const cJSON *root, VencConfigAudio *a)
 	a->mute = json_get_bool(obj, "mute", a->mute);
 }
 
-static void load_imu(const cJSON *root, VencConfigImu *s)
-{
-	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "imu");
-	if (!obj) return;
-	s->enabled = json_get_bool(obj, "enabled", s->enabled);
-	safe_strcpy(s->i2c_device, sizeof(s->i2c_device),
-		json_get_string(obj, "i2cDevice", s->i2c_device));
-	const char *addr_str = json_get_string(obj, "i2cAddr", NULL);
-	if (addr_str)
-		s->i2c_addr = (uint8_t)strtoul(addr_str, NULL, 0);
-	s->sample_rate_hz = json_get_int(obj, "sampleRateHz", s->sample_rate_hz);
-	if (s->sample_rate_hz < 25) s->sample_rate_hz = 25;
-	if (s->sample_rate_hz > 1600) s->sample_rate_hz = 1600;
-	s->gyro_range_dps = json_get_int(obj, "gyroRangeDps", s->gyro_range_dps);
-	safe_strcpy(s->cal_file, sizeof(s->cal_file),
-		json_get_string(obj, "calFile", s->cal_file));
-	s->cal_samples = json_get_int(obj, "calSamples", s->cal_samples);
-	if (s->cal_samples < 10) s->cal_samples = 10;
-}
-
 static void load_record(const cJSON *root, VencConfigRecord *s)
 {
 	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "record");
@@ -905,7 +876,6 @@ int venc_config_load(const char *path, VencConfig *cfg)
 	load_discovery(root, &cfg->discovery);
 	load_fpv(root, &cfg->fpv);
 	load_audio(root, &cfg->audio);
-	load_imu(root, &cfg->imu);
 	load_record(root, &cfg->record);
 	load_snapshot(root, &cfg->snapshot);
 	{
@@ -1406,22 +1376,6 @@ static void render_audio(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_section_close(p, 1, is_last);
 }
 
-static void render_imu(PrettyBuf *p, const VencConfig *cfg, int is_last)
-{
-	char addr_buf[8];
-	snprintf(addr_buf, sizeof(addr_buf), "0x%02x", cfg->imu.i2c_addr);
-
-	pp_section_open(p, 1, "imu");
-	pp_field_bool(p,   2, "enabled",      cfg->imu.enabled,         0);
-	pp_field_string(p, 2, "i2cDevice",    cfg->imu.i2c_device,      0);
-	pp_field_string(p, 2, "i2cAddr",      addr_buf,                 0);
-	pp_field_int(p,    2, "sampleRateHz", cfg->imu.sample_rate_hz,  0);
-	pp_field_int(p,    2, "gyroRangeDps", cfg->imu.gyro_range_dps,  0);
-	pp_field_string(p, 2, "calFile",      cfg->imu.cal_file,        0);
-	pp_field_int(p,    2, "calSamples",   cfg->imu.cal_samples,     1);
-	pp_section_close(p, 1, is_last);
-}
-
 static void render_record(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "record");
@@ -1490,7 +1444,6 @@ static char *config_render_pretty(const VencConfig *cfg)
 	render_discovery(&p, cfg, 0);
 	render_fpv(&p,      cfg, 0);
 	render_audio(&p,    cfg, 0);
-	render_imu(&p,      cfg, 0);
 	render_record(&p,   cfg, 0);
 	render_snapshot(&p, cfg, 0);
 	render_debug(&p,    cfg, 0);
@@ -1635,20 +1588,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 		cJSON_AddStringToObject(aud, "codec", cfg->audio.codec);
 		cJSON_AddNumberToObject(aud, "volume", cfg->audio.volume);
 		cJSON_AddBoolToObject(aud, "mute", cfg->audio.mute);
-	}
-
-	/* imu */
-	cJSON *imu = cJSON_AddObjectToObject(root, "imu");
-	if (imu) {
-		cJSON_AddBoolToObject(imu, "enabled", cfg->imu.enabled);
-		cJSON_AddStringToObject(imu, "i2cDevice", cfg->imu.i2c_device);
-		char addr_buf[8];
-		snprintf(addr_buf, sizeof(addr_buf), "0x%02x", cfg->imu.i2c_addr);
-		cJSON_AddStringToObject(imu, "i2cAddr", addr_buf);
-		cJSON_AddNumberToObject(imu, "sampleRateHz", cfg->imu.sample_rate_hz);
-		cJSON_AddNumberToObject(imu, "gyroRangeDps", cfg->imu.gyro_range_dps);
-		cJSON_AddStringToObject(imu, "calFile", cfg->imu.cal_file);
-		cJSON_AddNumberToObject(imu, "calSamples", cfg->imu.cal_samples);
 	}
 
 	/* record */

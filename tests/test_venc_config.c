@@ -322,10 +322,11 @@ static int test_load_full_json(void)
 		/* streamMode is retired (0.96.3) — parser must ignore it. */
 		"  \"outgoing\": { \"enabled\": true, \"server\": \"udp://10.0.0.1:6000\", \"streamMode\": \"compact\", \"maxPayloadSize\": 1200, \"connectedUdp\": false, \"allowUnixEncoderStall\": true },"
 		"  \"fpv\": { \"roiEnabled\": true, \"roiQp\": -18, \"roiSteps\": 2, \"noiseLevel\": 5 },"
-		/* The attitude (0.96.5) and qr (0.96.6) sections are retired —
-		 * parser must ignore them. */
+		/* The attitude (0.96.5), qr (0.96.6) and imu (0.96.8) sections are
+		 * retired — parser must ignore them. */
 		"  \"attitude\": { \"enabled\": true, \"mountDeg\": 90 },"
-		"  \"qr\": { \"tapEnabled\": true, \"windowMs\": 12500 }"
+		"  \"qr\": { \"tapEnabled\": true, \"windowMs\": 12500 },"
+		"  \"imu\": { \"enabled\": true, \"i2cAddr\": \"0x68\", \"calSamples\": 400 }"
 		"}";
 
 	char *path = write_temp_json(json);

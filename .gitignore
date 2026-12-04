@@ -20,7 +20,6 @@ tests/test_runner.werror
 tests/test_runner.asan
 tests/test_runner.tsan
 tests/test_cv610_validation
-tests/test_imu_ring
 
 __pycache__/
 *.py[cod]

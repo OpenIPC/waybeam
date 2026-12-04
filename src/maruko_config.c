@@ -48,7 +48,6 @@ void maruko_config_defaults(MarukoBackendConfig *cfg)
 	cfg->frame_gate_close_slots = 0;
 	cfg->frame_gate_max_closed_ms = 0;
 	snprintf(cfg->resilience, sizeof(cfg->resilience), "%s", "off");
-	memset(&cfg->imu, 0, sizeof(cfg->imu));
 	memset(&cfg->audio, 0, sizeof(cfg->audio));
 	cfg->audio_port = 5601;
 	memset(&cfg->record, 0, sizeof(cfg->record));
@@ -142,7 +141,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 	cfg->isp_shutter_max_us = vcfg->isp.shutter_max_us;
 	cfg->isp_gain_min = vcfg->isp.gain_min;
 	cfg->isp_shutter_min_us = vcfg->isp.shutter_min_us;
-	cfg->imu = vcfg->imu;
 	cfg->audio = vcfg->audio;
 	cfg->audio_port = vcfg->outgoing.audio_port;
 
