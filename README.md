@@ -55,8 +55,6 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
   alongside video), power-loss safe; raw `.hevc` available on Star6E
 - Gemini / dual-VENC: concurrent stream + high-quality record (Star6E and Maruko)
 - Adaptive recording bitrate: auto-reduces if SD card can't keep up
-- Maruko-specific opt-in 3A throttle (`isp.aeEngine="custom"`) — saves
-  ~24 % sys CPU at 120 fps with no visible AE quality loss
 - BMI270 IMU driver with frame-synced FIFO (Star6E and Maruko) — compiled in,
   disabled by default, ready for telemetry/sidecar consumers
 - Adaptive frame gate: sheds load by pausing the encoder's output drain when the egress
@@ -256,7 +254,7 @@ omitted fields keep their compiled-in defaults.
   "sensor":   { "index": -1, "mode": -1 },
   "isp":      {
     "sensorBin": "",
-    "aeEngine": "sdk", "aeFps": 15,
+    "aeFps": 15,
     "gainMax": 0,
     "awbMode": "auto", "awbCt": 5500,
     "keepAspect": true
@@ -310,10 +308,7 @@ omitted fields keep their compiled-in defaults.
 - **`system`** — HTTP API port, CPU overclock level, verbose logging
   toggle.
 - **`sensor`** — pad/mode selection (-1 = auto).
-- **`isp`** — ISP tuning bin path, AE engine selector
-  (`aeEngine="sdk"` lets the SDK firmware run AE, `"custom"` runs
-  userspace cus3a; on Maruko `custom` additionally installs the no-op
-  adaptor + supervisory thread for the CPU win), AE rate, gain
+- **`isp`** — ISP tuning bin path, AE limits-thread rate, gain
   ceiling, AWB mode, aspect-preserving crop.
 - **`image`** — mirror / flip / rotate. mirror and flip are applied at the
   sensor on all three backends. `rotate` is file-level sugar: `load_image()`
@@ -397,7 +392,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.95.0","backend":"star6e","contract_version":"0.38.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.1","backend":"star6e","contract_version":"0.39.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -631,8 +626,7 @@ load cleanly; the keys are silently ignored.
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `isp.sensor_bin` | string | live | ISP tuning binary path. On Star6E/Maruko empty auto-detects `/etc/sensors/&lt;sensor&gt;.bin`; on CV610 empty is a no-op (no fallback) and the file is a HiSilicon PQTools `.bin`, not a SigmaStar one. |
-| `isp.ae_engine` | string | restart | `"sdk"` (default) lets the SDK firmware run AE on Star6E and Maruko.  `"custom"` runs userspace cus3a — on Star6E it spins the supervisory AE thread; on Maruko it installs the no-op adaptor + 15 Hz `SetAeParam` thread (~24% sys CPU saving at 120 fps).  Alias: `isp.aeEngine`. |
-| `isp.ae_fps` | uint | restart | Custom 3A processing rate in Hz (default 15) |
+| `isp.ae_fps` | uint | restart | Supervisory AE limits-thread rate in Hz (default 15) |
 | `isp.gain_max` | uint | live | AE max ISP gain ceiling (0 = use ISP bin default) |
 | `isp.awb_mode` | string | live | `"auto"` or `"ct_manual"` |
 | `isp.awb_ct` | uint | live | Color temperature in K (for ct_manual) |
