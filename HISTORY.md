@@ -2,7 +2,7 @@
 
 ## [0.96.6] - 2026-12-04
 
-Closes the 0.96 streamline series: inline QR scanning is removed.
+0.96 streamline series: inline QR scanning is removed.
 
 - **Removed:** the Star6E overlay-free VPE port1 luma tap
   (`src/star6e_luma_tap.c` / `.h`) and its scan-window supervisor; the
@@ -30,10 +30,6 @@ Closes the 0.96 streamline series: inline QR scanning is removed.
   silently and is dropped at the next save. `/api/v1/set` of any `qr.*` key
   (canonical or alias) returns 404, as do the four removed routes.
   HTTP contract 0.44.0 (breaking: fields and routes removed).
-
-0.96 streamline series summary (0.96.0-0.96.6): seven removals with no
-consumer — Maruko bench probes, `isp.ae_engine`, packet `shm://`, compact
-stream mode, the scene detector, the attitude estimator and QR scanning.
 
 ## [0.96.5] - 2026-12-04
 
