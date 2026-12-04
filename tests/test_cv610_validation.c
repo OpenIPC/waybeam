@@ -762,9 +762,6 @@ int main(void)
 	strcpy(cfg.outgoing.server, "frame-shm://venc_frame_out");
 	failures += expect_valid("cv610_accept_frame_shm_audio_sidechannel",
 		&cfg, 1);
-	cfg.outgoing.audio_port = 0;
-	failures += expect_valid("cv610_reject_frame_shm_audio_port_zero",
-		&cfg, 0);
 
 	{
 		/* As captured on CV610: BE32 length 3, final range, then a

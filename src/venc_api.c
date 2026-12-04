@@ -1472,6 +1472,26 @@ static const char *validate_fec_cfg(const VencConfig *cfg)
 	return NULL;
 }
 
+/* outgoing.audioPort=0 sends audio to the video destination, which only a
+ * udp:// or unix:// socket has: frame-shm:// carries video frames and nothing
+ * else, so audio there would be captured and dropped.  Checked on the whole
+ * config like FEC, because it couples audio.enabled, outgoing.enabled,
+ * outgoing.audioPort and outgoing.server.  An unparseable server is left to
+ * the backend's own URI check. */
+static const char *validate_audio_dest_cfg(const VencConfig *cfg)
+{
+	VencOutputUri uri;
+
+	if (!cfg->audio.enabled || !cfg->outgoing.enabled ||
+	    cfg->outgoing.audio_port != 0)
+		return NULL;
+	if (venc_config_parse_output_uri(cfg->outgoing.server, &uri) == 0 &&
+	    uri.type != VENC_OUTPUT_URI_UDP && uri.type != VENC_OUTPUT_URI_UNIX)
+		return "outgoing.audioPort=0 shares the video destination and "
+			"requires a udp:// or unix:// server";
+	return NULL;
+}
+
 const char *venc_api_validate_loaded_config(const VencConfig *cfg)
 {
 	/* Keys with rules in validate_field_cfg().  Backend-coupled checks
@@ -1510,6 +1530,8 @@ const char *venc_api_validate_loaded_config(const VencConfig *cfg)
 			return err;
 	}
 	err = validate_fec_cfg(cfg);
+	if (!err)
+		err = validate_audio_dest_cfg(cfg);
 	if (err)
 		return err;
 #if HAVE_BACKEND_CV610
@@ -2480,6 +2502,8 @@ static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 	{
 		const char *err = validate_fec_cfg(cfg);
 
+		if (!err)
+			err = validate_audio_dest_cfg(cfg);
 		if (!err)
 			err = validate_backend_config(g_backend, cfg);
 		if (err) {

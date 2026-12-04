@@ -377,7 +377,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.8","backend":"star6e","contract_version":"0.45.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.8","backend":"star6e","contract_version":"0.46.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1330,7 +1330,8 @@ Notes:
 `unix://` (CV610 from 0.89.1), which suits a link process reading one
 socket; the receiver splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
 `frame-shm://` cannot share audio; a nonzero `audioPort` uses a dedicated
-local UDP destination.
+local UDP destination, and `audioPort=0` with audio on is refused on every
+backend (config load fails, `/api/v1/set` answers 409).
 
 > **`unix://` requires a deep datagram queue.** Unlike UDP, an AF_UNIX
 > datagram sender blocks on the *receiver's* queue depth. The kernel
