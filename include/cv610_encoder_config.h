@@ -49,6 +49,10 @@ typedef struct {
 	Cv610IntraConfig intra;
 	Cv610RefConfig ref;
 	Cv610SliceConfig slice;
+	/* video0.resilience "sweep": the GOP is one intra-refresh sweep (this
+	 * encoder sweeps once per GOP) and rate control is tuned against late
+	 * pictures (cv610_runtime.c). */
+	uint32_t sweep;
 } Cv610EncoderConfig;
 
 /* Pure mapping from the shared config to CV610 encoder concepts. Vendor

@@ -2048,7 +2048,8 @@ static int cv610_apply_encoder_config(Cv610RunnerContext *ctx,
 	intra_status.lines_clamped = enc->intra.derived.lines_clamped;
 	intra_status.requested_qp = ctx->config.video0.intra_refresh_qp;
 	intra_status.effective_qp = enc->intra.request_i_qp;
-	intra_status.explicit_gop_sec = ctx->config.video0.gop_size;
+	intra_status.explicit_gop_sec = enc->sweep ? 0.0 :
+		ctx->config.video0.gop_size;
 	intra_status.effective_gop_sec = enc->intra.derived.gop_overridden
 		? ctx->config.video0.gop_size : enc->intra.derived.gop_sec;
 	intra_status.gop_auto = enc->intra.derived.gop_overridden
@@ -2338,11 +2339,29 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 		return -1;
 	}
 	rc_param.h265_cbr_param.max_reencode_times = 0;
+	if (enc.sweep) {
+		/* Bench CV610, 720p50: with the SDK's row_qp_delta 1 and
+		 * max_i_proportion 20 the P picture after an IDR came out 4-9x a
+		 * normal one; 6 and 3 keep it near normal and cut the largest
+		 * pictures under stress by about a third. */
+		rc_param.row_qp_delta = 6;
+		rc_param.h265_cbr_param.max_i_proportion = 3;
+	}
 	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &rc_param);
 	if (ret != TD_SUCCESS) {
 		fprintf(stderr, "ERROR: ss_mpi_venc_set_rc_param=0x%x\n",
 			(unsigned)ret);
 		return -1;
+	}
+	/* Scene 1 is the SDK's "motion scene"; the default 0 is a camera that
+	 * does not move. */
+	if (enc.sweep) {
+		ret = ss_mpi_venc_set_scene_mode(CV610_VENC_CHN, OT_VENC_SCENE_1);
+		if (ret != TD_SUCCESS) {
+			fprintf(stderr, "ERROR: ss_mpi_venc_set_scene_mode=0x%x\n",
+				(unsigned)ret);
+			return -1;
+		}
 	}
 	/* video0.minQp/maxQp are MUT_LIVE, but they also have to take effect on
 	 * a cold boot -- the config is read before the channel exists, so the

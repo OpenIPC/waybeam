@@ -397,7 +397,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.94.2","backend":"star6e","contract_version":"0.37.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.95.0","backend":"star6e","contract_version":"0.38.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1244,7 +1244,7 @@ prediction is from the previous frame either way.
 
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
-| `video0.resilience` | string | restart | `off` \| `rescue` \| `quality` \| `sprint` \| `racing` \| `endurance` \| `patrol` \| `rally` \| `range` \| `fpv` \| `ltr` \| `ltr:<N>` (default `off`) |
+| `video0.resilience` | string | restart | `off` \| `rescue` \| `quality` \| `sprint` \| `racing` \| `sweep` \| `endurance` \| `patrol` \| `rally` \| `range` \| `fpv` \| `ltr` \| `ltr:<N>` (default `off`) |
 | `video0.gopSize`    | double | restart | Seconds between IDRs.  Honoured **only** when `resilience` is `"off"` or an `ltr` form; the other named presets override it.  Live-reinit applies (no reboot). |
 
 Resilience and slice-count changes are restart-required on all three encoder
@@ -1264,6 +1264,7 @@ Expansion table:
 | `quality`   | off              | off                    | 4.0 s            | yes (IDR-based)   |
 | `sprint`    | fast (150 ms)    | off                    | **0.5 s**        | yes               |
 | `racing`    | fast (150 ms)    | off                    | 2.0 s            | yes               |
+| `sweep`     | fast (150 ms)    | off                    | 2.0 s; **CV610: one sweep** | yes  |
 | `endurance` | balanced (500 ms)| off                    | 2.0 s            | yes               |
 | `patrol`    | balanced (500 ms)| off                    | 4.0 s            | yes               |
 | `rally`     | fast (150 ms)    | base=1, enhance=1      | 2.0 s            | no — green smear  |
@@ -1280,6 +1281,15 @@ because IDRs are 10–20× the size of P-frames.  At 1080p60 / 13 Mbps:
 | 2.0 s  | 1                       | ~5 %               |
 | 0.5 s  | 4                       | ~20–25 %           |
 | 0.25 s | 8                       | ~35–40 %           |
+
+`sweep` is `racing` on Star6E and Maruko. On CV610 it fixes a
+GDR gap: that encoder refreshes once per GOP (the GOP-start P picture
+restarts the sweep, which then stops at the far edge), so under `racing`
+a lost slice can stay on screen until the next GOP start, up to 2 s.
+`sweep` makes the GOP one sweep (150 ms at the `fast` rate) and tunes
+rate control against late pictures (`row_qp_delta` 6,
+`max_i_proportion` 3, scene mode 1). The cost is VPS/SPS/PPS and two
+SEI messages per sweep instead of per 2 s: five small packets each time.
 
 Pick `sprint` over `racing` when you have headroom and want a
 guaranteed IDR floor on top of intra-refresh stripes.  Pick `rescue`

@@ -141,6 +141,7 @@ static int test_resilience_preset_expansion(void)
 		{ "quality",   "off",      0, 0, 4.0 },
 		{ "sprint",    "fast",     0, 0, 0.5 },  /* intra + aggressive IDR */
 		{ "racing",    "fast",     0, 0, 2.0 },
+		{ "sweep",     "fast",     0, 0, 2.0 },  /* racing; CV610 derives one sweep */
 		{ "endurance", "balanced", 0, 0, 2.0 },  /* OSD-safe */
 		{ "patrol",    "balanced", 0, 0, 4.0 },  /* OSD-safe + long GOP */
 		{ "rally",     "fast",     1, 1, 2.0 },  /* light refPred (OSD-unsafe) */

@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.37.0`
+- `contract_version`: `0.38.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.94.2",
-    "contract_version": "0.37.0",
+    "app_version": "0.95.0",
+    "contract_version": "0.38.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -2072,6 +2072,11 @@ in Notes. As of `contract_version: 0.29.0`:
 | `isp.aeEngine` ("sdk" only) | applied | applied | Unified AE selector landed in 0.10.13.  `custom` (userspace AE governor) is RETIRED — Maruko in 0.22.0, Star6E in 0.47.0 — and the value was **removed** in 0.47.0.  `sdk` is the only accepted value; any other (e.g. a stale `custom`) warns and falls back to `sdk`.  Both backends run the SDK firmware/bin AE for convergence plus a supervisory thread that enforces the `isp.gain*`/`isp.shutter*` limits.  CV610 has no such thread and reports `isp.aeEngine` unsupported: its ISP owns AE outright, and the two ceilings it does honour are written straight into `ot_isp_exposure_attr.auto_attr` instead. |
 
 ## Change Log (Contract)
+- `0.38.0` (additive; from venc 0.95.0): `video0.resilience` accepts
+  `sweep`. On Star6E and Maruko it expands exactly like `racing`. On CV610
+  the GOP is one intra-refresh sweep instead of `racing`'s 2 s, and
+  `GET /api/v1/intra/status` reports `gop.explicit_sec` 0 with
+  `gop.auto` true.
 - `0.37.0` (additive; from venc 0.91.0): `video0.low_latency` /
   `video0.lowLatency` (CV610 only, restart-only): early per-slice output,
   VPSS low delay at one slice height and per-slice RTP send. Star6E and

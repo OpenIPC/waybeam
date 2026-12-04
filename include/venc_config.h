@@ -204,7 +204,7 @@ typedef struct {
 	bool ref_pred;             /* SVC-T enhance→base prediction */
 	/* Resilience preset — sole user-facing knob for intra-refresh +
 	 * SVC-T refPred + GOP.  Recognised values: "off", "quality",
-	 * "racing", "range", "fpv", "ltr" / "ltr:<N>".  Every recognised
+	 * "racing", "sweep", "range", "fpv", "ltr" / "ltr:<N>".  Every recognised
 	 * value (including "off") overwrites the granular intra_refresh_*
 	 * and ref_* fields with the preset's expansion; named presets
 	 * additionally override gop_size, while "off" and the "ltr" family

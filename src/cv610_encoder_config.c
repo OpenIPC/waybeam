@@ -15,6 +15,7 @@ int cv610_encoder_config_derive(const VencConfig *cfg, uint32_t width,
 		return -1;
 
 	memset(out, 0, sizeof(*out));
+	out->sweep = strcmp(cfg->video0.resilience, "sweep") == 0;
 	mode = intra_refresh_parse_mode(cfg->video0.intra_refresh_mode);
 	/* The sweep must cover the axis it travels along, and CV610 refreshes by
 	 * COLUMN (cv610_runtime.c), so that axis is the picture WIDTH.
@@ -25,11 +26,15 @@ int cv610_encoder_config_derive(const VencConfig *cfg, uint32_t width,
 	 * (60 units of 32 px), which pins both the unit and the axis. Feeding it
 	 * the height instead made the sweep 1.7x slower than the preset's target.
 	 * Consequence: on CV610 `total_rows` and `lines` in /api/v1/intra/status
-	 * count 32-px COLUMNS, not rows. */
+	 * count 32-px COLUMNS, not rows.
+	 * The encoder sweeps ONCE per GOP: the GOP-start P picture restarts the
+	 * sweep and it stops at the far edge until the next one, so with racing's
+	 * 2 s GOP a lost slice can stay up to 2 s.  "sweep" passes no explicit GOP,
+	 * so the GOP becomes one sweep (auto GOP). */
 	intra_refresh_compute(mode, width, fps,
 		cfg->video0.intra_refresh_lines,
 		cfg->video0.intra_refresh_qp,
-		cfg->video0.gop_size, &out->intra.derived);
+		out->sweep ? 0.0 : cfg->video0.gop_size, &out->intra.derived);
 	out->intra.enabled = mode != INTRA_MODE_OFF;
 	out->intra.refresh_dir = 1; /* OT_VENC_INTRA_REFRESH_COLUMN */
 	out->intra.refresh_num = out->intra.derived.lines;

@@ -475,6 +475,25 @@ static int test_encoder_config(void)
 			((100u * enc.intra.derived.target_ms + 500u) / 1000u) >=
 		enc.intra.derived.total_rows);
 	failures += expect("enc_racing_no_refpred", !enc.ref.enabled);
+	failures += expect("enc_racing_keeps_its_gop",
+		!enc.sweep && enc.intra.derived.gop_overridden &&
+		enc.intra.derived.gop_frames == 0);
+
+	/* "sweep": racing's refresh, but the GOP is one sweep -- the encoder
+	 * refreshes once per GOP -- with the preset's 2 s gop_size ignored. */
+	strcpy(cfg.video0.resilience, "sweep");
+	(void)venc_config_apply_resilience_preset("sweep", &cfg.video0);
+	failures += expect("enc_sweep_derives",
+		cv610_encoder_config_derive(&cfg, 1920, 1080, 100, &enc) == 0);
+	failures += expect("enc_sweep_flag", enc.sweep == 1);
+	failures += expect("enc_sweep_same_refresh_as_racing",
+		enc.intra.enabled && enc.intra.refresh_num == 4 &&
+		enc.intra.request_i_qp == 36);
+	failures += expect("enc_sweep_gop_is_one_sweep",
+		!enc.intra.derived.gop_overridden &&
+		enc.intra.derived.gop_frames == 15 &&
+		cfg.video0.gop_size == 2.0);
+	strcpy(cfg.video0.resilience, "racing");
 
 	(void)venc_config_apply_resilience_preset("rally", &cfg.video0);
 	failures += expect("enc_rally_derives",
