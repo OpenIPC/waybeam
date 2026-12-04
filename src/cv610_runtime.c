@@ -2331,8 +2331,12 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 	 * up to 2 more times, which holds it and every slice behind it.  A late
 	 * picture costs more on a live link than an oversized one. */
 	memset(&rc_param, 0, sizeof(rc_param));
-	if (ss_mpi_venc_get_rc_param(CV610_VENC_CHN, &rc_param) != TD_SUCCESS)
+	ret = ss_mpi_venc_get_rc_param(CV610_VENC_CHN, &rc_param);
+	if (ret != TD_SUCCESS) {
+		fprintf(stderr, "ERROR: ss_mpi_venc_get_rc_param=0x%x\n",
+			(unsigned)ret);
 		return -1;
+	}
 	rc_param.h265_cbr_param.max_reencode_times = 0;
 	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &rc_param);
 	if (ret != TD_SUCCESS) {

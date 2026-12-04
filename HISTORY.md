@@ -9,8 +9,9 @@ CV610: no re-encoding.
   its budget is encoded again, up to twice, and that picture and every slice
   behind it leave later. On a live link a late picture costs more than an
   oversized one. venc never wrote this field before, so the default was in
-  force. It is set once, right after the channel is created; there is no
-  config key.
+  force. It is set once, when the channel is set up, and there is no config
+  key. A driver that refuses it stops startup with an error, like the other
+  channel settings.
 - **Measured on the bench CV610 (720p50, 6 slices, racing):**
   `/proc/umap/rc` shows `max_reencode_times` 2 on 0.94.1 and 0 on 0.94.2,
   and it stays 0 after a live `video0.bitrate` change
