@@ -5064,7 +5064,7 @@ int maruko_pipeline_run(MarukoBackendContext *ctx)
 
 	if (ctx->cfg.rc_codec != PT_H265) {
 		fprintf(stderr,
-			"ERROR: [maruko] RTP output mode requires codec=h265;"
+			"ERROR: [maruko] output requires codec=h265;"
 			" rc_codec=%d not supported — aborting pipeline\n",
 			(int)ctx->cfg.rc_codec);
 		return -1;
