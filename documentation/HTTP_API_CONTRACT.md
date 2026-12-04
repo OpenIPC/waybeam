@@ -109,7 +109,7 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.6",
+    "app_version": "0.96.7",
     "contract_version": "0.44.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
@@ -625,8 +625,8 @@ curl "http://<device-ip>/api/v1/set?outgoing.server=udp://<receiver-ip>:5600"
 - Live redirects support `udp://` and `unix://`. Live switch to/from `frame-shm://` is not supported (restart required).
 - `connectedUdp` applies only to `udp://`.
 - `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio.
-- On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`. Audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
-- On Star6E, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://` or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
+- On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`, always as RTP with the same payload types as a dedicated port (Maruko sent an `AA 01`-framed raw chunk over `unix://` until venc 0.96.7). Audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
+- On Star6E and Maruko, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://` or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
 - `frame-shm://` publishes whole Annex-B frames into an 8-slot SPSC ring (384 KB per slot on Star6E and Maruko, 512 KB on CV610 — 16 × 512 KB is the ring *format*'s default, not what any venc backend creates); each slot is prefixed with an 8-byte `VencFrameMeta` (`pts`, `codec`, `flags`; `flags` bit 0 = IDR). On a full ring the encoder drops the frame and keeps running (never blocks). `outgoing.maxPayloadSize` does not apply (no packetization). `GET /api/v1/transport/status` reports `"transport":"frame-shm"` with `framesSent`/`fillPct`/`transportDrops`/`oversizeDrops`.
 
 ### Payload Size and Send Feedback

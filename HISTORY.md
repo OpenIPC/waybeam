@@ -1,5 +1,30 @@
 # History
 
+## [0.96.7] - 2026-12-04
+
+Maruko audio is RTP on every transport, as on Star6E and CV610.
+
+- **Fixed:** with a non-`udp://` video server (the `unix://` link setup,
+  `outgoing.audioPort=0` sharing the video socket) Maruko sent each audio
+  frame as a raw `AA 01 len_hi len_lo` chunk, and PCM unswapped, so a
+  receiver splitting the socket by RTP payload type saw garbage. Audio is
+  now always one RTP packet per 20 ms frame — Opus PT 98 on a 48 kHz clock,
+  PCMU/PCMA 0/8 at 8 kHz (112/113 otherwise), L16 11 at 44.1 kHz (110
+  otherwise) in network byte order — with its own SSRC and sequence, on a
+  dedicated `audioPort` (the video host for `udp://`, `127.0.0.1` otherwise)
+  or shared with `udp://` / `unix://` video. `frame-shm://` with
+  `audioPort=0` behaves as on Star6E: no shared destination, nothing sent.
+- **Removed:** the raw chunk path, the `rtp_mode` switch, and the
+  `max_payload_size` copies in `MarukoAudioOutput` / `MarukoBackendConfig`
+  that only sized the raw chunks; the unused `volume_to_db()`.
+  `scripts/audio_verify.sh` loses `--mode compact`.
+- **Tests:** `tests/test_maruko_audio.c` drives the Maruko send path over
+  `unix://` shared, `udp://` shared and a dedicated port (V=2, PT, seq,
+  timestamp advance, SSRC, payload verbatim) and pins the PT/tick table to
+  Star6E's.
+- **Compatibility:** no API or config change. A Maruko `unix://` consumer
+  that parsed the `AA 01` framing must parse RTP instead.
+
 ## [0.96.6] - 2026-12-04
 
 0.96 streamline series: inline QR scanning is removed.

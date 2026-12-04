@@ -19,7 +19,7 @@
 
 #define MARUKO_AI_DEFAULT_GAIN_DB   18
 
-/* ── Output (UDP transport for encoded audio) ─────────────────────────── */
+/* ── Output (RTP over the shared video socket or a dedicated UDP port) ─── */
 
 static void maruko_audio_output_reset(MarukoAudioOutput *ao)
 {
@@ -28,16 +28,16 @@ static void maruko_audio_output_reset(MarukoAudioOutput *ao)
 	ao->cached_socket = -1;
 }
 
-static int maruko_audio_output_init(MarukoAudioOutput *ao,
-	const MarukoOutput *video, uint16_t port_override,
-	uint16_t max_payload)
+int maruko_audio_output_init(MarukoAudioOutput *ao,
+	const MarukoOutput *video, uint16_t port_override)
 {
+	if (!ao)
+		return -1;
 	maruko_audio_output_reset(ao);
 	if (!video)
 		return -1;
-	ao->video_output    = video;
-	ao->port_override   = port_override;
-	ao->max_payload_size = max_payload;
+	ao->video_output  = video;
+	ao->port_override = port_override;
 
 	if (port_override == 0)
 		return 0;
@@ -112,7 +112,7 @@ static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 	return 0;
 }
 
-static uint16_t maruko_audio_output_port(const MarukoAudioOutput *ao)
+uint16_t maruko_audio_output_port(const MarukoAudioOutput *ao)
 {
 	const struct sockaddr_in *dst;
 
@@ -128,7 +128,7 @@ static uint16_t maruko_audio_output_port(const MarukoAudioOutput *ao)
 	return ntohs(dst->sin_port);
 }
 
-static void maruko_audio_output_teardown(MarukoAudioOutput *ao)
+void maruko_audio_output_teardown(MarukoAudioOutput *ao)
 {
 	if (!ao)
 		return;
@@ -154,9 +154,8 @@ static int send_audio_rtp(const uint8_t *header, size_t header_len,
 		payload2, payload2_len);
 }
 
-static int maruko_audio_send(MarukoAudioOutput *ao, const uint8_t *data,
-	size_t len, RtpPacketizerState *rtp, uint32_t frame_ticks,
-	int rtp_mode)
+int maruko_audio_output_send_rtp(MarukoAudioOutput *ao, const uint8_t *data,
+	size_t len, RtpPacketizerState *rtp, uint32_t frame_ticks)
 {
 	struct {
 		int socket;
@@ -164,45 +163,44 @@ static int maruko_audio_send(MarukoAudioOutput *ao, const uint8_t *data,
 		socklen_t dst_len;
 	} target;
 
-	if (!ao || !data || len == 0)
+	if (!ao || !data || len == 0 || !rtp)
 		return -1;
 	if (maruko_audio_resolve_target(ao, &target.socket, &target.dst,
 	    &target.dst_len) != 0)
 		return -1;
 
-	if (rtp_mode && rtp) {
-		if (rtp_packetizer_send_packet(rtp, send_audio_rtp, &target,
-		    data, len, NULL, 0, 0) != 0)
-			return -1;
-		rtp->timestamp += frame_ticks;
-		return 0;
-	}
-
-	/* Raw framing when video is not udp://: AA 01 len_hi len_lo + data. */
-	uint8_t hdr[4];
-	uint16_t max_chunk = ao->max_payload_size > 4 ?
-		(uint16_t)(ao->max_payload_size - 4) : 0;
-	if (max_chunk == 0)
-		return 0;
-
-	size_t offset = 0;
-	while (offset < len) {
-		size_t chunk = len - offset;
-		if (chunk > max_chunk)
-			chunk = max_chunk;
-
-		hdr[0] = 0xAA;
-		hdr[1] = 0x01;
-		hdr[2] = (uint8_t)((chunk >> 8) & 0xFF);
-		hdr[3] = (uint8_t)(chunk & 0xFF);
-
-		if (output_socket_send_parts(target.socket, &target.dst,
-		    target.dst_len, 0, hdr, sizeof(hdr),
-		    data + offset, chunk, NULL, 0) != 0)
-			return -1;
-		offset += chunk;
-	}
+	if (rtp_packetizer_send_packet(rtp, send_audio_rtp, &target,
+	    data, len, NULL, 0, 0) != 0)
+		return -1;
+	rtp->timestamp += frame_ticks;
 	return 0;
+}
+
+void maruko_audio_rtp_init(MarukoAudioState *st)
+{
+	st->rtp.seq       = (uint16_t)(rand() & 0xFFFF);
+	st->rtp.timestamp = (uint32_t)rand();
+	st->rtp.ssrc      = ((uint32_t)rand() << 16) ^
+		(uint32_t)rand() ^ 0xA0D1DEAD;
+	/* Static RFC 3551 PTs at their native rate, dynamic PTs otherwise. */
+	switch (st->codec_type) {
+	case AUDIO_CODEC_TYPE_G711U:
+		st->rtp.payload_type = (st->sample_rate == 8000) ? 0 : 112;
+		break;
+	case AUDIO_CODEC_TYPE_G711A:
+		st->rtp.payload_type = (st->sample_rate == 8000) ? 8 : 113;
+		break;
+	case AUDIO_CODEC_TYPE_OPUS:
+		st->rtp.payload_type = 98;
+		break;
+	default:
+		st->rtp.payload_type = (st->sample_rate == 44100) ? 11 : 110;
+		break;
+	}
+	/* Opus runs a 48 kHz nominal RTP clock (RFC 7587 §4.2). */
+	st->rtp_frame_ticks = (st->codec_type == AUDIO_CODEC_TYPE_OPUS)
+		? (AUDIO_CODEC_OPUS_RTP_CLOCK_HZ / 50)
+		: (st->sample_rate / 50);
 }
 
 /* ── Capture / encode threads ─────────────────────────────────────────── */
@@ -237,20 +235,14 @@ static void *capture_fn(void *arg)
 	return NULL;
 }
 
-static int video_output_is_rtp(const MarukoOutput *out)
-{
-	return out && out->transport == VENC_OUTPUT_URI_UDP;
-}
-
 static void *encode_fn(void *arg)
 {
 	MarukoAudioState *st = arg;
 	uint8_t enc_buf[4096];
-	int rtp_mode = video_output_is_rtp(st->output.video_output);
 
 	if (st->verbose)
-		printf("[audio] Started (rate=%u, ch=%u, codec=%d, rtp=%d)\n",
-			st->sample_rate, st->channels, st->codec_type, rtp_mode);
+		printf("[audio] Started (rate=%u, ch=%u, codec=%d)\n",
+			st->sample_rate, st->channels, st->codec_type);
 
 	while (st->running || audio_ring_count(&st->cap_ring) > 0) {
 		AudioRingEntry entry;
@@ -311,9 +303,9 @@ static void *encode_fn(void *arg)
 					audio_ring_push(st->rec_ring, enc_buf,
 						(uint16_t)encoded, ts_us);
 				if (!st->stream_disabled)
-					(void)maruko_audio_send(&st->output, enc_buf,
-						(size_t)encoded, &st->rtp,
-						st->rtp_frame_ticks, rtp_mode);
+					(void)maruko_audio_output_send_rtp(&st->output,
+						enc_buf, (size_t)encoded, &st->rtp,
+						st->rtp_frame_ticks);
 				off += chunk_bytes;
 				ts_us += chunk_us;
 			}
@@ -327,9 +319,7 @@ static void *encode_fn(void *arg)
 			len = audio_codec_encode_g711((const int16_t *)data, n,
 				enc_buf, st->codec_type);
 			data = enc_buf;
-		} else if (len > 0 &&
-		           st->codec_type == AUDIO_CODEC_TYPE_RAW &&
-		           rtp_mode) {
+		} else if (len > 0 && st->codec_type == AUDIO_CODEC_TYPE_RAW) {
 			/* RFC 3551: L16 in network byte order. */
 			size_t pairs = (len & ~(size_t)1) / 2;
 			if (pairs > sizeof(enc_buf) / 2)
@@ -343,8 +333,8 @@ static void *encode_fn(void *arg)
 		}
 
 		if (len > 0 && !st->stream_disabled)
-			(void)maruko_audio_send(&st->output, data, len,
-				&st->rtp, st->rtp_frame_ticks, rtp_mode);
+			(void)maruko_audio_output_send_rtp(&st->output, data,
+				len, &st->rtp, st->rtp_frame_ticks);
 	}
 
 	if (st->verbose)
@@ -353,13 +343,6 @@ static void *encode_fn(void *arg)
 }
 
 /* ── Bring-up helpers ─────────────────────────────────────────────────── */
-
-static int volume_to_db(int volume)
-{
-	if (volume <= 0)   return -60;
-	if (volume >= 100) return 30;
-	return -60 + (volume * 90) / 100;
-}
 
 static int open_ai_device(MarukoAudioState *st, int volume, int mute)
 {
@@ -511,33 +494,11 @@ int maruko_audio_init(MarukoAudioState *state, const MarukoBackendConfig *cfg,
 		 * but no UDP output socket is created and no packets are sent. */
 		maruko_audio_output_reset(&state->output);
 	} else if (maruko_audio_output_init(&state->output, output,
-	    (uint16_t)cfg->audio_port, cfg->max_payload_size) != 0) {
+	    (uint16_t)cfg->audio_port) != 0) {
 		goto fail;
 	}
 
-	if (video_output_is_rtp(output)) {
-		state->rtp.seq       = (uint16_t)(rand() & 0xFFFF);
-		state->rtp.timestamp = (uint32_t)rand();
-		state->rtp.ssrc      = ((uint32_t)rand() << 16) ^
-			(uint32_t)rand() ^ 0xA0D1DEAD;
-		switch (state->codec_type) {
-		case AUDIO_CODEC_TYPE_G711U:
-			state->rtp.payload_type = (state->sample_rate == 8000) ? 0 : 112;
-			break;
-		case AUDIO_CODEC_TYPE_G711A:
-			state->rtp.payload_type = (state->sample_rate == 8000) ? 8 : 113;
-			break;
-		case AUDIO_CODEC_TYPE_OPUS:
-			state->rtp.payload_type = 98;
-			break;
-		default:
-			state->rtp.payload_type = (state->sample_rate == 44100) ? 11 : 110;
-			break;
-		}
-		state->rtp_frame_ticks = (state->codec_type == AUDIO_CODEC_TYPE_OPUS)
-			? (AUDIO_CODEC_OPUS_RTP_CLOCK_HZ / 50)
-			: (state->sample_rate / 50);
-	}
+	maruko_audio_rtp_init(state);
 
 	if (!state->stream_disabled &&
 	    output->transport == VENC_OUTPUT_URI_UDP &&
@@ -552,11 +513,13 @@ int maruko_audio_init(MarukoAudioState *state, const MarukoBackendConfig *cfg,
 		if (state->stream_disabled) {
 			printf("[audio] Initialized: %s @ %u Hz, %u ch, record-only (no stream)\n",
 				cfg->audio.codec, state->sample_rate, state->channels);
-		} else {
-			uint16_t port = maruko_audio_output_port(&state->output);
+		} else if (maruko_audio_output_port(&state->output) != 0) {
 			printf("[audio] Initialized: %s @ %u Hz, %u ch, port %u\n",
 				cfg->audio.codec, state->sample_rate, state->channels,
-				port);
+				maruko_audio_output_port(&state->output));
+		} else {
+			printf("[audio] Initialized: %s @ %u Hz, %u ch, shared output transport\n",
+				cfg->audio.codec, state->sample_rate, state->channels);
 		}
 	}
 	return 0;
