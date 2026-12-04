@@ -2252,7 +2252,7 @@ in Notes. As of `contract_version: 0.29.0`:
     here; `gop_state` is 0 on all three backends, as nothing writes it. ATTITUDE and DETECT are never appended (no IMU, no detector), so a
     consumer whose only input is the ATTITUDE trailer has no source here. Under `frame-shm://` `seq_count` is 0 on every
     backend and the other RTP identifiers are seeded non-zero; the session is
-    gated on stream mode, not transport.
+    independent of transport.
 - `0.21.0` (**breaking**, `video0.maxIBytes`/`video0.maxPBytes` removed): the
     per-frame size caps are gone from the config, the capabilities payload and
     both SigmaStar backends. They never imposed the ceiling they named.
