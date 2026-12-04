@@ -2455,7 +2455,7 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 
 	printf("> CV610 H.265 %ux%u@%u CBR=%u kbit/s GOP=%.2fs/%uf\n",
 		ctx->pipeline.out_width, ctx->pipeline.out_height, ctx->pipeline.fps,
-		ctx->config.video0.bitrate, ctx->config.video0.gop_size, gop);
+		ctx->config.video0.bitrate, (double)gop / ctx->pipeline.fps, gop);
 	return 0;
 }
 
