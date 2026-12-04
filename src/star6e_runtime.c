@@ -1,5 +1,4 @@
 #include "star6e_runtime.h"
-#include "star6e_luma_tap.h"
 
 #include "audio_codec.h"
 #include "debug_osd.h"
@@ -1012,8 +1011,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	mirror_record_locks_init(ps);
 	star6e_controls_bind(ps, vcfg);
 	star6e_iq_init();
-	venc_api_register(vcfg, "star6e", star6e_controls_callbacks(),
-		ps->luma_tap);
+	venc_api_register(vcfg, "star6e", star6e_controls_callbacks());
 	venc_api_set_record_status_fn(record_status_callback);
 	venc_api_set_record_http_control_supported(true);
 
@@ -2232,8 +2230,6 @@ static void star6e_runner_teardown(void *opaque)
 		venc_httpd_stop();
 		ctx->httpd_started = 0;
 	}
-	star6e_luma_tap_destroy(ctx->ps.luma_tap);
-	ctx->ps.luma_tap = NULL;
 	if (ctx->system_initialized) {
 		MI_SYS_Exit();
 		ctx->system_initialized = 0;

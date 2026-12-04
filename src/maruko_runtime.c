@@ -197,7 +197,7 @@ static int maruko_runner_init(void *opaque)
 	maruko_iq_init();
 	maruko_bind_controls(ctx);
 	backend->frames_since_idr = 0;
-	venc_api_register(&ctx->vcfg, "maruko", maruko_controls_callbacks(), NULL);
+	venc_api_register(&ctx->vcfg, "maruko", maruko_controls_callbacks());
 	g_maruko_runner_ctx = ctx;
 	/* Explicit, not positional: the callback below takes rec_writer_lock on
 	 * the httpd thread, which is already accepting.  Maruko happened to get

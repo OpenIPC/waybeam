@@ -123,11 +123,5 @@
     "netHeight": 352,
     "modelId": 0,
     "osd": true
-  },
-  "qr": {
-    "tapEnabled": false,
-    "tapWidth": 0,
-    "tapHeight": 0,
-    "windowMs": 15000
   }
 }

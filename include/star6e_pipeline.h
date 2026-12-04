@@ -20,7 +20,6 @@
 
 struct DebugOsdState; /* forward declaration — see debug_osd.h */
 struct Star6eIpuDetect; /* forward declaration — see star6e_ipu_yolo.c */
-struct Star6eLumaTap; /* forward declaration — see star6e_luma_tap.c */
 
 /* Hard VENC encoder-input frame-rate ceiling on Infinity6E.  The SDK's
  * _MI_VENC_VerifyFps rejects any input FPS > 120 and silently resets it to
@@ -111,7 +110,6 @@ typedef struct {
 	struct Star6eDualVenc *dual;
 	struct DebugOsdState *debug_osd;  /* NULL if debug OSD disabled */
 	struct Star6eIpuDetect *detect;   /* NULL when IPU detection inactive */
-	struct Star6eLumaTap *luma_tap;  /* pipeline-owned QR tap context */
 	Star6ePrecropRect active_precrop; /* precrop currently programmed into VIF
 	                                   * (includes overscan offsets) */
 } Star6ePipelineState;

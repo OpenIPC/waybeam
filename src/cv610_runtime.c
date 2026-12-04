@@ -2812,7 +2812,7 @@ static int cv610_init(void *opaque)
 			cv610_callbacks.export_isp_bin = NULL;
 		}
 		if (venc_api_register(&ctx->config, "cv610",
-			&cv610_callbacks, NULL) != 0)
+			&cv610_callbacks) != 0)
 			return -1;
 	}
 	venc_api_set_record_status_fn(cv610_record_status_callback);

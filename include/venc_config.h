@@ -377,24 +377,6 @@ typedef struct {
 	                          0 = VisDrone-10, 1 = SAR person.           */
 } VencConfigDetect;
 
-/* QR-oriented luma tap (Star6E only).  A read-only NV12 tap on VPE port1,
- * enabled once per pipeline run, whose luma plane is free of the MI_RGN
- * overlays that debug_osd and waybeam-hub's osd_render composite onto port0.
- * Mutually exclusive with video0.framing=stab and detect.enabled, which claim
- * the same single second-scaler output; this tap is the lowest-priority
- * claimant and is skipped when either holds port1. */
-typedef struct {
-	bool     tap_enabled;  /* program + enable the port1 luma tap        */
-	uint32_t tap_width;    /* 0 → inherit the main stream                */
-	uint32_t tap_height;   /* 0 → inherit the main stream.  Independent
-	                          of port0: unlike the MJPEG snapshot
-	                          channel, a VPE port really does scale.    */
-	uint32_t window_ms;    /* scan-window budget; clamped 1000..60000.
-	                          The port is held only this long, then the
-	                          supervisor closes it and port1 goes back
-	                          to stab/detect.                           */
-} VencConfigQr;
-
 /* ── Top-level config ────────────────────────────────────────────────── */
 
 /* Member order is free: VencConfig is never written out as a blob (the JSON
@@ -416,7 +398,6 @@ typedef struct {
 	VencConfigSnapshot snapshot;
 	VencConfigDebug debug;
 	VencConfigDetect detect;
-	VencConfigQr qr;
 } VencConfig;
 
 typedef enum {

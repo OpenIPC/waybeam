@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.43.0"
+#define VENC_CONTRACT_VERSION "0.44.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -128,11 +128,9 @@ typedef struct {
 /* Register all API routes with the httpd.
  * cfg points to the live config (read for GET, modified by SET).
  * backend_name is "star6e" or "maruko" (used in /api/v1/version).
- * cb may be NULL (set endpoints will return not_implemented).
- * backend_ctx is passed only to backend-specific route handlers; NULL is
- * valid for backends without such routes. */
+ * cb may be NULL (set endpoints will return not_implemented). */
 int venc_api_register(VencConfig *cfg, const char *backend_name,
-	const VencApplyCallbacks *cb, void *backend_ctx);
+	const VencApplyCallbacks *cb);
 
 /* Register the config path so restart-required sets can persist to disk
  * before triggering reinit.  Pass NULL to disable save-on-restart. */
