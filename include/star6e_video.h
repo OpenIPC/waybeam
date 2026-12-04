@@ -34,8 +34,7 @@ void star6e_video_reset(Star6eVideoState *state);
 void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
 	uint32_t sensor_framerate);
 
-/** Send one encoded frame via configured output mode. att_info (optional,
- *  NULL = none) rides the sidecar FRAME as the ATTITUDE trailer.
+/** Send one encoded frame via configured output mode.
  *  detect_blob/detect_len (optional, NULL/0 = none) is a pre-serialised
  *  DETECT trailer (built by the caller from the detector snapshot) that rides
  *  the FRAME as the DETECT trailer. */
@@ -43,7 +42,6 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 	Star6eOutput *output, const MI_VENC_Stream_t *stream,
 	int output_enabled, int verbose_enabled,
 	const RtpSidecarEncInfo *enc_info,
-	const RtpSidecarAttitudeInfo *att_info,
 	const void *detect_blob, uint16_t detect_len);
 
 #endif /* STAR6E_VIDEO_H */

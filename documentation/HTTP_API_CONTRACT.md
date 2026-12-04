@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.42.0`
+- `contract_version`: `0.43.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.4",
-    "contract_version": "0.42.0",
+    "app_version": "0.96.5",
+    "contract_version": "0.43.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -740,48 +740,6 @@ Response `200`:
 ```json
 {"ok":true,"data":{"reinit":true}}
 ```
-
-### `GET /api/v1/attitude`
-
-Live fused attitude from the on-board IMU (complementary filter feeding the
-RTP sidecar ATTITUDE trailer). Star6E only; requires `attitude.enabled` and
-`imu.enabled`. Angles in degrees, camera frame after the `attitude.axisFwd`/
-`axisDown` remap and boresight trims.
-
-```bash
-curl http://<device-ip>/api/v1/attitude
-```
-
-Response `200`:
-```json
-{"ok":true,"data":{"valid":true,"settled":true,"rollDeg":0.5,"pitchDeg":-0.2,"yawDeg":1.9}}
-```
-
-`{"valid":false}` until the estimator has a gravity reference. `501` on
-backends without an attitude path (Maruko).
-
-### `GET /api/v1/attitude/calibrate_level`
-
-The "it's laying flat now" calibration. Hold the camera level and still;
-venc averages the level-pose accelerometer samples — ODR-independent: it
-completes early once it has the sample target, otherwise it takes whatever
-the ≤2 s window gathered (as long as ≥32 samples arrived). It then solves
-the boresight trims exactly (input-side rotation, not an output Euler
-subtraction) and persists `attitude.trimRollDeg`/`trimPitchDeg` through the
-standard restart-set path. Call `/api/v1/restart` afterwards to apply.
-
-```bash
-curl http://<device-ip>/api/v1/attitude/calibrate_level
-```
-
-Response `200`:
-```json
-{"ok":true,"data":{"trimRollDeg":-2.60,"trimPitchDeg":20.43,"restartRequired":true}}
-```
-
-`409 calibration_failed` when fewer than 32 IMU samples arrive in the ≤2 s
-window (`attitude.enabled`/`imu.enabled` off) or the averaged gravity
-magnitude is implausible (<0.5 g / >1.5 g — device moving). `501` on Maruko.
 
 ### `GET /api/v1/defaults`
 
@@ -2011,7 +1969,7 @@ in Notes. As of `contract_version: 0.29.0`:
 | `isp.sensorBin` (`.bin` import) | live, `MI_ISP_*CmdLoadBinFile` | live, same | **CV610 from 0.81.0**, but a DIFFERENT format and library: HiSilicon PQ images via `OT_PQ_BIN_ImportBinData`. The two families are not interchangeable despite the shared field and extension. On CV610 an empty value is a no-op — there is no `/etc/sensors/<sensor>.bin` fallback. |
 | `/api/v1/awb` | live | live | All three backends register `query_awb_info`. CV610 serves `ot_isp_wb_info` plus `ot_isp_exp_info` (the AE's own applied `exp_time`, `a_gain`, `isp_d_gain`, `ave_lum`) — a different payload from the SigmaStar one, and the instrument the `isp.gainMax`/`isp.shutterMaxUs` mapping was verified against. |
 | `/api/v1/ae` | live + `runtime.active_precrop` | live + `runtime.active_precrop` | Both backends now include `runtime.active_precrop` in the AE response (Maruko parity landed in `0.8.4`). |
-| RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no IMU and no detector, so ATTITUDE and DETECT trailers are never appended; ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change`, `gop_state` **and `idr_inserted`** are 0 on all three backends since 0.96.4, when the SigmaStar scene detector (their only writer) was removed; Star6E and Maruko now fill ENC_INFO the same way CV610 does, minus `qp`. **`idr_inserted` is deliberately not produced** (corrected on CV610 in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and no backend has such a controller. Setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is seeded for every transport. The trailer carries the ring state. |
+| RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no detector, so the DETECT trailer is never appended (ATTITUDE has no producer on any backend since 0.96.5); ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change`, `gop_state` **and `idr_inserted`** are 0 on all three backends since 0.96.4, when the SigmaStar scene detector (their only writer) was removed; Star6E and Maruko now fill ENC_INFO the same way CV610 does, minus `qp`. **`idr_inserted` is deliberately not produced** (corrected on CV610 in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and no backend has such a controller. Setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is seeded for every transport. The trailer carries the ring state. |
 | `/api/v1/transport/status` | yes | yes | Two distinct field sets by transport: `frame-shm://` (ring fields plus `ringLowWaterSlots`/`otherDrops`) and UDP/Unix (socket subset). `badAuDrops` appears on every transport. **CV610** serves the same endpoint but emits no `badAuDrops` (no packet-table validation in its stream path); its `frame-shm` branch does carry `ringLowWaterSlots` and `otherDrops`, and from 0.88.0 its `udp`/`unix` branch carries `fecParityPkts`, `fecUnprotected` and `rtpPayload`. **Maruko** carries those three from 0.89.0. |
 | `/api/v1/idr/stats` | yes | yes | Identical schema; values reflect each backend's IDR rate-limit. |
 | `video0.codec=h264` | 404 unknown_field | 404 unknown_field | Field retired in 0.10.12; codec is hardcoded H.265 on both backends. |
@@ -2022,6 +1980,14 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`). `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **`roi_qp` and `video0.max_qp` interact**: the delta is subtracted from the frame QP, so CBR raises the base QP roughly 1:1 to pay for it and pins at the RC ceiling once `base_qp + |roi_qp|` passes it — at which point the target is missed by multiples. The `±20` bound is calibrated for the *default* ceiling; measured on CV610 at a fixed `roiQp -20`, `max_qp` 45/40/35 delivered 1.4x / **5.8x** / **12.0x** of target with the frame QP pinned at the configured ceiling. Star6E's default ceiling is **48**, not 51 (`/proc/mi_modules/mi_venc/mi_venc0`: `MaxQp 48 MinQp 12`), so it has three fewer QP of margin than CV610. Since 0.80.0 a sustained overrun is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.43.0` (**breaking**, attitude estimator removed; from venc 0.96.5):
+  `GET /api/v1/attitude` and `GET /api/v1/attitude/calibrate_level` are
+  gone (404), as is the whole `attitude.*` section (`enabled`, `mountDeg`,
+  `invertRoll`, `invertPitch`, `axisFwd`, `axisDown`, `trimRollDeg`,
+  `trimPitchDeg`) with its aliases and capabilities entries. `/api/v1/set`
+  of any of them returns 404 and an `attitude` section in a config file is
+  ignored. The sidecar never sets flag `0x08`; the ATTITUDE layout stays
+  reserved. `imu.*` and stabilization are unchanged.
 - `0.42.0` (**breaking**, scene detector removed; from venc 0.96.4):
   `video0.scene_threshold` / `video0.scene_holdoff`, their
   `video0.sceneThreshold` / `video0.sceneHoldoff` aliases and their

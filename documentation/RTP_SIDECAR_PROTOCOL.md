@@ -46,7 +46,7 @@ body = 396 B today; 512 leaves headroom).
 | 0x01 KEYFRAME | none | — |
 | 0x02 ENC_INFO | encoder feedback | 12 B |
 | 0x04 TRANSPORT_INFO | output-queue stats | 16 B |
-| 0x08 ATTITUDE | vehicle attitude | 12 B |
+| 0x08 ATTITUDE | RESERVED (no producer since 0.96.5) | 12 B |
 | 0x10 DETECT | object detections (variable) | 16 B + N×12 B |
 
 Trailers are appended **in flag-bit order** directly after byte 52, each sliding
@@ -68,8 +68,10 @@ wire compatibility.
 **TRANSPORT_INFO (0x04), 16 B**: `fill_pct u8`, `in_pressure u8`, `_pad u8[2]`,
 `transport_drops u32`, `pressure_drops u32`, `packets_sent u32`.
 
-**ATTITUDE (0x08), 12 B** — encoder-local complementary-filter attitude, frame
--correlated via `frame_id`; enabled by `imu.attitude` (requires `imu.enabled`):
+**ATTITUDE (0x08), 12 B — RESERVED.** No producer since 0.96.5, when the
+Star6E encoder-local complementary-filter estimator was removed. The flag and
+layout stay reserved so the bit is never reused and a consumer still parses an
+older producer:
 
 | Off | Size | Field | Notes |
 |---|---|---|---|
@@ -86,7 +88,7 @@ Consumers must drop the trailer when `status.valid` is 0.
 
 16-byte header + N×12 B TLV body. Star6E only; enabled by `detect.enabled`.
 Detections ride the FRAME so they are frame-correlated via `frame_id` and add no
-extra packets. Appended **last** (after ATTITUDE); the only variable-length
+extra packets. Appended **last** (highest flag bit); the only variable-length
 trailer.
 
 Header (16 B):

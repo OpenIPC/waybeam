@@ -5023,7 +5023,7 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 		rtp_sidecar_send_frame_detect(&rt->sidecar,
 			rt->rtp_state.ssrc, frame_rtp_ts, seq_before,
 			(uint16_t)(rt->rtp_state.seq - seq_before),
-			capture_us, ready_us, &enc_info, tinfo_ptr, NULL,
+			capture_us, ready_us, &enc_info, tinfo_ptr,
 			detect_ptr, detect_len);
 	}
 

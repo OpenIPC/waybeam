@@ -400,8 +400,6 @@ select{cursor:pointer;-webkit-appearance:none;appearance:none;background-image:u
 <tr><td class="api-method">GET</td><td class="api-path">/api/v1/set?<i>key=value</i></td><td class="api-desc">Set config field. Live fields apply immediately; restart fields set reinit_pending</td><td class="api-example">{"ok":true,"data":{"field":"video0.bitrate","value":4000}}</td></tr>
 
 <tr><td class="api-method">GET</td><td class="api-path">/api/v1/restart</td><td class="api-desc">Reload config from disk and reinit the full encoder pipeline</td><td class="api-example">{"ok":true,"data":{"reinit":true}}</td></tr>
-<tr><td class="api-method">GET</td><td class="api-path">/api/v1/attitude</td><td class="api-desc">Live fused attitude (needs attitude.enabled + imu.enabled; Star6E only)</td><td class="api-example">{"ok":true,"data":{"valid":true,"settled":true,"rollDeg":0.5,"pitchDeg":-0.2,"yawDeg":1.9}}</td></tr>
-<tr><td class="api-method">GET</td><td class="api-path">/api/v1/attitude/calibrate_level</td><td class="api-desc">Hold the camera level: averages ~1.3s of accel, solves and persists attitude.trimRollDeg/trimPitchDeg (restart required)</td><td class="api-example">{"ok":true,"data":{"trimRollDeg":-2.60,"trimPitchDeg":20.43,"restartRequired":true}}</td></tr>
 
 </tbody></table>
 
@@ -671,14 +669,6 @@ const TOOLTIPS = {
 'imu.gyroRangeDps':'Gyroscope full-scale range in degrees/sec. Default: 1000. Requires restart',
 'imu.calFile':'Path to IMU calibration file. Default: /etc/imu.cal. Requires restart',
 'imu.calSamples':'Number of samples for gyro bias calibration at startup. Default: 400. Requires restart',
-'attitude.enabled':'Emit roll/pitch/yaw in the RTP sidecar ATTITUDE trailer (needs imu.enabled; Star6E only). Requires restart',
-'attitude.axisFwd':'Sensor axis pointing out of the lens: +x, -x, +y, -y, +z, -z. Calibrate: point the lens straight down — the axis gravity lands on is axisFwd. Default: +x. Requires restart',
-'attitude.axisDown':'Sensor axis pointing down when the camera is level. Calibrate: hold the camera level — the axis gravity lands on is axisDown. Must differ from axisFwd. Default: +z. Requires restart',
-'attitude.trimRollDeg':'Boresight trim: the ROLL the estimator reads while the camera is held level (after axisFwd/axisDown are set). Corrects a board tilted inside the housing. Default: 0. Requires restart',
-'attitude.trimPitchDeg':'Boresight trim: the PITCH the estimator reads while the camera is held level. E.g. reads +20.4 when level → set 20.4. Default: 0. Requires restart',
-'attitude.mountDeg':'Legacy output-side rotation about the camera axis (0/90/180/270). Prefer axisFwd/axisDown; leave 0 after axis calibration. Requires restart',
-'attitude.invertRoll':'Flip roll sign after mount rotation (use if the AHI tilts the wrong way). Requires restart',
-'attitude.invertPitch':'Flip pitch sign after mount rotation. Requires restart',
 'detect.enabled':'Run the NPU object detector (Star6E only). Needs a detector plugin .so deployed on the device. Mutually exclusive with video0.framing=stab (both claim VPE port1). Applied live — the detector starts/stops without interrupting the stream',
 'detect.plugin':'Path to the detector plugin .so. The plugin owns the model runtime and decode; it is deployed separately from waybeam. Requires restart',
 'detect.modelPath':'Compiled model .img handed to the plugin. Empty = plugin default. Applied live: the detector swaps to the new model without a pipeline respawn, so the video0 stream is uninterrupted (net geometry must be unchanged). Pre-stage both .img files (e.g. on SD) and switch with no restart.',
@@ -742,7 +732,6 @@ const SECTIONS = [
 {id:'audio',title:'Audio',keys:['audio.enabled','audio.codec','audio.sampleRate','audio.channels','audio.volume','audio.mute']},
 {id:'fpv',title:'FPV',keys:['fpv.roiEnabled','fpv.roiQp','fpv.roiSteps','fpv.roiCenter','fpv.noiseLevel']},
 {id:'imu',title:'IMU',keys:['imu.enabled','imu.i2cDevice','imu.i2cAddr','imu.sampleRateHz','imu.gyroRangeDps','imu.calFile','imu.calSamples']},
-{id:'attitude',title:'Attitude',keys:['attitude.enabled','attitude.axisFwd','attitude.axisDown','attitude.trimRollDeg','attitude.trimPitchDeg','attitude.mountDeg','attitude.invertRoll','attitude.invertPitch']},
 {id:'detect',title:'Detection',keys:['detect.enabled','detect.plugin','detect.modelPath','detect.modelId','detect.confThresh','detect.nmsIou','detect.netWidth','detect.netHeight','detect.firmwarePath','detect.inferInterval','detect.osd']},
 {id:'record',title:'Recording',keys:['record.enabled','record.mode','record.format','record.dir','record.maxSeconds','record.maxMB','record.bitrate','record.fps','record.gopSize','record.server']}
 ];
@@ -1043,17 +1032,6 @@ function renderSettings(){
 
     const body = div.querySelector('.section-body');
 
-    if(sec.id === 'attitude'){
-      const live = document.createElement('div');
-      live.className = 'field';
-      live.innerHTML = `<div class="field-label">live attitude <span class="badge badge-live">LIVE</span></div>
-        <div style="display:flex;gap:.8rem;align-items:center">
-          <span id="att-live" style="font-family:monospace">&mdash;</span>
-          <button class="btn btn-apply" style="margin-left:auto" onclick="calibrateLevelTrims()" title="Hold the camera level, then click: venc averages ~1.3s of accel, solves trimRollDeg/trimPitchDeg exactly, persists them and restarts.">Capture level trims</button>
-        </div>`;
-      body.appendChild(live);
-    }
-
     for(const key of sec.keys){
 
       if(!(key in localConfig)) continue;
@@ -1313,35 +1291,6 @@ async function applyChanges(){
 
   updateButtons();
 
-}
-
-async function pollAttitude(){
-  const el = document.getElementById('att-live');
-  if(!el) return;
-  try{
-    const r = await api('/api/v1/attitude');
-    const d = r.data || {};
-    el.textContent = d.valid
-      ? `roll ${d.rollDeg>=0?'+':''}${d.rollDeg.toFixed(1)}°  pitch ${d.pitchDeg>=0?'+':''}${d.pitchDeg.toFixed(1)}°  yaw ${d.yawDeg>=0?'+':''}${d.yawDeg.toFixed(1)}°${d.settled?'':' (settling…)'}`
-      : 'no data — needs attitude.enabled + imu.enabled';
-  }catch(e){ el.textContent = 'unavailable'; }
-}
-
-async function calibrateLevelTrims(){
-  if(!confirm('Hold the camera LEVEL (lens at the horizon, image upright) and keep it still.\n\nvenc will average ~1.3s of accel, solve the boresight trims, persist them and restart the pipeline. Continue?')) return;
-  try{
-    const r = await api('/api/v1/attitude/calibrate_level');
-    const d = r.data || {};
-    toast(`Trims captured: roll ${d.trimRollDeg}°, pitch ${d.trimPitchDeg}° — restarting…`);
-    localConfig['attitude.trimRollDeg'] = d.trimRollDeg;
-    localConfig['attitude.trimPitchDeg'] = d.trimPitchDeg;
-    serverConfig['attitude.trimRollDeg'] = d.trimRollDeg;
-    serverConfig['attitude.trimPitchDeg'] = d.trimPitchDeg;
-    renderSettings();
-    await api('/api/v1/restart');
-  }catch(e){
-    toast('Calibration failed: '+e.message, false);
-  }
 }
 
 async function saveAndRestart(){
@@ -1896,8 +1845,6 @@ async function init(){
     pollTelemetry();
 
     setInterval(pollTelemetry, 2000);
-
-    setInterval(pollAttitude, 1000);
 
   }catch(e){
 
