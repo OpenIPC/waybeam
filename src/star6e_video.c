@@ -149,15 +149,15 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 			      output->transport == VENC_OUTPUT_URI_UDP) &&
 			     output->socket_handle >= 0)) {
 				memset(&tinfo, 0, sizeof(tinfo));
-				tinfo.fill_pct = output->last_fill_pct;
-				tinfo.in_pressure = output->in_pressure ? 1 : 0;
-				tinfo.pressure_drops = output->pressure_drops;
+				tinfo.fill_pct = output->pressure.last_fill_pct;
+				tinfo.in_pressure = output->pressure.in_pressure ? 1 : 0;
+				tinfo.pressure_drops = output->pressure.pressure_drops;
 				/* For socket transports these carry the
 				 * congestion drops / successful sends counted
 				 * in the batch flush; for the frame-shm ring
 				 * they carry the ring's lifetime counters. */
-				tinfo.transport_drops = output->last_full_drops;
-				tinfo.packets_sent = output->last_writes;
+				tinfo.transport_drops = output->pressure.last_full_drops;
+				tinfo.packets_sent = output->pressure.last_writes;
 				tinfo_ptr = &tinfo;
 			}
 

@@ -519,3 +519,51 @@ int output_socket_get_fill_pct(int socket_handle,
 	*out_pct = (uint8_t)pct;
 	return 0;
 }
+
+void venc_pressure_observe(VencPressureCache *cache,
+	const venc_frame_ring_t *ring, VencOutputUriType transport,
+	int socket_handle, OutputSocketQueue *queue,
+	const uint32_t *socket_drops, const uint32_t *socket_writes)
+{
+	uint8_t fill_pct = 0;
+	uint32_t full_drops = 0;
+	uint32_t writes = 0;
+	uint32_t oversize_drops = 0;
+	int have_fill = 0;
+
+	if (!cache)
+		return;
+
+	if (ring) {
+		venc_frame_ring_fill_t fill;
+		if (venc_frame_ring_get_fill(ring, &fill) == 0) {
+			fill_pct = fill.fill_pct;
+			full_drops = (uint32_t)fill.full_drops;
+			writes = (uint32_t)fill.writes;
+			oversize_drops = (uint32_t)fill.oversize_drops;
+			have_fill = 1;
+		}
+	} else if ((transport == VENC_OUTPUT_URI_UNIX ||
+	            transport == VENC_OUTPUT_URI_UDP) && socket_handle >= 0) {
+		if (output_socket_get_fill_pct(socket_handle, queue,
+		    &fill_pct) == 0) {
+			full_drops = __atomic_load_n(socket_drops, __ATOMIC_RELAXED);
+			writes = __atomic_load_n(socket_writes, __ATOMIC_RELAXED);
+			have_fill = 1;
+		}
+	}
+
+	if (!have_fill) {
+		__atomic_store_n(&cache->in_pressure, 0, __ATOMIC_RELAXED);
+		return;
+	}
+
+	venc_observe_pressure(fill_pct, &cache->in_pressure,
+		&cache->pressure_drops);
+
+	__atomic_store_n(&cache->last_fill_pct, fill_pct, __ATOMIC_RELAXED);
+	__atomic_store_n(&cache->last_full_drops, full_drops, __ATOMIC_RELAXED);
+	__atomic_store_n(&cache->last_writes, writes, __ATOMIC_RELAXED);
+	__atomic_store_n(&cache->last_oversize_drops, oversize_drops,
+		__ATOMIC_RELAXED);
+}

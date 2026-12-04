@@ -1137,7 +1137,7 @@ static int test_star6e_output_backpressure_hysteresis(void)
 			star6e_output_prepare(&setup, udp_uri, 0) == 0);
 		CHECK("bp udp init", star6e_output_init(&udp_out, &setup) == 0);
 		star6e_output_observe_pressure(&udp_out);
-		CHECK("bp udp in_pressure", udp_out.in_pressure == 0);
+		CHECK("bp udp in_pressure", udp_out.pressure.in_pressure == 0);
 		star6e_output_teardown(&udp_out);
 		if (recv_fd >= 0)
 			close(recv_fd);
@@ -1221,7 +1221,7 @@ static int test_star6e_output_unix_backpressure(void)
 
 	/* Empty queue — must not enter pressure. */
 	star6e_output_observe_pressure(&output);
-	CHECK("unix bp empty in_pressure", output.in_pressure == 0);
+	CHECK("unix bp empty in_pressure", output.pressure.in_pressure == 0);
 
 	/* Stuff the queue with MTU-sized RTP payloads — the size that
 	 * actually ships — until the kernel refuses.  A saturated queue must
@@ -1269,10 +1269,10 @@ static int test_star6e_output_unix_backpressure(void)
 			fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT);
 
 		star6e_output_observe_pressure(&output);
-		CHECK("unix bp entered pressure", output.in_pressure == 1);
-		CHECK("unix bp drop counted", output.pressure_drops > 0);
+		CHECK("unix bp entered pressure", output.pressure.in_pressure == 1);
+		CHECK("unix bp drop counted", output.pressure.pressure_drops > 0);
 		CHECK("unix bp cached fill",
-			output.last_fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT);
+			output.pressure.last_fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT);
 	}
 
 	/* Draining the receiver must release the pressure flag — proves the
@@ -1290,7 +1290,7 @@ static int test_star6e_output_unix_backpressure(void)
 		CHECK("unix bp drained below low water",
 			fill_pct < VENC_PRESSURE_LOW_WATER_PCT);
 		star6e_output_observe_pressure(&output);
-		CHECK("unix bp left pressure", output.in_pressure == 0);
+		CHECK("unix bp left pressure", output.pressure.in_pressure == 0);
 	}
 
 	star6e_output_teardown(&output);
@@ -1323,25 +1323,25 @@ static int test_star6e_output_observe_pressure_caches(void)
 
 	output.socket_writes = 7;
 	output.socket_drops = 3;
-	output.last_oversize_drops = 99;
+	output.pressure.last_oversize_drops = 99;
 	star6e_output_observe_pressure(&output);
-	CHECK("cache empty fill", output.last_fill_pct == 0);
-	CHECK("cache writes", output.last_writes == 7);
-	CHECK("cache full drops", output.last_full_drops == 3);
-	CHECK("cache no oversize on unix", output.last_oversize_drops == 0);
-	CHECK("cache no pressure", output.in_pressure == 0 &&
-		output.pressure_drops == 0);
+	CHECK("cache empty fill", output.pressure.last_fill_pct == 0);
+	CHECK("cache writes", output.pressure.last_writes == 7);
+	CHECK("cache full drops", output.pressure.last_full_drops == 3);
+	CHECK("cache no oversize on unix", output.pressure.last_oversize_drops == 0);
+	CHECK("cache no pressure", output.pressure.in_pressure == 0 &&
+		output.pressure.pressure_drops == 0);
 
 	/* No fill source: the flag clears, the cache is left as it was. */
 	{
 		int fd = output.socket_handle;
 
 		output.socket_handle = -1;
-		output.in_pressure = 1;
+		output.pressure.in_pressure = 1;
 		output.socket_writes = 8;
 		star6e_output_observe_pressure(&output);
-		CHECK("cache no source clears pressure", output.in_pressure == 0);
-		CHECK("cache no source keeps cache", output.last_writes == 7);
+		CHECK("cache no source clears pressure", output.pressure.in_pressure == 0);
+		CHECK("cache no source keeps cache", output.pressure.last_writes == 7);
 		output.socket_handle = fd;
 	}
 
@@ -1585,13 +1585,13 @@ static int test_star6e_output_always_sends_under_pressure(void)
 	(void)fcntl(output.socket_handle, F_SETFL, flags);
 	output_socket_note_saturation(output.socket_handle, &output.send_queue);
 	star6e_output_observe_pressure(&output);
-	CHECK("always-send pressure asserted", output.in_pressure == 1);
-	CHECK("always-send drop counted", output.pressure_drops > 0);
+	CHECK("always-send pressure asserted", output.pressure.in_pressure == 1);
+	CHECK("always-send drop counted", output.pressure.pressure_drops > 0);
 
 	/* Free a few datagrams of room; the cached flag stays set. */
 	for (int i = 0; i < 4; i++)
 		(void)recv(recv_fd, sink, sizeof(sink), MSG_DONTWAIT);
-	CHECK("always-send still in pressure", output.in_pressure == 1);
+	CHECK("always-send still in pressure", output.pressure.in_pressure == 1);
 
 	/* Send while in pressure and confirm it went out.  If a regression
 	 * made the producer skip while in pressure, the write counter would

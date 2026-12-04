@@ -93,16 +93,9 @@ typedef struct {
 	uint32_t fec_lost0;
 	uint32_t slice_avg;
 	uint16_t payload_used;
-	/* Transport-pressure observation cache.  Mirrors Star6eOutput; see
-	 * the docstring there.  Populated once per frame by
-	 * maruko_output_observe_pressure, read by the sidecar emit and by
-	 * /api/v1/transport/status on the HTTP thread. */
-	int in_pressure;
-	uint32_t pressure_drops;
-	uint8_t last_fill_pct;
-	uint32_t last_full_drops;
-	uint32_t last_writes;
-	uint32_t last_oversize_drops;
+	/* Transport-pressure observation cache, populated by
+	 * maruko_output_observe_pressure(); see VencPressureCache. */
+	VencPressureCache pressure;
 	int gdr_active;
 	int svct_active;
 	uint8_t gdr_cycle_len;

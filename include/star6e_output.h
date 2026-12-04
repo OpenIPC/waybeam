@@ -95,9 +95,9 @@ typedef struct {
 	uint32_t transport_gen; /* seqlock: odd = write in progress, even = stable */
 	OutputSocketQueue send_queue; /* SO_SNDBUF + learned unix:// capacity */
 	/* Lifetime socket-transport counters, producer-thread only.  Mirrored
-	 * into last_full_drops / last_writes at observation time so the sidecar
-	 * trailer reports transport_drops / packets_sent for udp:// and unix://
-	 * the same way it already does for the frame-shm ring. */
+	 * into pressure.last_full_drops / last_writes at observation time so
+	 * the sidecar trailer reports transport_drops / packets_sent for
+	 * udp:// and unix:// the same way it already does for frame-shm. */
 	/* Producer/status shared: access both with __atomic_* relaxed ops. */
 	uint32_t socket_drops;
 	uint32_t socket_writes;
@@ -112,32 +112,9 @@ typedef struct {
 	 * as an absent gauge. */
 	VencRingLowWater low_water;
 	int low_water_ready;
-	/* Transport-pressure observation cache (telemetry only — never gates
-	 * frame transmission).  Populated by star6e_output_observe_pressure
-	 * once per frame on the producer thread and read by the sidecar emit
-	 * path on the same thread (one query/frame instead of two) and by
-	 * the HTTP /api/v1/transport/status callback on a separate thread.
-	 *
-	 * Hysteresis flag enters at fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT
-	 * (75) and exits at fill_pct < LOW (50).  pressure_drops counts
-	 * frames observed in pressure — the wire trailer field name is
-	 * preserved for ABI stability across the v0.9.2 post-encode skip
-	 * rollback.  uint32_t fields are read with __atomic_load_n
-	 * RELAXED off-thread; naturally aligned on ARMv7 so single-load
-	 * atomic in practice.
-	 *
-	 * last_full_drops / last_writes / last_oversize_drops carry the
-	 * lifetime counters cached at observation time so the sidecar trailer
-	 * can report transport_drops / packets_sent without a second
-	 * ring fill query.  Sourced from the ring for frame-shm://, and from
-	 * socket_drops / socket_writes for udp:// and unix:// (which have no
-	 * oversize concept, so that one stays 0). */
-	int in_pressure;
-	uint32_t pressure_drops;
-	uint8_t last_fill_pct;
-	uint32_t last_full_drops;
-	uint32_t last_writes;
-	uint32_t last_oversize_drops;
+	/* Transport-pressure observation cache, populated by
+	 * star6e_output_observe_pressure(); see VencPressureCache. */
+	VencPressureCache pressure;
 	int gdr_active;
 	int svct_active;
 	uint8_t gdr_cycle_len;
@@ -218,9 +195,9 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup);
 int star6e_output_set_fec(Star6eOutput *output, int on);
 
 /** Observe transport pressure for telemetry. Updates the hysteresis
- *  flag (`output->in_pressure`), the in-pressure counter
- *  (`output->pressure_drops`), and caches the latest fill_pct + transport
- *  lifetime counters (`output->last_*`) for later sidecar emit / HTTP
+ *  flag (`output->pressure.in_pressure`), the in-pressure counter
+ *  (`pressure.pressure_drops`), and caches the latest fill_pct + transport
+ *  lifetime counters (`pressure.last_*`) for later sidecar emit / HTTP
  *  status read with no extra query.  Never directs the caller to skip
  *  — the caller MUST always emit the frame.  See
  *  `venc_observe_pressure` in output_socket.h for the rationale (skip-on-

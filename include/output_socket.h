@@ -2,6 +2,7 @@
 #define OUTPUT_SOCKET_H
 
 #include "venc_config.h"
+#include "venc_frame_ring.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -225,5 +226,40 @@ static inline void venc_observe_pressure(uint8_t fill_pct,
 	if (*in_pressure)
 		(*pressure_drops)++;
 }
+
+/* Transport-pressure observation cache (telemetry only -- never gates frame
+ * transmission), one per Star6E / Maruko output.  Populated once per frame
+ * by venc_pressure_observe() on the producer thread and read by the sidecar
+ * emit path on the same thread (one query/frame instead of two) and by the
+ * HTTP /api/v1/transport/status callback on a separate thread.
+ *
+ * in_pressure / pressure_drops: see venc_observe_pressure() above.  uint32_t
+ * fields are read with __atomic_load_n RELAXED off-thread; naturally aligned
+ * on ARMv7 so single-load atomic in practice.
+ *
+ * last_full_drops / last_writes / last_oversize_drops carry the lifetime
+ * counters cached at observation time so the sidecar trailer can report
+ * transport_drops / packets_sent without a second ring fill query.  Sourced
+ * from the ring for frame-shm://, and from the socket counters for udp://
+ * and unix:// (which have no oversize concept, so that one stays 0). */
+typedef struct {
+	int in_pressure;
+	uint32_t pressure_drops;
+	uint8_t last_fill_pct;
+	uint32_t last_full_drops;
+	uint32_t last_writes;
+	uint32_t last_oversize_drops;
+} VencPressureCache;
+
+/* Sample the active transport's fill -- the frame ring when there is one,
+ * else SIOCOUTQ for a udp:// / unix:// socket -- feed venc_observe_pressure()
+ * and refresh the cache.  With no fill source (no transport, or the query
+ * failed) only in_pressure is cleared, so teardown or a transient ioctl
+ * error cannot latch pressure; the cached last_* values are kept.
+ * socket_drops / socket_writes are the output's producer-thread counters. */
+void venc_pressure_observe(VencPressureCache *cache,
+	const venc_frame_ring_t *ring, VencOutputUriType transport,
+	int socket_handle, OutputSocketQueue *queue,
+	const uint32_t *socket_drops, const uint32_t *socket_writes);
 
 #endif /* OUTPUT_SOCKET_H */
