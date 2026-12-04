@@ -1775,21 +1775,8 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		uint8_t is_idr = star6e_scene_is_idr(&stream);
 
 		g_osd_enc_bytes += frame_size;
-
-		/* Only what Star6E genuinely knows (as on CV610): size, type
-		 * and frames since the last IDR.  complexity, scene_change,
-		 * qp and gop_state have no producer; idr_inserted stays 0
-		 * because nothing here REQUESTS an IDR per frame (see the
-		 * CV610 fill for why it must not mirror frame_type). */
-		if (is_idr)
-			ctx->frames_since_idr = 0;
-		else if (ctx->frames_since_idr < UINT16_MAX)
-			ctx->frames_since_idr++;
-		memset(&enc_info, 0, sizeof(enc_info));
-		enc_info.frame_size_bytes = frame_size;
-		enc_info.frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR
-			: RTP_SIDECAR_FRAME_P;
-		enc_info.frames_since_idr = ctx->frames_since_idr;
+		rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
+			frame_size, is_idr);
 		pipeline_common_rate_watch(&ctx->rate_watch, vcfg,
 			frame_size, wb_monotonic_us());
 

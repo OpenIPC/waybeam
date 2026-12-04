@@ -512,6 +512,39 @@ static int test_star6e_video_sidecar_transport_layouts(void)
 	return failures;
 }
 
+static int test_rtp_sidecar_enc_info_fill(void)
+{
+	RtpSidecarEncInfo info;
+	uint16_t since = 7;
+	int failures = 0;
+
+	memset(&info, 0xff, sizeof(info));
+	rtp_sidecar_enc_info_fill(&info, &since, 4321, 1);
+	CHECK("enc_info fill: IDR resets the counter", since == 0);
+	CHECK("enc_info fill: IDR fields",
+		info.frame_size_bytes == 4321 &&
+		info.frame_type == RTP_SIDECAR_FRAME_IDR &&
+		info.frames_since_idr == 0);
+	CHECK("enc_info fill: unproduced fields zeroed",
+		info.qp == 0 && info.complexity == 0 &&
+		info.scene_change == 0 && info.gop_state == 0 &&
+		info.idr_inserted == 0);
+
+	rtp_sidecar_enc_info_fill(&info, &since, 99, 0);
+	rtp_sidecar_enc_info_fill(&info, &since, 100, 0);
+	CHECK("enc_info fill: P increments", since == 2);
+	CHECK("enc_info fill: P fields",
+		info.frame_size_bytes == 100 &&
+		info.frame_type == RTP_SIDECAR_FRAME_P &&
+		info.frames_since_idr == 2);
+
+	since = UINT16_MAX;
+	rtp_sidecar_enc_info_fill(&info, &since, 1, 0);
+	CHECK("enc_info fill: counter saturates",
+		since == UINT16_MAX && info.frames_since_idr == UINT16_MAX);
+	return failures;
+}
+
 int test_star6e_video(void)
 {
 	int failures = 0;
@@ -522,5 +555,6 @@ int test_star6e_video(void)
 	failures += test_star6e_video_fec_payload_derived();
 	failures += test_star6e_video_sidecar_ext();
 	failures += test_star6e_video_sidecar_transport_layouts();
+	failures += test_rtp_sidecar_enc_info_fill();
 	return failures;
 }

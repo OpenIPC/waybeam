@@ -4851,16 +4851,9 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 	uint32_t frame_size = maruko_scene_frame_size(&stream);
 	uint8_t is_idr = maruko_scene_is_idr(&stream, codec);
 	g_osd_enc_bytes += frame_size;
-	/* Only what Maruko genuinely knows: see the Star6E fill. */
-	if (is_idr)
-		ctx->frames_since_idr = 0;
-	else if (ctx->frames_since_idr < UINT16_MAX)
-		ctx->frames_since_idr++;
-	RtpSidecarEncInfo enc_info = {0};
-	enc_info.frame_size_bytes = frame_size;
-	enc_info.frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR
-		: RTP_SIDECAR_FRAME_P;
-	enc_info.frames_since_idr = ctx->frames_since_idr;
+	RtpSidecarEncInfo enc_info;
+	rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
+		frame_size, is_idr);
 	pipeline_common_rate_watch(&ctx->rate_watch, maruko_controls_vcfg(),
 		frame_size, ready_us);
 
