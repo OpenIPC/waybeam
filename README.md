@@ -12,7 +12,8 @@
 
 Waybeam is the camera-side daemon for the Waybeam FPV ecosystem. It owns
 the ISP, sensor, and VENC channel on the vehicle, captures audio, streams
-RTP / compact UDP / Unix / SHM video to a ground station, optionally
+RTP video over UDP or Unix sockets (or whole frames into a frame-SHM
+ring) to a ground station, optionally
 records to SD card, and exposes the whole pipeline through a single
 zero-restart HTTP API and a built-in web dashboard.
 
@@ -40,7 +41,7 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
 ## Features
 
 - H.265 (HEVC) encoding with CBR / VBR / AVBR / FIXQP rate control
-- RTP packetization (single-NAL + FU-A, fixed `maxPayloadSize`); compact UDP raw-NAL mode
+- RTP packetization (single-NAL + FU-A, fixed `maxPayloadSize`)
 - Built-in web dashboard at `/` for configuration, API docs, and IQ tuning
 - HTTP API for live parameter tuning without pipeline restart
 - ISP IQ parameter system: 60+ params, multi-field structs, JSON export/import
@@ -50,23 +51,17 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
 - Sensor FPS unlock for IMX415 / IMX335 (in-tree drivers; up to 144 fps
   on Star6E IMX335, 100 fps on IMX415)
 - Optional audio capture (Opus / G.711a / G.711µ / raw PCM) on Star6E and
-  Maruko, RTP or compact UDP output, mute via live API
+  Maruko, RTP output, mute via live API
 - SD card recording: MPEG-TS mux (HEVC + audio in TS, PCM / A-law / µ-law / Opus
   alongside video), power-loss safe; raw `.hevc` available on Star6E
 - Gemini / dual-VENC: concurrent stream + high-quality record (Star6E and Maruko)
 - Adaptive recording bitrate: auto-reduces if SD card can't keep up
-- Maruko-specific opt-in 3A throttle (`isp.aeEngine="custom"`) — saves
-  ~24 % sys CPU at 120 fps with no visible AE quality loss
 - BMI270 IMU driver with frame-synced FIFO (Star6E and Maruko) — compiled in,
   disabled by default, ready for telemetry/sidecar consumers
 - Adaptive frame gate: sheds load by pausing the encoder's output drain when the egress
   ring backs up — no IDR, unlike a bitrate write (all three backends, automatic
   on frame-shm outputs)
 - Intra-refresh (GDR-style rolling stripe) for fast loss recovery on FPV links
-- Scene-change-triggered IDR (Star6E) for clean stream join under packet loss
-- Inline QR scanning (Star6E): overlay-free VPE port1 luma tap + isolated
-  `/usr/bin/qr_decode` helper, so a craft reads a pairing marker itself
-  without a workstation in the loop
 
 ## Build
 
@@ -101,7 +96,7 @@ Stage a deployable bundle with vendored libraries:
 
 ```sh
 make stage SOC_BUILD=star6e
-# Output: out/star6e/{waybeam,qr_decode} + out/star6e/lib/*.so
+# Output: out/star6e/waybeam + out/star6e/lib/*.so
 # (Maruko also stages drivers/ + isp-bins/)
 # (CV610 also stages cv610/ (for /usr/lib/cv610), S95waybeam, waybeam-cv610.conf, and waybeam.json)
 ```
@@ -116,11 +111,10 @@ make test-ci
 
 ### Star6E (Infinity6E)
 
-Copy the daemon and its isolated QR helper to the target device:
+Copy the daemon to the target device:
 
 ```sh
 scp out/star6e/waybeam root@<device-ip>:/usr/bin/waybeam
-scp out/star6e/qr_decode root@<device-ip>:/usr/bin/qr_decode
 ```
 
 For the current Star6E bench workflow, prefer the helper — it stops
@@ -256,7 +250,7 @@ omitted fields keep their compiled-in defaults.
   "sensor":   { "index": -1, "mode": -1 },
   "isp":      {
     "sensorBin": "",
-    "aeEngine": "sdk", "aeFps": 15,
+    "aeFps": 15,
     "gainMax": 0,
     "awbMode": "auto", "awbCt": 5500,
     "keepAspect": true
@@ -266,7 +260,6 @@ omitted fields keep their compiled-in defaults.
     "rcMode": "cbr", "fps": 60,
     "bitrate": 8192, "gopSize": 1.0,
     "qpDelta": -12,
-    "sceneThreshold": 0, "sceneHoldoff": 2,
     "sliceCount": 1,
     "lowLatency": false,
     "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0,
@@ -274,7 +267,7 @@ omitted fields keep their compiled-in defaults.
     "framing": "off", "zoomX": 0.5, "zoomY": 0.5
   },
   "outgoing": {
-    "enabled": false, "server": "", "streamMode": "rtp",
+    "enabled": false, "server": "",
     "maxPayloadSize": 1400,
     "connectedUdp": true, "allowUnixEncoderStall": false,
     "audioPort": 5601, "sidecarPort": 5602
@@ -310,10 +303,7 @@ omitted fields keep their compiled-in defaults.
 - **`system`** — HTTP API port, CPU overclock level, verbose logging
   toggle.
 - **`sensor`** — pad/mode selection (-1 = auto).
-- **`isp`** — ISP tuning bin path, AE engine selector
-  (`aeEngine="sdk"` lets the SDK firmware run AE, `"custom"` runs
-  userspace cus3a; on Maruko `custom` additionally installs the no-op
-  adaptor + supervisory thread for the CPU win), AE rate, gain
+- **`isp`** — ISP tuning bin path, AE limits-thread rate, gain
   ceiling, AWB mode, aspect-preserving crop.
 - **`image`** — mirror / flip / rotate. mirror and flip are applied at the
   sensor on all three backends. `rotate` is file-level sugar: `load_image()`
@@ -321,14 +311,13 @@ omitted fields keep their compiled-in defaults.
   only — it is not reachable through `/api/v1/set`.
 - **`video0`** — rate control, fps, resolution, bitrate, GOP,
   per-section QP delta. Video codec is hardcoded H.265 (HEVC).
-  Scene-change-triggered IDR (`sceneThreshold`,
-  `sceneHoldoff`) is on Star6E and Maruko. Intra-refresh and whole-access-unit H.265
+  Intra-refresh and whole-access-unit H.265
   slicing are on Star6E, Maruko and CV610. The
   `framing` knob expands to either digital zoom (Star6E and Maruko) or image
   stabilization (`stab` HW-crop / `stab-fill` floating-image, Star6E only;
   live `pauseStab`).
-- **`outgoing`** — destination URI (`udp://`, `unix://`, `shm://`,
-  `frame-shm://`), stream mode (`rtp` / `compact`), payload sizing,
+- **`outgoing`** — destination URI (`udp://`, `unix://`,
+  `frame-shm://`), payload sizing,
   optional dedicated audio + sidecar UDP ports.
 - **`fpv`** — center-priority ROI bands + 3DNR level.
 - **`audio`** — `enabled`, sample rate, channels, codec, software
@@ -347,9 +336,8 @@ omitted fields keep their compiled-in defaults.
 ### Starting a stream
 
 Set `outgoing.enabled` to `true` and `outgoing.server` to
-`udp://<receiver_ip>:5600`, `unix://<abstract_name>`,
-`shm://<ring_name>` (RTP-packet ring), or `frame-shm://<ring_name>`
-(whole-frame ring; see [Frame-SHM output](#frame-shm-output)).
+`udp://<receiver_ip>:5600`, `unix://<abstract_name>`, or
+`frame-shm://<ring_name>` (whole-frame ring; see [Frame-SHM output](#frame-shm-output)).
 
 ## HTTP API
 
@@ -397,7 +385,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.95.0","backend":"star6e","contract_version":"0.38.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.7","backend":"star6e","contract_version":"0.44.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -412,8 +400,8 @@ curl http://<device-ip>:<port>/api/v1/config
 
 Returns every field with its mutability (`live` or `restart_required`)
 and support status. Support is backend-specific; for example, Star6E
-reports `video0.scene_threshold` / `video0.scene_holdoff` as supported,
-while Maruko reports them as unsupported. Use this to discover which
+reports `isp.awb_fps` (its userspace AWB loop) as supported, while Maruko
+reports it as unsupported. Use this to discover which
 fields can be changed at runtime.
 
 A field MAY also carry an optional `ui` object (data-driven field schema):
@@ -631,8 +619,7 @@ load cleanly; the keys are silently ignored.
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `isp.sensor_bin` | string | live | ISP tuning binary path. On Star6E/Maruko empty auto-detects `/etc/sensors/&lt;sensor&gt;.bin`; on CV610 empty is a no-op (no fallback) and the file is a HiSilicon PQTools `.bin`, not a SigmaStar one. |
-| `isp.ae_engine` | string | restart | `"sdk"` (default) lets the SDK firmware run AE on Star6E and Maruko.  `"custom"` runs userspace cus3a — on Star6E it spins the supervisory AE thread; on Maruko it installs the no-op adaptor + 15 Hz `SetAeParam` thread (~24% sys CPU saving at 120 fps).  Alias: `isp.aeEngine`. |
-| `isp.ae_fps` | uint | restart | Custom 3A processing rate in Hz (default 15) |
+| `isp.ae_fps` | uint | restart | Supervisory AE limits-thread rate in Hz (default 15) |
 | `isp.gain_max` | uint | live | AE max ISP gain ceiling (0 = use ISP bin default) |
 | `isp.awb_mode` | string | live | `"auto"` or `"ct_manual"` |
 | `isp.awb_ct` | uint | live | Color temperature in K (for ct_manual) |
@@ -1114,29 +1101,6 @@ zoom  3.00x 640x352
 crop  640x352+640+364
 ```
 
-#### Adaptive Encoder Control (Star6E + Maruko)
-
-| Field | Type | Mutability | Description |
-|-------|------|------------|-------------|
-| `video0.scene_threshold` | uint16 | restart | Scene spike threshold ratio x100 (0=off, 150=1.5x EMA spike detection) |
-| `video0.scene_holdoff` | uint8 | restart | Consecutive spike frames required (default 2) |
-
-CamelCase aliases: `video0.sceneThreshold`, `video0.sceneHoldoff`.
-
-When `scene_threshold` is non-zero, the inline scene detector tracks frame
-size EMA, computes complexity, and requests an IDR after a spike above the
-threshold settles. Use `/api/v1/capabilities` to check backend support
-before writing these fields.
-
-Typical usage:
-- Leave `video0.scene_threshold=0` for fixed-GOP behavior controlled by
-  `video0.gop_size`.
-- Set `video0.scene_threshold=150` for FPV/live links where
-  scene-change-triggered IDRs improve stream recovery.
-- Pair scene detection with `outgoing.sidecar_port>0` when an external
-  controller needs per-frame `frame_type`, `complexity`, `scene_change`,
-  `idr_inserted`, and `frames_since_idr` telemetry on the sidecar.
-
 #### Encoder thread priority (Star6E)
 
 The Star6E encode path — `MI_VENC_GetStream` → RTP packetize → `sendto`, plus
@@ -1362,21 +1326,19 @@ Notes:
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `outgoing.enabled` | bool | live | Enable/disable streaming output |
-| `outgoing.server` | string | live | Destination URI (`udp://ip:port`, `unix://name`, `shm://name`, or `frame-shm://name`). Live on all three backends — **CV610 from 0.77.0**. A `udp://` ↔ `unix://` change takes effect in place. The ring transports are created once at start and cannot move in place: Star6E and Maruko **refuse** such a write, while CV610 **commits it and respawns**, answering `200` with `reinit_pending` (it was restart-required there until 0.77.0, and refusing would have made `frame-shm://` unreachable through the API) |
-| `outgoing.stream_mode` | string | restart | `"rtp"` or `"compact"` |
+| `outgoing.server` | string | live | Destination URI (`udp://ip:port`, `unix://name`, or `frame-shm://name`). Live on all three backends — **CV610 from 0.77.0**. A `udp://` ↔ `unix://` change takes effect in place. The `frame-shm://` ring is created once at start and cannot move in place: Star6E and Maruko **refuse** such a write, while CV610 **commits it and respawns**, answering `200` with `reinit_pending` (it was restart-required there until 0.77.0, and refusing would have made `frame-shm://` unreachable through the API) |
 | `outgoing.max_payload_size` | uint16 | restart | Max UDP payload bytes |
 | `outgoing.connected_udp` | bool | restart | Connect UDP socket (applies only to `udp://`) |
 | `outgoing.allow_unix_encoder_stall` | bool | restart | Preserve blocking `unix://` behavior when the consumer queue fills. Default `false`: bounded wait then drop the rest of the frame |
 | `outgoing.audio_port` | int32 | restart | `>0` = dedicated audio port; `0` = shared video destination; `<0` (e.g. `-1`) = record-only (audio captured + recorded but never streamed). With `unix://`, dedicated audio is sent to `127.0.0.1:<audioPort>` |
 | `outgoing.sidecar_port` | uint16 | restart | RTP timing sidecar port (0 = disabled) |
 
-`unix://` uses Linux abstract Unix datagram sockets and is available in
-both `rtp` and `compact` mode. On every backend, `audioPort=0` sends audio
-to the video destination for `udp://` and `unix://` (CV610 from 0.89.1),
-which suits a link process reading one socket; in `rtp` mode the receiver
-splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
-`shm://` and `frame-shm://` cannot share audio; a nonzero `audioPort` uses
-a dedicated local UDP destination.
+`unix://` uses Linux abstract Unix datagram sockets. On every backend,
+`audioPort=0` sends audio to the video destination for `udp://` and
+`unix://` (CV610 from 0.89.1), which suits a link process reading one
+socket; the receiver splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
+`frame-shm://` cannot share audio; a nonzero `audioPort` uses a dedicated
+local UDP destination.
 
 > **`unix://` requires a deep datagram queue.** Unlike UDP, an AF_UNIX
 > datagram sender blocks on the *receiver's* queue depth. The kernel
@@ -1411,9 +1373,9 @@ boundaries instead of re-fragmenting pre-built RTP packets. The ring is an
 each slot carries an 8-byte `VencFrameMeta` header (`pts`, `codec`, `flags`
 — `flags` bit 0 marks an IDR, bit 3 is reserved for the receiver-set
 SALVAGED flag) followed by the raw frame. On a full ring (consumer stalled or gone)
-the encoder drops the frame and keeps running — it never blocks. Like
-`shm://` it is video-only (a nonzero `audioPort` uses a dedicated local
-UDP audio destination) and cannot be switched to/from live (restart
+the encoder drops the frame and keeps running — it never blocks. It is
+video-only (a nonzero `audioPort` uses a dedicated local UDP audio
+destination) and cannot be switched to/from live (restart
 required). Wire format is specified in the coordination repo at
 `protocols/frame-shm.md`; validate a live ring with
 `tools/frame_shm_consumer_test.c`.
@@ -1450,8 +1412,11 @@ Supported codecs: `"pcm"` (raw 16-bit, big-endian L16 per RFC 3551),
 at runtime; falls back to PCM with a warning if the library or encoder
 is unavailable).
 
-**RTP payload types:** When streaming in RTP mode, Waybeam uses standard
-static payload types when the sample rate matches the RFC 3551 standard:
+**RTP payload types:** Audio is always sent as RTP — on a dedicated
+`audioPort` and when sharing a `udp://` or `unix://` video destination
+(Maruko sent an `AA 01`-framed raw chunk instead over non-`udp://` video
+until 0.96.7). Waybeam uses standard static payload types when the sample
+rate matches the RFC 3551 standard:
 
 | Codec | Sample rate | RTP PT | Notes |
 |-------|-------------|--------|-------|
@@ -1662,161 +1627,6 @@ ffplay recording.ts                 # play directly
 See `documentation/SD_CARD_RECORDING.md` for the full guide including
 performance benchmarks, limitations, and architecture details.
 
-## QR Scanning (Star6E)
-
-A craft can read a QR marker itself. A scan window opens an **overlay-free**
-capture tap on VPE port1, decodes each frame in the isolated `qr_decode`
-helper, and closes when it finds a code or its budget runs out. `make stage`
-and `scripts/star6e_direct_deploy.sh` install both executables.
-
-Overlay-free is the point. MI_RGN composites **per scaler output port**, and
-every overlay producer targets port0 — `debug_osd` here, `osd_render` in
-waybeam-hub. The MJPEG snapshot channel is a port0 1:N consumer, so
-`/api/v1/snapshot.jpg` carries whatever HUD is running, right over the middle of
-the frame where a marker sits. port1 is a separate scaler output and is clean.
-
-### Enable it
-
-```bash
-# Off by default. Restart-required (the geometry is captured at graph build).
-curl "http://<device-ip>/api/v1/set?qr.tapEnabled=true"
-```
-
-| Field | Default | Mut. | Meaning |
-|---|---|---|---|
-| `qr.tapEnabled` | `false` | restart | arm the tap |
-| `qr.tapWidth` / `qr.tapHeight` | `0` | restart | tap geometry; `0` inherits the main stream |
-| `qr.windowMs` | `15000` | live | default scan budget, clamped 1000–60000 |
-
-The capture is the **centre square** of the tap output — 1920×1080 gives a
-1080×1080 scan area. Cropping in software rather than asking the port for a
-square is deliberate: the SCL scales but does not crop, so a square port would
-squash the aspect, and `MI_VPE_SetPortCrop` is sticky on i6e and would poison a
-later detect run.
-
-### A marker to test with
-
-<img src="tools/qr/test-images/bounded-P23456789ABCDEFG.png" alt="Waybeam test marker, payload P23456789ABCDEFG" width="260">
-
-Point the camera at this and a scan returns `P23456789ABCDEFG`. The file is
-`tools/qr/test-images/bounded-P23456789ABCDEFG.png` (1230×1230, binary-clean);
-an SVG vector master and a compact `.pgm` regression fixture sit beside it.
-
-**This is not a plain QR code, and a plain QR code will not decode.** The
-scanner requires a continuous **33×33 Waybeam outer-frame profile** wrapped
-around a Version-1/Q symbol, and it uses that frame's geometry to derive the
-projective transform directly — which is what lets it find a small marker in a
-large frame without an unbounded finder scan. Standards-only finder discovery is
-never entered without an accepted outer frame. Payloads are further restricted
-to exactly 16 characters from the QR alphanumeric alphabet, starting `P` or `C`.
-
-For a hand-held optical test, open **`tools/qr/test-images/phone.html`** on a
-phone. It is self-contained — no network, no sibling assets — and **generates
-markers itself**: type a payload and it renders live, or hit **Random**. Presets
-cover large / medium / small / tiny and 35 degrees, with an **Invert** toggle for
-the light-on-dark case. Physically tilting the phone is a better test than a
-pre-warped image, because it exercises the real camera projective transform.
-
-Or generate a file:
-
-```bash
-python3 -m pip install -r tools/qr/requirements-generator.txt
-python3 tools/qr/generate_qr.py C0FFEE1234567890 mymarker.png --scale 30
-```
-
-The page's encoder is checked against that generator and against the real decode
-cascade by `make qr-test-phone`, so what a phone shows is what the craft reads.
-
-### Scan
-
-```bash
-# Open a window (or extend the one already running)
-curl "http://<device-ip>/api/v1/qr/scan?ms=10000"
-
-# Poll it
-curl "http://<device-ip>/api/v1/qr/status"
-
-# End it early
-curl "http://<device-ip>/api/v1/qr/stop"
-```
-
-`/qr/status` carries the result:
-
-```json
-{"armed": true, "scanning": false, "window_ms": 10000, "remaining_ms": 0,
- "capture": "1080x1080", "frames": 3, "grabs": 1, "port1_owner": "",
- "decode": {"attempts": 1, "decoded": true, "payload": "P23456789ABCDEFG",
-            "stage": "qr_decode", "decode_ms": 84, "last_ms": 84}}
-```
-
-The `decode` block survives the window closing and is cleared only by the next
-`/qr/scan`, so a client polling at 1 Hz still sees a payload from a window that
-found its code and shut down between two polls.
-
-`decode.stage` is `qr_decode`; detailed cascade-stage diagnostics remain
-available from the standalone helper's `--stats` mode.
-
-### What it costs
-
-Measured on a Star6E bench (imx335, 1080×1080 scan area) before the decoder was
-moved behind the helper process boundary. These figures validate the tap and
-cascade; end-to-end helper overhead still needs device revalidation:
-
-| | |
-|---|---|
-| marker in view | decodes on the **first frame of the first attempt, 73–88 ms** |
-| nothing to find | full cascade 431 ms @1080², 238 ms @720², 117 ms @540² |
-| encoder impact during a full-budget window | **none — 60 fps held**, CPU 25% → 55% |
-
-Scanning runs at `nice 10` and holds a duty cycle: after each attempt it idles
-for as long as that attempt took. Without that, back-to-back cascades pegged
-both cores and dragged the encoder from 60 fps to 23 — only the encoder thread
-is `SCHED_FIFO`, so the ISP, AWB and frame-shm threads lose to a decoder that
-never yields.
-
-### Port contention
-
-port1 is single-owner and shared with framing-stab and NPU detect, so a scan is
-**mutually exclusive** with both:
-
-```bash
-curl "http://<device-ip>/api/v1/qr/scan"
-# {"ok":false,"error":{"code":"port1_busy","message":"VPE port1 is held by stab or detect"}}
-```
-
-QR is the lowest-priority claimant and never evicts them — turn `framing` or
-`detect.enabled` off to free the port. `port1_owner` in `/qr/status` tells you
-who holds it.
-
-### Debug capture
-
-```bash
-# One frame of the tap as a P5 PGM — geometry, exposure, OSD-freedom checks
-curl "http://<device-ip>/api/v1/qr/tap.pgm" -o tap.pgm
-
-# Decode it on a workstation with the same cascade the daemon runs
-make qr-decode SOC_BUILD=star6e     # or build for host: tests/qr_decode_host
-./out/star6e/qr_decode --stats tap.pgm
-```
-
-Only valid while a window is open (`503` otherwise), and `409` while the helper
-owns the latch.
-
-### Notes for integrators
-
-- **Scan rate is floored by the daemon, not the client.** Cycling VPE port1 too
-  fast wedges the kernel — `MI_VPE_DisablePort` racing an in-flight mhal buffer
-  jams the VPE input FIFO. So there is a 500 ms minimum between opens and a
-  750 ms minimum time the port stays up. A window that decodes in 85 ms still
-  holds port1 for 750 ms before handing it back. Do not try to beat this with a
-  tighter poll loop; you will just block.
-- **A window self-closes.** A client that dies mid-scan cannot strand port1.
-- **Re-scanning while a window is open only extends the deadline** and never
-  touches port state.
-- Payloads are Waybeam transport envelopes: exactly 16 characters from the QR
-  alphanumeric alphabet. `--raw` on the CLI relaxes that for bench work; the
-  daemon always enforces it.
-
 ## RTP Timing Sidecar
 
 An optional out-of-band UDP channel that sends per-frame timing
@@ -1834,39 +1644,15 @@ capture_us → [encode] → frame_ready_us → [packetise+send] → last_pkt_sen
 
 This enables measurement of encode duration, send spread, one-way
 latency, frame interval jitter, RTP packet counts and gaps, and
-optionally — when Star6E adaptive encoder control is active — per-frame
-size, QP, complexity, scene-change flag, IDR decision, and
-frames-since-IDR.
+per-frame encoded size, frame type and frames-since-IDR (plus QP on
+CV610).
 
 The sender supports up to 4 concurrent subscribers (keyed by
 addr:port, per-slot 5 s TTL) so a vehicle-local hub consumer, the wfb
 link_controller and a debug probe can coexist on one port.
 
-With `attitude.enabled=true` (requires `imu.enabled`, Star6E only) each
-FRAME also carries a 12-byte ATTITUDE trailer — roll/pitch/yaw from an
-on-device complementary filter, int16 0.1° units — consumed by the
-vehicle hub for the HUD artificial horizon.
-
-**Mounting correction** is two-stage, all restart-required:
-
-- `attitude.axisFwd` / `attitude.axisDown` (`+x`..`-z`, defaults `+x`/`+z`)
-  — a signed axis remap applied to gyro+accel *before* the estimator, so a
-  board mounted in any of the 24 axis-aligned orientations reads correctly.
-  Identified once per hardware design with the two-pose procedure (camera
-  level → gravity axis is `axisDown`; lens straight down → gravity axis is
-  `axisFwd`).
-- `attitude.trimRollDeg` / `attitude.trimPitchDeg` — boresight trims: the
-  residual roll/pitch the estimator reads while the camera is held level,
-  undone input-side. Capture them automatically by holding the camera level
-  and calling `GET /api/v1/attitude/calibrate_level` (or the WebUI Attitude
-  section's "Capture level trims" button), which averages the level-pose
-  accel, solves the trims, and persists them via the restart path.
-- `attitude.mountDeg` (0/90/180/270) + `attitude.invertRoll` /
-  `attitude.invertPitch` remain as a coarse legacy alternative to the axis
-  remap.
-
-`GET /api/v1/attitude` returns the live fused snapshot (works standalone —
-no sidecar subscriber needed) for the WebUI readout and field setup.
+Flag `0x08` (the ATTITUDE trailer) is reserved: its producer, the
+on-device attitude estimator, was removed in 0.96.5.
 
 See `include/rtp_sidecar.h`, the canonical cross-repo spec
 `protocols/rtp-sidecar.md` (waybeam-coordination), and
@@ -2050,7 +1836,7 @@ the two upstream projects. Across the current ~37 kLoC of `src/` +
 |---|---:|---|
 | OpenIPC/divinus | **~3 %** | `include/sigmastar_types.h` MI ABI structs/enums; IMX sensor unlock register tables in `sensor_select.c`. |
 | OpenIPC/research/venc | **~5 %** | Initial `dlopen` symbol loader pattern; first sketch of the Star6E VENC channel start/stop loop, now substantially refactored. |
-| New to Waybeam | **~92 %** | Maruko backend (entire); dual-backend pipeline architecture; HTTP API + WebUI; ISP/IQ system; custom 3A; recording (MPEG-TS mux, dual VENC, adaptive bitrate); RTP timing sidecar; intra-refresh; scene detection; snapshot channel; IMU driver + ring; SIGHUP-respawn handoff; audio capture (Opus/G.711/PCM RTP + TS). |
+| New to Waybeam | **~92 %** | Maruko backend (entire); dual-backend pipeline architecture; HTTP API + WebUI; ISP/IQ system; custom 3A; recording (MPEG-TS mux, dual VENC, adaptive bitrate); RTP timing sidecar; intra-refresh; snapshot channel; IMU driver + ring; SIGHUP-respawn handoff; audio capture (Opus/G.711/PCM RTP + TS). |
 
 Both upstream projects are MIT licensed (so is Waybeam) — reuse is
 explicit and welcome.  The numbers above are a transparent inventory,

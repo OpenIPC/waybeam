@@ -37,7 +37,6 @@ BASE_FPV_ROI_STEPS=""
 BASE_FPV_ROI_CENTER=""
 BASE_OUTGOING_ENABLED=""
 BASE_OUTGOING_SERVER=""
-BASE_OUTGOING_STREAM_MODE=""
 BASE_OUTGOING_MAX_PAYLOAD_SIZE=""
 BASE_SYSTEM_VERBOSE=""
 BASE_AUDIO_MUTE=""
@@ -169,11 +168,9 @@ capture_baseline() {
 	snapshot_field BASE_FPV_ROI_CENTER fpv.roi_center
 	snapshot_field BASE_OUTGOING_ENABLED outgoing.enabled
 	snapshot_field BASE_OUTGOING_SERVER outgoing.server
-	snapshot_field BASE_OUTGOING_STREAM_MODE outgoing.stream_mode
 	snapshot_field BASE_OUTGOING_MAX_PAYLOAD_SIZE outgoing.max_payload_size
 	snapshot_field BASE_SYSTEM_VERBOSE system.verbose
 	snapshot_field BASE_AUDIO_MUTE audio.mute
-	snapshot_field BASE_SCENE_THRESHOLD video0.scene_threshold 2>/dev/null || BASE_SCENE_THRESHOLD="0"
 
 	ALT_OUTGOING_SERVER="$(derive_alt_server "${BASE_OUTGOING_SERVER}")"
 	if [[ "${POST_RESTART_BITRATE}" == "${BASE_VIDEO0_BITRATE}" ]]; then
@@ -195,7 +192,6 @@ restore_live_baseline() {
 	[[ "${RESTORE_ON_EXIT}" -eq 1 ]] || return 0
 
 	printf '\n[api_test_suite] Restoring live baseline values...\n' >&2
-	quiet_set "video0.scene_threshold" "0"
 	quiet_set "video0.bitrate" "${BASE_VIDEO0_BITRATE}"
 	quiet_set "video0.fps" "${BASE_VIDEO0_FPS}"
 	quiet_set "video0.gop_size" "${BASE_VIDEO0_GOP_SIZE}"
@@ -211,7 +207,6 @@ restore_live_baseline() {
 	quiet_set "outgoing.enabled" "${BASE_OUTGOING_ENABLED}"
 	quiet_set "system.verbose" "${BASE_SYSTEM_VERBOSE}"
 	quiet_set "audio.mute" "${BASE_AUDIO_MUTE}"
-	quiet_set "video0.scene_threshold" "${BASE_SCENE_THRESHOLD}"
 }
 
 pass() {
@@ -523,7 +518,6 @@ assert_get "sensor.mode" int
 
 # ISP
 assert_get "isp.sensor_bin" string
-assert_get "isp.ae_engine" string
 assert_get "isp.exposure" uint
 assert_get "isp.awb_mode" string
 assert_get "isp.awb_ct" uint
@@ -544,7 +538,6 @@ assert_get "video0.resilience" string
 # Outgoing
 assert_get "outgoing.enabled" bool
 assert_get "outgoing.server" string
-assert_get "outgoing.stream_mode" string
 assert_get "outgoing.max_payload_size" uint
 assert_get "outgoing.connected_udp" bool
 assert_get "outgoing.audio_port" uint
@@ -584,22 +577,11 @@ assert_set "video0.fps" "${BASE_VIDEO0_FPS}" "RESTORE video0.fps=${BASE_VIDEO0_F
 section "6. LIVE PARAMETER CHANGES — GOP size"
 # ════════════════════════════════════════════════════════════════════════
 
-# scene_threshold > 0 means scene detection manages gop_size — temporarily disable for manual sweep
-if [[ "${BASE_SCENE_THRESHOLD}" != "0" ]]; then
-	quiet_set "video0.scene_threshold" "0"
-	settle 1
-fi
-
 for gop in 0 0.5 1.0 2.0 5.0; do
 	assert_set "video0.gop_size" "${gop}"
 	settle 0.3
 done
 assert_set "video0.gop_size" "${BASE_VIDEO0_GOP_SIZE}" "RESTORE video0.gop_size=${BASE_VIDEO0_GOP_SIZE}"
-
-if [[ "${BASE_SCENE_THRESHOLD}" != "0" ]]; then
-	quiet_set "video0.scene_threshold" "${BASE_SCENE_THRESHOLD}"
-	settle 1
-fi
 
 # ════════════════════════════════════════════════════════════════════════
 section "6a. LIVE PARAMETER CHANGES — qpDelta"
@@ -805,11 +787,6 @@ fi
 section "17. COMBINED PARAMETER CHANGES (rapid fire)"
 # ════════════════════════════════════════════════════════════════════════
 
-if [[ "${BASE_SCENE_THRESHOLD}" != "0" ]]; then
-	quiet_set "video0.scene_threshold" "0"
-	settle 1
-fi
-
 # Rapidly change multiple live parameters
 assert_set "video0.bitrate" 4000
 assert_set "video0.fps" 20
@@ -883,11 +860,6 @@ assert_set_query_fail \
 	"MULTI-SET rejects duplicate canonical field"
 assert_value_is "video0.qp_delta" "${BASE_VIDEO0_QP_DELTA}" "VERIFY duplicate-key reject left qp_delta unchanged"
 
-if [[ "${BASE_SCENE_THRESHOLD}" != "0" ]]; then
-	quiet_set "video0.scene_threshold" "${BASE_SCENE_THRESHOLD}"
-	settle 1
-fi
-
 # ════════════════════════════════════════════════════════════════════════
 section "19. RESTART-REQUIRED FIELDS (verify reinit_pending)"
 # ════════════════════════════════════════════════════════════════════════
@@ -895,7 +867,7 @@ section "19. RESTART-REQUIRED FIELDS (verify reinit_pending)"
 # These fields should return reinit_pending=true but we do NOT trigger
 # a restart here — that would tear down the pipeline. Just verify the flag.
 for field_val in "video0.rc_mode=cbr" \
-                 "outgoing.stream_mode=rtp" "outgoing.max_payload_size=1400"; do
+                 "outgoing.max_payload_size=1400"; do
 	field="${field_val%%=*}"
 	value="${field_val#*=}"
 	resp="$(c "${BASE}/api/v1/set?${field}=${value}")" || { fail "SET ${field}" "curl failed"; continue; }
@@ -912,7 +884,6 @@ for field_val in "video0.rc_mode=cbr" \
 done
 
 assert_set "video0.rc_mode" "${BASE_VIDEO0_RC_MODE}" "RESTORE video0.rc_mode=${BASE_VIDEO0_RC_MODE}"
-assert_set "outgoing.stream_mode" "${BASE_OUTGOING_STREAM_MODE}" "RESTORE outgoing.stream_mode=${BASE_OUTGOING_STREAM_MODE}"
 assert_set "outgoing.max_payload_size" "${BASE_OUTGOING_MAX_PAYLOAD_SIZE}" "RESTORE outgoing.max_payload_size=${BASE_OUTGOING_MAX_PAYLOAD_SIZE}"
 
 # ════════════════════════════════════════════════════════════════════════

@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.38.0`
+- `contract_version`: `0.44.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.95.0",
-    "contract_version": "0.38.0",
+    "app_version": "0.96.7",
+    "contract_version": "0.44.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -133,10 +133,10 @@ Response `200`:
     "config": {
       "system": { "webPort": 80, "overclockLevel": 2, "verbose": false },
       "sensor": { "index": -1, "mode": -1 },
-      "isp": { "sensorBin": "/etc/sensors/imx415_greg_fpvXVIII-gpt200.bin", "aeEngine": "sdk", "aeFps": 15, "gainMax": 0, "awbMode": "auto", "awbCt": 5500, "keepAspect": true },
+      "isp": { "sensorBin": "/etc/sensors/imx415_greg_fpvXVIII-gpt200.bin", "aeFps": 15, "gainMax": 0, "awbMode": "auto", "awbCt": 5500, "keepAspect": true },
       "image": { "mirror": false, "flip": false, "rotate": 0 },
-      "video0": { "rcMode": "cbr", "fps": 90, "size": "auto", "bitrate": 8192, "gopSize": 1.0, "qpDelta": 0, "sceneThreshold": 0, "sceneHoldoff": 2, "sliceCount": 1, "resilience": "off", "intraRefreshQp": 0, "zoomX": 0.5, "zoomY": 0.5, "framing": "off", "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0 },
-      "outgoing": { "enabled": true, "server": "udp://192.168.2.20:5600", "streamMode": "rtp", "maxPayloadSize": 1400, "connectedUdp": false, "allowUnixEncoderStall": false },
+      "video0": { "rcMode": "cbr", "fps": 90, "size": "auto", "bitrate": 8192, "gopSize": 1.0, "qpDelta": 0, "sliceCount": 1, "resilience": "off", "intraRefreshQp": 0, "zoomX": 0.5, "zoomY": 0.5, "framing": "off", "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0 },
+      "outgoing": { "enabled": true, "server": "udp://192.168.2.20:5600", "maxPayloadSize": 1400, "connectedUdp": false, "allowUnixEncoderStall": false },
       "fpv": { "roiEnabled": false, "roiQp": -20, "roiSteps": 2, "roiCenter": 0.4, "noiseLevel": 0 },
       "record": { "enabled": false, "mode": "off", "dir": "/tmp/sdcard", "format": "ts", "maxSeconds": 300, "maxMB": 500 },
       "debug": { "showOsd": false }
@@ -186,8 +186,6 @@ Response `200`:
       "video0.gop_size": { "mutability": "live", "supported": true },
       "video0.qp_delta": { "mutability": "live", "supported": true },
       "video0.size": { "mutability": "restart_required", "supported": true },
-      "video0.scene_threshold": { "mutability": "restart_required", "supported": true },
-      "video0.scene_holdoff": { "mutability": "restart_required", "supported": true },
       "video0.slice_count": { "mutability": "restart_required", "supported": true },
       "video0.low_latency": { "mutability": "restart_required", "supported": false },
       "video0.resilience": { "mutability": "restart_required", "supported": true },
@@ -198,7 +196,6 @@ Response `200`:
       "system.verbose": { "mutability": "live", "supported": true },
       "outgoing.enabled": { "mutability": "live", "supported": true },
       "outgoing.server": { "mutability": "live", "supported": true },
-      "outgoing.stream_mode": { "mutability": "restart_required", "supported": true },
       "outgoing.connected_udp": { "mutability": "restart_required", "supported": true },
       "outgoing.allow_unix_encoder_stall": { "mutability": "restart_required", "supported": true },
       "discovery.enabled": { "mutability": "restart_required", "supported": true },
@@ -265,7 +262,7 @@ Absent `routes` means an older build: treat every route as possibly present
 and fall back to calling it.
 
 `supported` is backend-specific. Current Star6E and Maruko builds both expose
-scene detection and digital zoom fields, and drive intra refresh from the
+the digital zoom fields, and drive intra refresh from the
 `video0.resilience` preset — but `video0.intraRefreshQp` is advertised on
 CV610 only, because the SigmaStar encoder stores it and ignores it. See the
 per-backend table above.
@@ -339,7 +336,6 @@ including `fpv.roiQp`, `fpv.roiEnabled`, `fpv.roiSteps`, `fpv.roiCenter`,
 `fpv.noiseLevel`, `isp.sensorBin`, `isp.awbMode`, `isp.awbCt`,
 `isp.keepAspect`, `isp.shutterRule180`,
 `video0.rcMode`, `video0.gopSize`, `video0.qpDelta`,
-`video0.sceneThreshold`, `video0.sceneHoldoff`,
 `video0.intraRefreshMode`, `video0.intraRefreshLines`,
 `video0.intraRefreshQp`, `video0.zoomX`, `video0.zoomY`, `video0.framing`,
 `outgoing.maxPayloadSize`,
@@ -377,9 +373,6 @@ curl "http://<device-ip>/api/v1/set?video0.bitrate=4096&system.verbose=true"
 curl "http://<device-ip>/api/v1/set?video0.fps=30&video0.gopSize=1.0"
 ```
 
-When `video0.scene_threshold` is non-zero, the inline scene detector tracks
-frame size EMA and requests IDR after scene change spikes settle.
-
 If a `GET /api/v1/set` request contains multiple `key=value` pairs joined by
 `&`, every field must be live. Mixed live + restart requests are rejected.
 Duplicate fields are also rejected after alias canonicalization, so
@@ -409,9 +402,6 @@ curl "http://<device-ip>/api/v1/set?video0.size=auto"
 curl "http://<device-ip>/api/v1/set?video0.size=720p"
 curl "http://<device-ip>/api/v1/set?video0.size=1080p"
 
-# Enable scene-change IDR control
-curl "http://<device-ip>/api/v1/set?video0.scene_threshold=150"
-
 # Enable 2x digital zoom (encoded resolution becomes half width/height)
 curl "http://<device-ip>/api/v1/set?video0.framing=zoom-2x"
 ```
@@ -424,21 +414,6 @@ Response `200` (includes `"reinit_pending": true`):
 Restart/reinit writes stay single-field by design. Even though the main loop
 debounces reinit requests, clients should send restart-required changes one at
 a time and let each accepted write schedule the pipeline rebuild.
-
-Adaptive control usage notes:
-- Keep `video0.scene_threshold=0` for fixed-GOP workflows and drive keyframe
-  interval through `video0.gop_size`.
-- On the current Star6E IMX335 bench, a practical starting point is:
-  `video0.sceneThreshold=150`, `video0.sceneHoldoff=2`.
-- Tune threshold first, holdoff second. In practice, threshold changes are
-  a safer first response than raising holdoff.
-
-Example Star6E tuning sequence:
-
-```bash
-curl "http://<device-ip>/api/v1/set?video0.sceneThreshold=150"
-curl "http://<device-ip>/api/v1/set?video0.sceneHoldoff=2"
-```
 
 **Validation errors** — some values are rejected before being applied:
 
@@ -641,43 +616,38 @@ curl "http://<device-ip>/api/v1/set?outgoing.server=udp://<receiver-ip>:5600"
 - Accepted URI schemes:
   - `udp://HOST:PORT` — standard UDP datagram output
   - `unix://NAME` — Linux abstract Unix datagram socket `@NAME`
-  - `shm://NAME` — shared-memory RTP-packet ring buffer
   - `frame-shm://NAME` — shared-memory **whole-frame** ring buffer (Annex-B
     frames, no RTP); for a same-host FEC consumer. Wire format:
     `protocols/frame-shm.md` in the coordination repo.
 - No pipeline restart required.
 - An IDR keyframe is issued after the change for stream continuity.
 - If `connectedUdp` is enabled, the UDP socket is re-connected to the new destination.
-- Live redirects support `udp://` and `unix://`. Live switch to/from `shm://` or `frame-shm://` is not supported (restart required).
+- Live redirects support `udp://` and `unix://`. Live switch to/from `frame-shm://` is not supported (restart required).
 - `connectedUdp` applies only to `udp://`.
-- `shm://` and `frame-shm://` are video-only. They cannot share audio; use a nonzero `audioPort` for separate UDP audio.
-- On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`. In `rtp` mode audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
-- On Star6E, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://`, `shm://`, or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
+- `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio.
+- On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`, always as RTP with the same payload types as a dedicated port (Maruko sent an `AA 01`-framed raw chunk over `unix://` until venc 0.96.7). Audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
+- On Star6E and Maruko, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://` or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
 - `frame-shm://` publishes whole Annex-B frames into an 8-slot SPSC ring (384 KB per slot on Star6E and Maruko, 512 KB on CV610 — 16 × 512 KB is the ring *format*'s default, not what any venc backend creates); each slot is prefixed with an 8-byte `VencFrameMeta` (`pts`, `codec`, `flags`; `flags` bit 0 = IDR). On a full ring the encoder drops the frame and keeps running (never blocks). `outgoing.maxPayloadSize` does not apply (no packetization). `GET /api/v1/transport/status` reports `"transport":"frame-shm"` with `framesSent`/`fillPct`/`transportDrops`/`oversizeDrops`.
 
-### Stream Mode and Send Feedback
+### Payload Size and Send Feedback
 
 ```bash
 # Live: change max payload size on the fly (576..4000)
 curl "http://<device-ip>/api/v1/set?outgoing.maxPayloadSize=4000"
 
 # Restart-only
-curl "http://<device-ip>/api/v1/set?outgoing.stream_mode=compact"
 curl "http://<device-ip>/api/v1/set?outgoing.connected_udp=true"
 curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
 ```
 
-- `outgoing.stream_mode`: `"rtp"` (default) or `"compact"`. Determines packetization format.
-- `outgoing.max_payload_size`: Maximum RTP/compact packet payload in bytes. Default `1400`.
+- `outgoing.max_payload_size`: Maximum RTP packet payload in bytes. Default `1400`.
   `MUT_LIVE` — applies on the next encoded frame; in-flight packetization for the
   current frame keeps the old size. Range `[576, 4000]`. Values above ~1472 require
   end-to-end MTU support (e.g. Realtek's 3993-byte jumbo-frame links); on a
   standard 1500-MTU path the kernel will IP-fragment, defeating the point.
   Composes with other live fields in a single multi-set request — for example
   `?video0.bitrate=8000&outgoing.maxPayloadSize=4000` applies both atomically.
-  Live updates are accepted across all transports (`udp://`, `unix://`, `shm://`):
-  the SHM ring slot is sized at startup to fit the validated ceiling so any value
-  in range applies live without restart, just like UDP/Unix.
+  Live updates are accepted on the RTP transports (`udp://`, `unix://`).
 - `outgoing.fec`: Live boolean, default `false`. Star6E, CV610 from 0.88.0 and
   Maruko from 0.89.0 (Maruko: the main stream only, never the dual-stream
   second channel). Before that a backend without parity advertised it
@@ -688,7 +658,7 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   PT 100, its own SSRC and sequence space, at most 3800 B per datagram, 25 % of the
   video. `video0.bitrate` stays the **total** on the wire: the encoder is programmed
   with 4/5 of it (at startup and on every live write), parity takes the rest.
-  Requires `streamMode=rtp`, a `udp://` or `unix://` server (or none yet), and
+  Requires a `udp://` or `unix://` server (or none yet), and
   `maxPayloadSize <= 3780`; those combinations are rejected, including a live
   `maxPayloadSize` above 3780 while it is on. The rule is checked on the whole
   request, so `fec=true&maxPayloadSize=1400` is accepted in either order, and on
@@ -708,7 +678,7 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   When `true`, those two
   bounds are disabled for `unix://` only: a full consumer queue blocks the
   encoder output thread until the consumer resumes, preserving the legacy
-  behavior. UDP, `shm://`, and `frame-shm://` are unaffected. The 256-datagram
+  behavior. UDP and `frame-shm://` are unaffected. The 256-datagram
   queue recommendation remains active in both modes.
 
 ### Live FPS Control — Behavior Details
@@ -770,48 +740,6 @@ Response `200`:
 ```json
 {"ok":true,"data":{"reinit":true}}
 ```
-
-### `GET /api/v1/attitude`
-
-Live fused attitude from the on-board IMU (complementary filter feeding the
-RTP sidecar ATTITUDE trailer). Star6E only; requires `attitude.enabled` and
-`imu.enabled`. Angles in degrees, camera frame after the `attitude.axisFwd`/
-`axisDown` remap and boresight trims.
-
-```bash
-curl http://<device-ip>/api/v1/attitude
-```
-
-Response `200`:
-```json
-{"ok":true,"data":{"valid":true,"settled":true,"rollDeg":0.5,"pitchDeg":-0.2,"yawDeg":1.9}}
-```
-
-`{"valid":false}` until the estimator has a gravity reference. `501` on
-backends without an attitude path (Maruko).
-
-### `GET /api/v1/attitude/calibrate_level`
-
-The "it's laying flat now" calibration. Hold the camera level and still;
-venc averages the level-pose accelerometer samples — ODR-independent: it
-completes early once it has the sample target, otherwise it takes whatever
-the ≤2 s window gathered (as long as ≥32 samples arrived). It then solves
-the boresight trims exactly (input-side rotation, not an output Euler
-subtraction) and persists `attitude.trimRollDeg`/`trimPitchDeg` through the
-standard restart-set path. Call `/api/v1/restart` afterwards to apply.
-
-```bash
-curl http://<device-ip>/api/v1/attitude/calibrate_level
-```
-
-Response `200`:
-```json
-{"ok":true,"data":{"trimRollDeg":-2.60,"trimPitchDeg":20.43,"restartRequired":true}}
-```
-
-`409 calibration_failed` when fewer than 32 IMU samples arrive in the ≤2 s
-window (`attitude.enabled`/`imu.enabled` off) or the averaged gravity
-magnitude is implausible (<0.5 g / >1.5 g — device moving). `501` on Maruko.
 
 ### `GET /api/v1/defaults`
 
@@ -1034,15 +962,10 @@ Capture one JPEG frame from the snapshot subsystem and return it as
 running, `504` (`snapshot_timeout`) if no frame arrives, `500`
 (`snapshot_failed`) on backend error.  Not a JSON endpoint on success.
 
-This is also the **QR-scanning source**: `tools/qr/qr_decode` reads JPEG
-directly (vendored stb_image, luma-only), so the boot-pairing flow is
-`curl … /snapshot.jpg | qr_decode`.  The MJPEG channel is created once at
-pipeline start and pulse-encoded per capture (`StartRecvPic → GetStream →
-StopRecvPic`) — rapid back-to-back captures are safe.  Frame geometry follows
-`snapshot.width`/`snapshot.height` (0 = inherit the main stream); QR range
-scales with pixels per module, so size the channel up for longer-distance
-markers.  Pairing, commands, boot scheduling, and action dispatch are
-deliberately outside the waybeam binary and this endpoint.
+The MJPEG channel is created once at pipeline start and pulse-encoded per
+capture (`StartRecvPic → GetStream → StopRecvPic`) — rapid back-to-back
+captures are safe.  Frame geometry follows `snapshot.width`/`snapshot.height`
+(0 = inherit the main stream).
 
 Registered on **all three** backends since `0.20.0`. On CV610 the JPEG channel
 is a second bind target on the same VPSS output the H.265 channel consumes
@@ -1058,12 +981,10 @@ honoured; quality maps to `ss_mpi_venc_set_jpeg_param(qfactor)`.
 > short-lived per-request VPE/SCL tap, and device stress-testing showed the
 > tap's enable/disable cycle can race an in-flight MHAL buffer and wedge the
 > whole VPE — up to a kernel panic or hard hang.  The MJPEG channel above has
-> no such cycle; consumers that want grayscale decode the JPEG's luma plane
-> (`qr_decode` does this natively).
+> no such cycle; consumers that want grayscale decode the JPEG's luma plane.
 
 ```bash
-# QR scanning (boot pairing, bench)
-curl -s http://<device-ip>/api/v1/snapshot.jpg | qr_decode
+curl -s http://<device-ip>/api/v1/snapshot.jpg -o frame.jpg
 ```
 
 ### `GET /` (Web Dashboard)
@@ -1496,9 +1417,10 @@ Response `200`:
 {"ok":true,"data":{"idr":true}}
 ```
 
-If `outgoing.sidecar_port` is enabled at the same time, Star6E also appends
-the scene-detector telemetry trailer to sidecar `FRAME` packets. That
-is the intended external interface for per-frame size/type/complexity observations.
+If `outgoing.sidecar_port` is enabled at the same time, the sidecar `FRAME`
+packets carry the ENC_INFO trailer (per-frame size, type and
+frames-since-IDR). That is the intended external interface for per-frame
+observations.
 
 ### `GET /api/v1/dual/status`
 
@@ -1572,7 +1494,7 @@ Error `404` — dual VENC not active.
 
 Return per-channel IDR-rate-limit counters.  The encoder enforces a minimum
 spacing between honored IDRs to keep bitrate predictable when many sources
-(scene detector, HTTP `/request/idr` and `/api/v1/dual/idr`, recorder
+(HTTP `/request/idr` and `/api/v1/dual/idr`, recorder
 segment rotation) ask for keyframes simultaneously.  This endpoint reports
 how many requests were honored vs. coalesced (dropped) per channel.
 
@@ -1602,30 +1524,11 @@ requested yet — `channels` is then an empty array).
 ### `GET /api/v1/transport/status`
 
 Return live observability for the active video transport (UDP / Unix /
-SHM).  Used by the WebUI status bar and by external link controllers
+frame-SHM).  Used by the WebUI status bar and by external link controllers
 that need to detect output backpressure.
 
 ```bash
 curl http://<device-ip>/api/v1/transport/status
-```
-
-Response `200` (SHM ring transport, common for `outgoing.server=shm://...`):
-```json
-{
-  "ok": true,
-  "data": {
-    "active": true,
-    "transport": "shm",
-    "fillPct": 12,
-    "inPressure": false,
-    "transportDrops": 0,
-    "pressureDrops": 0,
-    "packetsSent": 184523,
-    "oversizeDrops": 0,
-    "slotCount": 1024,
-    "usedSlots": 122
-  }
-}
 ```
 
 Response `200` (frame-shm ring):
@@ -1685,19 +1588,19 @@ Field reference:
 
 | Field | Meaning |
 |---|---|
-| `transport` | `"shm"`, `"frame-shm"`, `"udp"`, `"unix"`, or `"none"` |
-| `fillPct` | Current fill ratio `0..100`.  For SHM, ring fill.  For UDP, kernel send-buffer fill.  For Unix, fill against the peer's datagram queue — see the note below |
+| `transport` | `"frame-shm"`, `"udp"`, `"unix"`, or `"none"` |
+| `fillPct` | Current fill ratio `0..100`.  For frame-shm, ring fill.  For UDP, kernel send-buffer fill.  For Unix, fill against the peer's datagram queue — see the note below |
 | `inPressure` | Point-in-time HTTP snapshot: true when the current `fillPct >= 75`, false otherwise. The RTP sidecar field uses 75/50 hysteresis |
-| `transportDrops` | Lifetime drops: ring-full for SHM; unsent datagrams after `EAGAIN`/`ENOBUFS` or frame-budget exhaustion for UDP/Unix |
+| `transportDrops` | Lifetime drops: ring-full for frame-shm; unsent datagrams after `EAGAIN`/`ENOBUFS` or frame-budget exhaustion for UDP/Unix |
 | `pressureDrops` | Frames dropped by the in-process backpressure path while a sidecar probe was subscribed |
-| `packetsSent` | Lifetime sends accepted: ring writes on `shm://`, datagrams on `udp://`/`unix://`.  Absent on `frame-shm://`, which reports whole frames as `framesSent` instead |
+| `packetsSent` | Lifetime sends accepted: datagrams on `udp://`/`unix://`.  Absent on `frame-shm://`, which reports whole frames as `framesSent` instead |
 | `fecParityPkts` | (`udp`/`unix` only) Lifetime RS parity datagrams that reached the socket (`outgoing.fec`); included in `packetsSent`. No parity is built for a frame whose video flush already gave up, so a parity drop in `transportDrops` means the socket refused parity after the video went out |
 | `fecUnprotected` | (`udp`/`unix` only) Lifetime source packets sent with no parity: blocks whose 25 % byte credit bought none (small frames share protection) packets past the 256-per-frame cap (the first 256 stay protected), or frames that went out whole after the 4 ms flush budget ran out (no parity is built then). Packets the socket refused are `transportDrops`, never counted here |
 | `rtpPayload` | (`udp`/`unix` only) RTP payload size of the last video frame. `outgoing.maxPayloadSize` with `outgoing.fec` off; with it on, venc derives it: 3/2 of the smoothed mean non-IRAP slice, between 1400 (or a lower `maxPayloadSize`) and `maxPayloadSize`. Raise `maxPayloadSize` to the link's limit (at most 3780) to let it grow |
 | `frameEndLatencyUs` / `frameEndLatencyMaxUs` | (CV610 only) Capture to the frame's last encoded slice, in µs: mean and max over the last second of frames (`0` until the first second closes). Capture time is the encoder's PTS on the monotonic clock. With `video0.low_latency` the frame's earlier slices are already on the wire by then |
 | `framesSent` | (`frame-shm` only) Lifetime whole frames written into the ring.  The `frame-shm` counterpart of `packetsSent`: this transport carries one access unit per slot, not packets |
-| `oversizeDrops` | (SHM only) Frames rejected for exceeding slot capacity |
-| `slotCount` / `usedSlots` | (SHM only) Ring sizing; `usedSlots` is a snapshot |
+| `oversizeDrops` | (frame-shm only) Frames rejected for exceeding slot capacity |
+| `slotCount` / `usedSlots` | (frame-shm only) Ring sizing; `usedSlots` is a snapshot |
 | `otherDrops` | (frame-shm only, all three backends) Frames the producer discarded for a reason **other than a full ring** — an access unit it could not build at all (oversize, or a malformed SDK packet table).  Kept apart from `transportDrops` on purpose: that one is congestion the consumer is causing and a rate controller should slow down for it, this one is not congestion and slowing down fixes nothing.  Mirrored into the ring header at offset 96 so the consumer sees it too |
 | `gateClosed` | Adaptive frame gate state right now. `true` means the backend is not draining the encoder's output FIFO because the egress ring is backed up. **frame-shm only** — the gate arms itself on a frame ring and nothing else, so these four fields are absent on every other transport |
 | `gateCloseEvents` | Gate closes since bring-up. A steadily climbing count under load is normal — that is the gate doing its job |
@@ -1880,118 +1783,6 @@ Error `500 modes_failed` — `MI_SNR_QueryResCount` failed (e.g. sensor
 driver not loaded yet during a brief startup window). This SigmaStar query
 failure does not apply to CV610's static per-sensor tables.
 
-## QR Scanning (Star6E only)
-
-An overlay-free NV12 luma tap on VPE **port1** feeds the isolated
-`/usr/bin/qr_decode` helper. port1 exists because MI_RGN composites **per scaler output port** and
-every overlay producer targets port0 — `debug_osd` here, `osd_render` in
-waybeam-hub — so the MJPEG snapshot channel (a port0 1:N consumer) carries
-whatever HUD is running over anything a marker might occupy.
-
-Gated on `qr.tapEnabled`.  port1 is single-owner and shared with framing-stab
-and NPU detect, so a scan is **mutually exclusive** with both: whoever holds it
-wins, and QR is the lowest-priority claimant.
-
-### `GET /api/v1/qr/scan[?ms=N]`
-
-Open a scan window, or **extend** the one already running.  `ms` defaults to
-`qr.windowMs`, clamped to 1000–60000.
-
-A supervisor thread owns the window: it opens port1, sends each fresh frame to
-the helper until the deadline, and closes the port on the way out — so a client that dies
-mid-scan cannot strand port1.  **A successful decode ends the window early**;
-the point of a window is to find one code.
-
-Extending never touches port state.  That matters: re-opening port1 per request
-is what wedged the retired `/api/v1/snapshot.pgm`.
-
-```bash
-curl "http://<device-ip>/api/v1/qr/scan?ms=10000"
-```
-
-Response `200`:
-```json
-{"ok": true, "data": {"scanning": true, "window_ms": 10000,
-                      "remaining_ms": 9999, "capture": "1080x1080"}}
-```
-
-- `409 port1_busy` — framing-stab or NPU detect holds port1.  Reported
-  immediately, never queued.
-- `503 tap_disabled` — `qr.tapEnabled` is off, or the pipeline is not running.
-- `500 scan_failed` — the SCL would not drive the configured geometry.  The
-  port is enabled and then verified to deliver a frame within 1 s; if it does
-  not, port1 is released rather than held for a window that can never capture.
-
-### `GET /api/v1/qr/stop`
-
-End the current window and hand port1 back.  Blocks until the port is actually
-released, so port1 is free on return.  Idempotent.
-
-This *requests* a close rather than forcing one.  The port is held for a minimum
-of 750 ms after it comes up, because disabling one that only just opened —
-while the SCL still has buffers in flight — panics the kernel (the same failure
-that retired `/api/v1/snapshot.pgm`).  A stop issued against a window older than
-that returns immediately; against a brand-new one it waits out the remainder.
-A further 500 ms floor applies between two opens.  Together these cap the
-port-cycle rate no matter how fast a client loops.
-
-Note the path: **not** `/api/v1/qr/scan/stop`.  The router matches on prefix and
-accepts a `/` continuation, so a nested path would be swallowed by the
-`/qr/scan` route.
-
-### `GET /api/v1/qr/status`
-
-Poll a window without disturbing it.
-
-```json
-{
-  "ok": true,
-  "data": {
-    "armed": true,
-    "scanning": false,
-    "window_ms": 15000,
-    "remaining_ms": 0,
-    "capture": "1080x1080",
-    "frames": 3,
-    "grabs": 1,
-    "port1_owner": "",
-    "decode": {
-      "attempts": 1,
-      "decoded": true,
-      "payload": "P23456789ABCDEFG",
-      "stage": "qr_decode",
-      "decode_ms": 84,
-      "last_ms": 84
-    }
-  }
-}
-```
-
-- `frames` / `grabs` — buffers drained, and buffers actually copied out, this
-  window.  Reset when a window opens, not when one is extended.
-- `port1_owner` — `""`, `"qr"`, `"stab"` or `"detect"`.
-- `decode.stage` — `qr_decode` when the isolated decoder helper succeeds.
-  Detailed cascade-stage diagnostics are available from `qr_decode --stats`.
-- The `decode` block **survives the window closing** and is cleared only by the
-  next `/qr/scan`, so a client polling at 1 Hz still sees the payload from a
-  window that found its code and shut down between two polls.
-
-`payload` is a Waybeam transport envelope: exactly 16 characters from the QR
-alphanumeric alphabet (`0-9 A-Z` and `` $%*+-./:``).  Nothing in that set needs
-JSON escaping; anything outside it is scrubbed to `?` before serialization.
-
-### `GET /api/v1/qr/tap.pgm`
-
-One frame of the tap as a binary P5 PGM (self-describing dimensions, stride
-removed).  Debug instrumentation for validating capture — geometry,
-OSD-freedom, exposure — not part of the scanning flow.
-
-- `503 tap_disabled` — no window is open.
-- `504 tap_timeout` — no frame arrived.
-- `409 scan_decoding` — a cascade currently owns the latch.  The latch is
-  single-buffered; refusing beats blocking an httpd worker or returning a frame
-  that is being overwritten.
-
 ## SIGHUP Pipeline Reinit
 
 In addition to the `/api/v1/restart` endpoint, the pipeline can be reinited by sending
@@ -2049,7 +1840,6 @@ in Notes. As of `contract_version: 0.29.0`:
 |---|---|---|---|
 | `/api/v1/record/{start,stop}` | yes | yes | Maruko has polled the start/stop flags since it registered `venc_api_set_record_http_control_supported(true)`; the older **501** row was stale. Config-driven recording (`record.enabled=true` + `record.mode="mirror"\|"dual"`) works on both. **CV610 from 0.20.0**, `record.mode=mirror` only: the drain loop polls the same flags. `dual`/`dual-stream` need a second VENC channel and are refused with a warning rather than silently recording ch0. |
 | `/api/v1/record/status` | live counters | live counters | Both backends register a status callback against the live `Star6eTsRecorderState`; Maruko reflects daemon-config-driven recording (mirror/dual). **CV610 from 0.20.0** registers the same callback. |
-| `/api/v1/qr/*` | yes | **404** | Star6E-only VPE port1 luma tap. QR capability fields remain in the shared schema but report `supported:false` on Maruko. |
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
 | `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,channel,bitrate,fps,gop` when on).  `/dual/idr` returns 200 when active, 404 when not. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
@@ -2059,19 +1849,57 @@ in Notes. As of `contract_version: 0.29.0`:
 | `isp.sensorBin` (`.bin` import) | live, `MI_ISP_*CmdLoadBinFile` | live, same | **CV610 from 0.81.0**, but a DIFFERENT format and library: HiSilicon PQ images via `OT_PQ_BIN_ImportBinData`. The two families are not interchangeable despite the shared field and extension. On CV610 an empty value is a no-op — there is no `/etc/sensors/<sensor>.bin` fallback. |
 | `/api/v1/awb` | live | live | All three backends register `query_awb_info`. CV610 serves `ot_isp_wb_info` plus `ot_isp_exp_info` (the AE's own applied `exp_time`, `a_gain`, `isp_d_gain`, `ave_lum`) — a different payload from the SigmaStar one, and the instrument the `isp.gainMax`/`isp.shutterMaxUs` mapping was verified against. |
 | `/api/v1/ae` | live + `runtime.active_precrop` | live + `runtime.active_precrop` | Both backends now include `runtime.active_precrop` in the AE response (Maruko parity landed in `0.8.4`). |
-| RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no IMU and no detector, so ATTITUDE and DETECT trailers are never appended; ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change` **and `idr_inserted`** stay 0 because the shared scene detector is not compiled in on this backend. **`idr_inserted` is deliberately not produced here** (corrected in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and on the SigmaStar backends the only writer is the scene detector, so there it is disjoint from `frame_type == IDR`. CV610 has no such controller, so setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second while an identically configured SigmaStar craft reported zero; `gop_state` is 0 on all three backends, as nothing in the tree writes it. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is gated on the *stream mode* rather than the transport. The trailer carries the ring state. |
-| `/api/v1/transport/status` | yes | yes | Three distinct field sets by transport: `frame-shm://` (ring fields plus `ringLowWaterSlots`/`otherDrops`), `shm://` (packet-ring fields), and UDP/Unix (socket subset). `badAuDrops` appears on every transport. **CV610** serves the same endpoint but emits no `badAuDrops` (no packet-table validation in its stream path); its `frame-shm` branch does carry `ringLowWaterSlots` and `otherDrops`, and from 0.88.0 its `udp`/`unix` branch carries `fecParityPkts`, `fecUnprotected` and `rtpPayload`. **Maruko** carries those three from 0.89.0. |
+| RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no detector, so the DETECT trailer is never appended (ATTITUDE has no producer on any backend since 0.96.5); ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change`, `gop_state` **and `idr_inserted`** are 0 on all three backends since 0.96.4, when the SigmaStar scene detector (their only writer) was removed; Star6E and Maruko now fill ENC_INFO the same way CV610 does, minus `qp`. **`idr_inserted` is deliberately not produced** (corrected on CV610 in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and no backend has such a controller. Setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is seeded for every transport. The trailer carries the ring state. |
+| `/api/v1/transport/status` | yes | yes | Two distinct field sets by transport: `frame-shm://` (ring fields plus `ringLowWaterSlots`/`otherDrops`) and UDP/Unix (socket subset). `badAuDrops` appears on every transport. **CV610** serves the same endpoint but emits no `badAuDrops` (no packet-table validation in its stream path); its `frame-shm` branch does carry `ringLowWaterSlots` and `otherDrops`, and from 0.88.0 its `udp`/`unix` branch carries `fecParityPkts`, `fecUnprotected` and `rtpPayload`. **Maruko** carries those three from 0.89.0. |
 | `/api/v1/idr/stats` | yes | yes | Identical schema; values reflect each backend's IDR rate-limit. |
 | `video0.codec=h264` | 404 unknown_field | 404 unknown_field | Field retired in 0.10.12; codec is hardcoded H.265 on both backends. |
-| `video0.scene_threshold` / `scene_holdoff` | yes | yes | Restart-required fields; both backends run the shared scene detector. |
 | `video0.framing` / `zoom_x` / `zoom_y` | yes | partial | `framing` requires reinit; zoom presets work on both backends, the `stab` preset is Star6E-only (no-op on Maruko); `zoom_x/y` are live pan controls (ignored under `stab`). |
 | `detect.model_path` / `model_id` / `conf_thresh` / `nms_iou` | **live** | **live** | Both backends hot-swap the NPU detector on the pipeline thread without respawning video. Star6E uses VPE port 1; Maruko uses SCL port 3 and its drain-while-disable teardown. A model whose reported input geometry disagrees with the configured tap is refused and leaves detection off. |
 | `detect.net_width` / `net_height` | restart | restart | Tap geometry is fixed when the VPE/SCL detector port is created. |
 | `video0.min_qp` / `max_qp` | live | live | RC QP bounds, live and from config at startup on all three. **Maruko gained them in 0.73.0**; before that it reported unsupported. **CV610 from 0.18.4** — it sets the P bounds and the I-frame ceiling, but the I-frame floor is not steerable there (`video0.qp_delta` is not offered on CV610; see Per-Backend Field Support). |
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`). `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **`roi_qp` and `video0.max_qp` interact**: the delta is subtracted from the frame QP, so CBR raises the base QP roughly 1:1 to pay for it and pins at the RC ceiling once `base_qp + |roi_qp|` passes it — at which point the target is missed by multiples. The `±20` bound is calibrated for the *default* ceiling; measured on CV610 at a fixed `roiQp -20`, `max_qp` 45/40/35 delivered 1.4x / **5.8x** / **12.0x** of target with the frame QP pinned at the configured ceiling. Star6E's default ceiling is **48**, not 51 (`/proc/mi_modules/mi_venc/mi_venc0`: `MaxQp 48 MinQp 12`), so it has three fewer QP of margin than CV610. Since 0.80.0 a sustained overrun is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
-| `isp.aeEngine` ("sdk" only) | applied | applied | Unified AE selector landed in 0.10.13.  `custom` (userspace AE governor) is RETIRED — Maruko in 0.22.0, Star6E in 0.47.0 — and the value was **removed** in 0.47.0.  `sdk` is the only accepted value; any other (e.g. a stale `custom`) warns and falls back to `sdk`.  Both backends run the SDK firmware/bin AE for convergence plus a supervisory thread that enforces the `isp.gain*`/`isp.shutter*` limits.  CV610 has no such thread and reports `isp.aeEngine` unsupported: its ISP owns AE outright, and the two ceilings it does honour are written straight into `ot_isp_exposure_attr.auto_attr` instead. |
 
 ## Change Log (Contract)
+- `0.44.0` (**breaking**, QR scanning removed; from venc 0.96.6):
+  `GET /api/v1/qr/scan`, `/qr/stop`, `/qr/status` and `/qr/tap.pgm` are
+  gone (404), as is the whole `qr.*` section (`tapEnabled`, `tapWidth`,
+  `tapHeight`, `windowMs`) with its aliases and capabilities entries.
+  `/api/v1/set` of any of them returns 404 and a `qr` section in a config
+  file is ignored. `runtime.vpe_taps.port1` can only name `stab` or
+  `detect`. `GET /api/v1/snapshot.jpg` is unchanged.
+- `0.43.0` (**breaking**, attitude estimator removed; from venc 0.96.5):
+  `GET /api/v1/attitude` and `GET /api/v1/attitude/calibrate_level` are
+  gone (404), as is the whole `attitude.*` section (`enabled`, `mountDeg`,
+  `invertRoll`, `invertPitch`, `axisFwd`, `axisDown`, `trimRollDeg`,
+  `trimPitchDeg`) with its aliases and capabilities entries. `/api/v1/set`
+  of any of them returns 404 and an `attitude` section in a config file is
+  ignored. The sidecar never sets flag `0x08`; the ATTITUDE layout stays
+  reserved. `imu.*` and stabilization are unchanged.
+- `0.42.0` (**breaking**, scene detector removed; from venc 0.96.4):
+  `video0.scene_threshold` / `video0.scene_holdoff`, their
+  `video0.sceneThreshold` / `video0.sceneHoldoff` aliases and their
+  capabilities entries are gone. `/api/v1/set` of any of them returns 404
+  and the keys in a config file are ignored. A live `video0.fps` /
+  `video0.gop_size` write now always re-derives the GOP (it was skipped
+  while `scene_threshold > 0`). Sidecar ENC_INFO `complexity`,
+  `scene_change` and `idr_inserted` are always 0; `frames_since_idr` is
+  produced on all three backends.
+- `0.41.0` (**breaking**, `outgoing.stream_mode` removed; from venc 0.96.3):
+  the field, its `outgoing.streamMode` alias and its capabilities entry are
+  gone, along with the `compact` raw-NAL video mode it selected; video is
+  always RTP. `/api/v1/set?outgoing.stream_mode=…` now returns 404 and a
+  stray `streamMode` in a config file is ignored. `outgoing.fec` no longer
+  names `streamMode` among its requirements.
+- `0.40.0` (**breaking**, packet `shm://` output removed; from venc 0.96.2):
+  `outgoing.server` no longer accepts `shm://NAME`; it is an unknown scheme
+  and is rejected like any other. `GET /api/v1/transport/status` loses its
+  `"transport":"shm"` field set (`packetsSent` from ring writes, packet-ring
+  `slotCount`/`usedSlots`). `frame-shm://` is unchanged.
+- `0.39.0` (**breaking**, `isp.ae_engine` removed; from venc 0.96.1): the
+  field, its `isp.aeEngine` alias and its capabilities entry are gone.
+  `"sdk"` had been its only accepted value since 0.47.0, so it selected
+  nothing. `/api/v1/set?isp.ae_engine=…` now returns 404 and a stray
+  `aeEngine` in a config file is ignored.
 - `0.38.0` (additive; from venc 0.95.0): `video0.resilience` accepts
   `sweep`. On Star6E and Maruko it expands exactly like `racing`. On CV610
   the GOP is one intra-refresh sweep instead of `racing`'s 2 s, and
@@ -2262,7 +2090,7 @@ in Notes. As of `contract_version: 0.29.0`:
     here; `gop_state` is 0 on all three backends, as nothing writes it. ATTITUDE and DETECT are never appended (no IMU, no detector), so a
     consumer whose only input is the ATTITUDE trailer has no source here. Under `frame-shm://` `seq_count` is 0 on every
     backend and the other RTP identifiers are seeded non-zero; the session is
-    gated on stream mode, not transport.
+    independent of transport.
 - `0.21.0` (**breaking**, `video0.maxIBytes`/`video0.maxPBytes` removed): the
     per-frame size caps are gone from the config, the capabilities payload and
     both SigmaStar backends. They never imposed the ceiling they named.

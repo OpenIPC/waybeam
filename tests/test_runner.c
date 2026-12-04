@@ -10,12 +10,12 @@ extern int test_venc_config(void);
 extern int test_venc_api(void);
 extern int test_venc_httpd(void);
 extern int test_sensor_select(void);
-extern int test_venc_ring(void);
 extern int test_file_util(void);
 extern int test_h26x_util(void);
 extern int test_h26x_param_sets(void);
 extern int test_maruko_config(void);
 extern int test_maruko_video(void);
+extern int test_maruko_audio(void);
 extern int test_pipeline_common(void);
 extern int test_codec_config(void);
 extern int test_sdk_quiet(void);
@@ -42,14 +42,12 @@ extern int test_frame_gate(void);
 extern int test_venc_jpeg(void);
 extern int test_mdns_beacon(void);
 extern int test_framing_kalman(void);
-extern int test_attitude_est(void);
 extern int test_framing_stab_accuracy(void);
 extern int test_venc_frame_ring(void);
 extern int test_detect_dequant(void);
 extern int test_detect_wire(void);
 extern int test_star6e_vpe_ports(void);
 extern int test_maruko_scl_ports(void);
-extern int test_qr_scan(void);
 extern int test_cv610_pq_bin_load(void);
 
 int main(void)
@@ -70,9 +68,6 @@ int main(void)
 	printf("\n--- test_sensor_select ---\n");
 	failures += test_sensor_select();
 
-	printf("\n--- test_venc_ring ---\n");
-	failures += test_venc_ring();
-
 	printf("\n--- test_file_util ---\n");
 	failures += test_file_util();
 
@@ -87,6 +82,9 @@ int main(void)
 
 	printf("\n--- test_maruko_video ---\n");
 	failures += test_maruko_video();
+
+	printf("\n--- test_maruko_audio ---\n");
+	failures += test_maruko_audio();
 
 	printf("\n--- test_pipeline_common ---\n");
 	failures += test_pipeline_common();
@@ -164,9 +162,6 @@ int main(void)
 	printf("\n--- test_framing_kalman ---\n");
 	failures += test_framing_kalman();
 
-	printf("\n--- test_attitude_est ---\n");
-	failures += test_attitude_est();
-
 	printf("\n--- test_framing_stab_accuracy ---\n");
 	failures += test_framing_stab_accuracy();
 
@@ -188,7 +183,6 @@ int main(void)
 	printf("\n--- test_cv610_pq_bin_load ---\n");
 	failures += test_cv610_pq_bin_load();
 
-	failures += test_qr_scan();
 
 	printf("\n=== Results: %d passed, %d failed ===\n",
 		g_test_pass_count, g_test_fail_count);

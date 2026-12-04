@@ -54,7 +54,7 @@ venc_frame_ring_t *venc_frame_ring_create(const char *shm_name,
 	else
 		snprintf(name, sizeof(name), "/%s", shm_name);
 
-	/* Stale-ring guard: same pattern as venc_ring.c */
+	/* Stale-ring guard: unlink any ring a crashed producer left behind. */
 	(void)shm_unlink(name);
 	fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0666);
 	if (fd < 0) {

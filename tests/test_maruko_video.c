@@ -244,7 +244,6 @@ static int test_maruko_video_fec(void)
 	memset(&output, 0, sizeof(output));
 	memset(&cfg, 0, sizeof(cfg));
 	memset(&params, 0, sizeof(params));
-	cfg.stream_mode = MARUKO_STREAM_RTP;
 	cfg.rc_codec = PT_H265;
 	cfg.rtp_payload_size = 3780;
 	maruko_video_init_rtp_state(&rtp, PT_H265, 60);
