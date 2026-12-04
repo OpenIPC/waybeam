@@ -17,12 +17,10 @@ extern "C" {
 
 /* Upper bound on outgoing.max_payload_size in bytes. Validation enforces
  * this in venc_api_validate_loaded_config() and the live `/api/v1/set`
- * path. SHM ring slots are sized at startup to fit
- * VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 (RTP header) so any value in
+ * path. Any value in
  * [VENC_OUTPUT_PAYLOAD_MIN_BYTES, VENC_OUTPUT_PAYLOAD_CEILING_BYTES] can
- * be applied live regardless of the configured starting value, matching
- * UDP / unix:// behavior. Sized for jumbo-frame links such as the
- * Realtek 3993-byte MTU (4000 + 12 RTP + 8 UDP + 20 IP = 4040). */
+ * be applied live regardless of the configured starting value. Sized for
+ * jumbo-frame links such as the Realtek 3993-byte MTU (4000 + 12 RTP + 8 UDP + 20 IP = 4040). */
 #define VENC_OUTPUT_PAYLOAD_CEILING_BYTES 4000
 #define VENC_OUTPUT_PAYLOAD_MIN_BYTES 576
 
@@ -110,14 +108,7 @@ typedef struct {
 
 typedef struct {
 	char sensor_bin[VENC_CONFIG_STRING_MAX];
-	/* AE engine selector.  "sdk" is the only value: the SDK firmware/bin AE
-	 * drives convergence and a supervisory thread enforces the gain/shutter
-	 * limits beside it (Star6E), or the paced-native 3A runs (Maruko).  The
-	 * historical "custom" userspace governor was retired (Maruko 0.22.0,
-	 * Star6E 0.47.0) and the value removed entirely — any non-"sdk" value now
-	 * warns and falls back to "sdk". */
-	char ae_engine[8];     /* "sdk" (only valid value) */
-	uint32_t ae_fps;       /* custom AE rate in Hz (default 15) */
+	uint32_t ae_fps;       /* supervisory AE limits rate in Hz (default 15) */
 	uint32_t awb_fps;      /* userspace AWB loop rate in Hz (default 15, 0=off).
 	                        * Decoupled from frame rate by design — this is
 	                        * what keeps AWB affordable at 120fps. */
@@ -293,8 +284,7 @@ typedef struct {
 typedef struct {
 	bool enabled;
 	char server[VENC_CONFIG_STRING_MAX]; /* "udp://host:port", "unix://name",
-	                                      * or "shm://name" */
-	char stream_mode[16];               /* "rtp" or "compact" */
+	                                      * or "frame-shm://name" */
 	uint16_t max_payload_size;
 	bool fec;                       /* RS parity, protocols/venc-fec.md */
 	bool connected_udp;             /* connect() socket (skip per-packet routing) */
@@ -452,7 +442,6 @@ typedef struct {
 typedef enum {
 	VENC_OUTPUT_URI_UDP = 0,
 	VENC_OUTPUT_URI_UNIX = 1,
-	VENC_OUTPUT_URI_SHM = 2,
 	VENC_OUTPUT_URI_FRAME_SHM = 3,
 } VencOutputUriType;
 

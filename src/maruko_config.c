@@ -22,14 +22,12 @@ void maruko_config_defaults(MarukoBackendConfig *cfg)
 	cfg->venc_max_rate = 8192;
 	cfg->venc_gop_size = 30;
 	cfg->venc_gop_seconds = 1.0;
-	cfg->max_frame_size = RTP_DEFAULT_PAYLOAD;
 	cfg->output_uri.type = VENC_OUTPUT_URI_UDP;
 	snprintf(cfg->output_uri.host, sizeof(cfg->output_uri.host), "%s",
 		"127.0.0.1");
 	cfg->output_uri.port = 5000;
 	cfg->rc_codec = PT_H265;
 	cfg->rc_mode = 3;
-	cfg->stream_mode = MARUKO_STREAM_RTP;
 	cfg->forced_sensor_pad = (MI_SNR_PAD_ID_e)-1;
 	cfg->forced_sensor_mode = -1;
 	cfg->isp_bin_path[0] = '\0';
@@ -86,7 +84,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 	cfg->venc_gop_size = pipeline_common_gop_frames(cfg->venc_gop_seconds,
 		cfg->sensor_fps);
 
-	cfg->max_frame_size = vcfg->outgoing.max_payload_size;
 	cfg->rtp_payload_size = vcfg->outgoing.max_payload_size;
 	cfg->fec = vcfg->outgoing.fec;
 	cfg->sidecar_port = vcfg->outgoing.sidecar_port;
@@ -95,10 +92,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 	    venc_config_parse_output_uri(vcfg->outgoing.server,
 	    &cfg->output_uri) != 0)
 		return -1;
-
-	cfg->stream_mode =
-		(strcmp(vcfg->outgoing.stream_mode, "compact") == 0) ?
-		MARUKO_STREAM_COMPACT : MARUKO_STREAM_RTP;
 
 	if (codec_config_resolve_codec_rc(vcfg->video0.rc_mode,
 	    &cfg->rc_codec, &cfg->rc_mode) != 0) {

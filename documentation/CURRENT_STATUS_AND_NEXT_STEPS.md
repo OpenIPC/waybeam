@@ -25,7 +25,8 @@
 - Custom 3A thread for Star6E (replaces AE cadence):
   - Dedicated 15 Hz thread handles AE (proportional controller) and AWB (grey-world).
   - Pauses ISP internal AE, disables CUS3A AWB callback — full 3A control.
-  - Opt-in via `isp.aeEngine="custom"`; default `"sdk"` uses the ISP firmware AE.
+  - Retired in 0.47.0 (now a supervisory limits thread beside the ISP
+    firmware AE); the `isp.aeEngine` selector was removed in 0.96.1.
   - Configurable: target luma, convergence rate, gain ceiling, processing rate.
   - Details: `documentation/AE_AWB_CPU_TUNING.md`
 - Live reinit and resolution switching without process restart (v0.3.2):
@@ -65,7 +66,6 @@
   - `--vpe-3dnr 0..7` (default 1)
   - details: `documentation/AE_AWB_CPU_TUNING.md`
 - Maruko backend status (on `openipc-ssc378qe`, family `infinity6c`):
-  - end-to-end H.265 compact UDP stream works and emits frames.
   - end-to-end H.265 RTP mode works with visible frames.
   - ring-pool + graph setup changes are in place and stable in smoke runs.
 - Remote workflow:
@@ -132,7 +132,7 @@
    - validate on Star6E first, then port to Maruko.
 6. Maintain regression gates on both boards after each merged change:
    - Star6E (`192.168.1.13`): direct deploy cycle plus targeted `remote_test.sh` sweeps when sensor-mode coverage matters.
-   - Maruko (`192.168.2.12`): H.265 compact + H.265 RTP with `isp.bin_path=/etc/sensors/imx415.bin`.
+   - Maruko (`192.168.2.12`): H.265 RTP with `isp.bin_path=/etc/sensors/imx415.bin`.
 7. Complete Maruko codec parity checks:
    - verify H.264 behavior (`264cbr`) end-to-end with current graph path.
 8. Resume deferred Maruko sensor-depth work after driver refresh:

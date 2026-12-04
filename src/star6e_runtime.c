@@ -900,8 +900,7 @@ static int runtime_request_idr(void)
 /* Start the supervisory AE limit enforcer.  This is the sole AE path on
  * Star6E: the ISP firmware/bin AE does convergence and this thread re-asserts
  * the user's gain/shutter min/max on the exposure limit each tick.  The
- * historical aeEngine=custom userspace governor was retired — both engine
- * values now run this same enforcer (see start_ae_enforcer's caller). */
+ * historical aeEngine=custom userspace governor was retired. */
 static void start_ae_enforcer(const Star6ePipelineState *ps,
 	const VencConfig *vcfg)
 {
@@ -1347,15 +1346,13 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 		    ps->dual->server[0]) {
 			Star6eOutputSetup ds_setup;
 			if (star6e_output_prepare(&ds_setup, ps->dual->server,
-			    vcfg->outgoing.stream_mode,
 			    vcfg->outgoing.connected_udp) == 0) {
 				ds_setup.allow_unix_encoder_stall =
 					vcfg->outgoing.allow_unix_encoder_stall ? 1 : 0;
 				if (star6e_output_init(&ps->dual->output,
 				    &ds_setup) == 0) {
 					star6e_video_init(&ps->dual->video, vcfg,
-						ps->sensor.mode.maxFps,
-						&ps->dual->output);
+						ps->sensor.mode.maxFps);
 					printf("> Dual-stream: ch1 → %s\n",
 						ps->dual->server);
 				}

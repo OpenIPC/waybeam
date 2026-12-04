@@ -12,7 +12,8 @@
 
 Waybeam is the camera-side daemon for the Waybeam FPV ecosystem. It owns
 the ISP, sensor, and VENC channel on the vehicle, captures audio, streams
-RTP / compact UDP / Unix / SHM video to a ground station, optionally
+RTP video over UDP or Unix sockets (or whole frames into a frame-SHM
+ring) to a ground station, optionally
 records to SD card, and exposes the whole pipeline through a single
 zero-restart HTTP API and a built-in web dashboard.
 
@@ -40,7 +41,7 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
 ## Features
 
 - H.265 (HEVC) encoding with CBR / VBR / AVBR / FIXQP rate control
-- RTP packetization (single-NAL + FU-A, fixed `maxPayloadSize`); compact UDP raw-NAL mode
+- RTP packetization (single-NAL + FU-A, fixed `maxPayloadSize`)
 - Built-in web dashboard at `/` for configuration, API docs, and IQ tuning
 - HTTP API for live parameter tuning without pipeline restart
 - ISP IQ parameter system: 60+ params, multi-field structs, JSON export/import
@@ -50,13 +51,11 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
 - Sensor FPS unlock for IMX415 / IMX335 (in-tree drivers; up to 144 fps
   on Star6E IMX335, 100 fps on IMX415)
 - Optional audio capture (Opus / G.711a / G.711µ / raw PCM) on Star6E and
-  Maruko, RTP or compact UDP output, mute via live API
+  Maruko, RTP output, mute via live API
 - SD card recording: MPEG-TS mux (HEVC + audio in TS, PCM / A-law / µ-law / Opus
   alongside video), power-loss safe; raw `.hevc` available on Star6E
 - Gemini / dual-VENC: concurrent stream + high-quality record (Star6E and Maruko)
 - Adaptive recording bitrate: auto-reduces if SD card can't keep up
-- Maruko-specific opt-in 3A throttle (`isp.aeEngine="custom"`) — saves
-  ~24 % sys CPU at 120 fps with no visible AE quality loss
 - BMI270 IMU driver with frame-synced FIFO (Star6E and Maruko) — compiled in,
   disabled by default, ready for telemetry/sidecar consumers
 - Adaptive frame gate: sheds load by pausing the encoder's output drain when the egress
@@ -256,7 +255,7 @@ omitted fields keep their compiled-in defaults.
   "sensor":   { "index": -1, "mode": -1 },
   "isp":      {
     "sensorBin": "",
-    "aeEngine": "sdk", "aeFps": 15,
+    "aeFps": 15,
     "gainMax": 0,
     "awbMode": "auto", "awbCt": 5500,
     "keepAspect": true
@@ -274,7 +273,7 @@ omitted fields keep their compiled-in defaults.
     "framing": "off", "zoomX": 0.5, "zoomY": 0.5
   },
   "outgoing": {
-    "enabled": false, "server": "", "streamMode": "rtp",
+    "enabled": false, "server": "",
     "maxPayloadSize": 1400,
     "connectedUdp": true, "allowUnixEncoderStall": false,
     "audioPort": 5601, "sidecarPort": 5602
@@ -310,10 +309,7 @@ omitted fields keep their compiled-in defaults.
 - **`system`** — HTTP API port, CPU overclock level, verbose logging
   toggle.
 - **`sensor`** — pad/mode selection (-1 = auto).
-- **`isp`** — ISP tuning bin path, AE engine selector
-  (`aeEngine="sdk"` lets the SDK firmware run AE, `"custom"` runs
-  userspace cus3a; on Maruko `custom` additionally installs the no-op
-  adaptor + supervisory thread for the CPU win), AE rate, gain
+- **`isp`** — ISP tuning bin path, AE limits-thread rate, gain
   ceiling, AWB mode, aspect-preserving crop.
 - **`image`** — mirror / flip / rotate. mirror and flip are applied at the
   sensor on all three backends. `rotate` is file-level sugar: `load_image()`
@@ -327,8 +323,8 @@ omitted fields keep their compiled-in defaults.
   `framing` knob expands to either digital zoom (Star6E and Maruko) or image
   stabilization (`stab` HW-crop / `stab-fill` floating-image, Star6E only;
   live `pauseStab`).
-- **`outgoing`** — destination URI (`udp://`, `unix://`, `shm://`,
-  `frame-shm://`), stream mode (`rtp` / `compact`), payload sizing,
+- **`outgoing`** — destination URI (`udp://`, `unix://`,
+  `frame-shm://`), payload sizing,
   optional dedicated audio + sidecar UDP ports.
 - **`fpv`** — center-priority ROI bands + 3DNR level.
 - **`audio`** — `enabled`, sample rate, channels, codec, software
@@ -347,9 +343,8 @@ omitted fields keep their compiled-in defaults.
 ### Starting a stream
 
 Set `outgoing.enabled` to `true` and `outgoing.server` to
-`udp://<receiver_ip>:5600`, `unix://<abstract_name>`,
-`shm://<ring_name>` (RTP-packet ring), or `frame-shm://<ring_name>`
-(whole-frame ring; see [Frame-SHM output](#frame-shm-output)).
+`udp://<receiver_ip>:5600`, `unix://<abstract_name>`, or
+`frame-shm://<ring_name>` (whole-frame ring; see [Frame-SHM output](#frame-shm-output)).
 
 ## HTTP API
 
@@ -397,7 +392,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.95.0","backend":"star6e","contract_version":"0.38.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.3","backend":"star6e","contract_version":"0.41.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -631,8 +626,7 @@ load cleanly; the keys are silently ignored.
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `isp.sensor_bin` | string | live | ISP tuning binary path. On Star6E/Maruko empty auto-detects `/etc/sensors/&lt;sensor&gt;.bin`; on CV610 empty is a no-op (no fallback) and the file is a HiSilicon PQTools `.bin`, not a SigmaStar one. |
-| `isp.ae_engine` | string | restart | `"sdk"` (default) lets the SDK firmware run AE on Star6E and Maruko.  `"custom"` runs userspace cus3a — on Star6E it spins the supervisory AE thread; on Maruko it installs the no-op adaptor + 15 Hz `SetAeParam` thread (~24% sys CPU saving at 120 fps).  Alias: `isp.aeEngine`. |
-| `isp.ae_fps` | uint | restart | Custom 3A processing rate in Hz (default 15) |
+| `isp.ae_fps` | uint | restart | Supervisory AE limits-thread rate in Hz (default 15) |
 | `isp.gain_max` | uint | live | AE max ISP gain ceiling (0 = use ISP bin default) |
 | `isp.awb_mode` | string | live | `"auto"` or `"ct_manual"` |
 | `isp.awb_ct` | uint | live | Color temperature in K (for ct_manual) |
@@ -1362,21 +1356,19 @@ Notes:
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `outgoing.enabled` | bool | live | Enable/disable streaming output |
-| `outgoing.server` | string | live | Destination URI (`udp://ip:port`, `unix://name`, `shm://name`, or `frame-shm://name`). Live on all three backends — **CV610 from 0.77.0**. A `udp://` ↔ `unix://` change takes effect in place. The ring transports are created once at start and cannot move in place: Star6E and Maruko **refuse** such a write, while CV610 **commits it and respawns**, answering `200` with `reinit_pending` (it was restart-required there until 0.77.0, and refusing would have made `frame-shm://` unreachable through the API) |
-| `outgoing.stream_mode` | string | restart | `"rtp"` or `"compact"` |
+| `outgoing.server` | string | live | Destination URI (`udp://ip:port`, `unix://name`, or `frame-shm://name`). Live on all three backends — **CV610 from 0.77.0**. A `udp://` ↔ `unix://` change takes effect in place. The `frame-shm://` ring is created once at start and cannot move in place: Star6E and Maruko **refuse** such a write, while CV610 **commits it and respawns**, answering `200` with `reinit_pending` (it was restart-required there until 0.77.0, and refusing would have made `frame-shm://` unreachable through the API) |
 | `outgoing.max_payload_size` | uint16 | restart | Max UDP payload bytes |
 | `outgoing.connected_udp` | bool | restart | Connect UDP socket (applies only to `udp://`) |
 | `outgoing.allow_unix_encoder_stall` | bool | restart | Preserve blocking `unix://` behavior when the consumer queue fills. Default `false`: bounded wait then drop the rest of the frame |
 | `outgoing.audio_port` | int32 | restart | `>0` = dedicated audio port; `0` = shared video destination; `<0` (e.g. `-1`) = record-only (audio captured + recorded but never streamed). With `unix://`, dedicated audio is sent to `127.0.0.1:<audioPort>` |
 | `outgoing.sidecar_port` | uint16 | restart | RTP timing sidecar port (0 = disabled) |
 
-`unix://` uses Linux abstract Unix datagram sockets and is available in
-both `rtp` and `compact` mode. On every backend, `audioPort=0` sends audio
-to the video destination for `udp://` and `unix://` (CV610 from 0.89.1),
-which suits a link process reading one socket; in `rtp` mode the receiver
-splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
-`shm://` and `frame-shm://` cannot share audio; a nonzero `audioPort` uses
-a dedicated local UDP destination.
+`unix://` uses Linux abstract Unix datagram sockets. On every backend,
+`audioPort=0` sends audio to the video destination for `udp://` and
+`unix://` (CV610 from 0.89.1), which suits a link process reading one
+socket; the receiver splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
+`frame-shm://` cannot share audio; a nonzero `audioPort` uses a dedicated
+local UDP destination.
 
 > **`unix://` requires a deep datagram queue.** Unlike UDP, an AF_UNIX
 > datagram sender blocks on the *receiver's* queue depth. The kernel
@@ -1411,9 +1403,9 @@ boundaries instead of re-fragmenting pre-built RTP packets. The ring is an
 each slot carries an 8-byte `VencFrameMeta` header (`pts`, `codec`, `flags`
 — `flags` bit 0 marks an IDR, bit 3 is reserved for the receiver-set
 SALVAGED flag) followed by the raw frame. On a full ring (consumer stalled or gone)
-the encoder drops the frame and keeps running — it never blocks. Like
-`shm://` it is video-only (a nonzero `audioPort` uses a dedicated local
-UDP audio destination) and cannot be switched to/from live (restart
+the encoder drops the frame and keeps running — it never blocks. It is
+video-only (a nonzero `audioPort` uses a dedicated local UDP audio
+destination) and cannot be switched to/from live (restart
 required). Wire format is specified in the coordination repo at
 `protocols/frame-shm.md`; validate a live ring with
 `tools/frame_shm_consumer_test.c`.

@@ -20,7 +20,6 @@ typedef struct {
 	uint16_t payload_used;  /* RTP payload size of the last frame */
 	H26xParamSets param_sets;
 	uint32_t sensor_framerate;
-	uint16_t max_frame_size;
 	uint16_t rtp_payload_size;
 	unsigned int frame_counter;
 	StreamMetricsState verbose_metrics;
@@ -33,7 +32,7 @@ void star6e_video_reset(Star6eVideoState *state);
 
 /** Initialize video RTP state and payload adaptation. */
 void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
-	uint32_t sensor_framerate, const Star6eOutput *output);
+	uint32_t sensor_framerate);
 
 /** Send one encoded frame via configured output mode. att_info (optional,
  *  NULL = none) rides the sidecar FRAME as the ATTITUDE trailer.

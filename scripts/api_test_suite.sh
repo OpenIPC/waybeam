@@ -37,7 +37,6 @@ BASE_FPV_ROI_STEPS=""
 BASE_FPV_ROI_CENTER=""
 BASE_OUTGOING_ENABLED=""
 BASE_OUTGOING_SERVER=""
-BASE_OUTGOING_STREAM_MODE=""
 BASE_OUTGOING_MAX_PAYLOAD_SIZE=""
 BASE_SYSTEM_VERBOSE=""
 BASE_AUDIO_MUTE=""
@@ -169,7 +168,6 @@ capture_baseline() {
 	snapshot_field BASE_FPV_ROI_CENTER fpv.roi_center
 	snapshot_field BASE_OUTGOING_ENABLED outgoing.enabled
 	snapshot_field BASE_OUTGOING_SERVER outgoing.server
-	snapshot_field BASE_OUTGOING_STREAM_MODE outgoing.stream_mode
 	snapshot_field BASE_OUTGOING_MAX_PAYLOAD_SIZE outgoing.max_payload_size
 	snapshot_field BASE_SYSTEM_VERBOSE system.verbose
 	snapshot_field BASE_AUDIO_MUTE audio.mute
@@ -523,7 +521,6 @@ assert_get "sensor.mode" int
 
 # ISP
 assert_get "isp.sensor_bin" string
-assert_get "isp.ae_engine" string
 assert_get "isp.exposure" uint
 assert_get "isp.awb_mode" string
 assert_get "isp.awb_ct" uint
@@ -544,7 +541,6 @@ assert_get "video0.resilience" string
 # Outgoing
 assert_get "outgoing.enabled" bool
 assert_get "outgoing.server" string
-assert_get "outgoing.stream_mode" string
 assert_get "outgoing.max_payload_size" uint
 assert_get "outgoing.connected_udp" bool
 assert_get "outgoing.audio_port" uint
@@ -895,7 +891,7 @@ section "19. RESTART-REQUIRED FIELDS (verify reinit_pending)"
 # These fields should return reinit_pending=true but we do NOT trigger
 # a restart here — that would tear down the pipeline. Just verify the flag.
 for field_val in "video0.rc_mode=cbr" \
-                 "outgoing.stream_mode=rtp" "outgoing.max_payload_size=1400"; do
+                 "outgoing.max_payload_size=1400"; do
 	field="${field_val%%=*}"
 	value="${field_val#*=}"
 	resp="$(c "${BASE}/api/v1/set?${field}=${value}")" || { fail "SET ${field}" "curl failed"; continue; }
@@ -912,7 +908,6 @@ for field_val in "video0.rc_mode=cbr" \
 done
 
 assert_set "video0.rc_mode" "${BASE_VIDEO0_RC_MODE}" "RESTORE video0.rc_mode=${BASE_VIDEO0_RC_MODE}"
-assert_set "outgoing.stream_mode" "${BASE_OUTGOING_STREAM_MODE}" "RESTORE outgoing.stream_mode=${BASE_OUTGOING_STREAM_MODE}"
 assert_set "outgoing.max_payload_size" "${BASE_OUTGOING_MAX_PAYLOAD_SIZE}" "RESTORE outgoing.max_payload_size=${BASE_OUTGOING_MAX_PAYLOAD_SIZE}"
 
 # ════════════════════════════════════════════════════════════════════════

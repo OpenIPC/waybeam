@@ -2273,19 +2273,17 @@ static int test_frame_gate_loaded_config_bounds(void)
 static int test_outgoing_fec_validation(void)
 {
 	static const struct {
-		const char *name, *server, *mode;
+		const char *name, *server;
 		uint16_t payload;
 		bool fec, ok;
 	} c[] = {
-		{ "fec off, shm, 4000 B (control)", "shm://x", "rtp", 4000, false, true },
-		{ "fec udp 1400", "udp://127.0.0.1:5600", "rtp", 1400, true, true },
-		{ "fec unix 1400", "unix://now-video", "rtp", 1400, true, true },
-		{ "fec no server", "", "rtp", 1400, true, true },
-		{ "fec 3780 B", "udp://127.0.0.1:5600", "rtp", 3780, true, true },
-		{ "fec 3781 B", "udp://127.0.0.1:5600", "rtp", 3781, true, false },
-		{ "fec shm", "shm://x", "rtp", 1400, true, false },
-		{ "fec frame-shm", "frame-shm://x", "rtp", 1400, true, false },
-		{ "fec compact", "udp://127.0.0.1:5600", "compact", 1400, true, false },
+		{ "fec off, frame-shm, 4000 B (control)", "frame-shm://x", 4000, false, true },
+		{ "fec udp 1400", "udp://127.0.0.1:5600", 1400, true, true },
+		{ "fec unix 1400", "unix://now-video", 1400, true, true },
+		{ "fec no server", "", 1400, true, true },
+		{ "fec 3780 B", "udp://127.0.0.1:5600", 3780, true, true },
+		{ "fec 3781 B", "udp://127.0.0.1:5600", 3781, true, false },
+		{ "fec frame-shm", "frame-shm://x", 1400, true, false },
 	};
 	VencConfig cfg;
 	int failures = 0;
@@ -2295,8 +2293,6 @@ static int test_outgoing_fec_validation(void)
 		venc_config_defaults(&cfg);
 		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
 			c[i].server);
-		snprintf(cfg.outgoing.stream_mode,
-			sizeof(cfg.outgoing.stream_mode), "%s", c[i].mode);
 		cfg.outgoing.max_payload_size = c[i].payload;
 		cfg.outgoing.fec = c[i].fec;
 		CHECK(c[i].name,

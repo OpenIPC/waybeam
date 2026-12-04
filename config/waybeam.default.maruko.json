@@ -10,7 +10,6 @@
   },
   "isp": {
     "sensorBin": "",
-    "aeEngine": "sdk",
     "aeFps": 15,
     "gainMax": 0,
     "gainMin": 0,
@@ -46,7 +45,6 @@
   "outgoing": {
     "enabled": false,
     "server": "",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "connectedUdp": true,
     "audioPort": 5601,

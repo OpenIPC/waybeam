@@ -90,10 +90,8 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->sensor.unlock_value = 0x80;
 	cfg->sensor.unlock_dir = 0;
 
-	/* isp.  ae_engine is "sdk"-only (the SDK firmware/bin AE drives
-	 * convergence; a supervisory thread enforces limits beside it). */
+	/* isp */
 	cfg->isp.sensor_bin[0] = '\0';
-	safe_strcpy(cfg->isp.ae_engine, sizeof(cfg->isp.ae_engine), "sdk");
 	cfg->isp.ae_fps = 15;
 	cfg->isp.awb_fps = 15;
 	safe_strcpy(cfg->isp.awb_mode, sizeof(cfg->isp.awb_mode), "auto");
@@ -124,7 +122,6 @@ void venc_config_defaults(VencConfig *cfg)
 	/* outgoing */
 	cfg->outgoing.enabled = false;
 	cfg->outgoing.server[0] = '\0';
-	safe_strcpy(cfg->outgoing.stream_mode, sizeof(cfg->outgoing.stream_mode), "rtp");
 	cfg->outgoing.max_payload_size = 1400;
 	cfg->outgoing.fec = false;
 	cfg->outgoing.connected_udp = true;
@@ -325,42 +322,13 @@ static void load_sensor(const cJSON *root, VencConfigSensor *s)
 	 * silently ignored on read so existing configs migrate cleanly. */
 }
 
-/* ae_engine validation.  "sdk" is the only supported value: the SDK
- * firmware/bin AE drives convergence, with a supervisory limit enforcer beside
- * it (Star6E) or the paced-native 3A (Maruko).  The historical "custom"
- * userspace governor was retired (Maruko 0.22.0, Star6E 0.47.0) and the
- * "custom" value removed entirely.
- *
- * Returns 0 for "sdk" (or empty → "sdk"), -1 otherwise (caller warns and
- * falls back to "sdk", so old configs carrying "custom" still load). */
-static int apply_ae_engine(const char *name, VencConfigIsp *s)
-{
-	const char *want = (!name || !*name) ? "sdk" : name;
-	if (strcmp(want, "sdk") == 0) {
-		safe_strcpy(s->ae_engine, sizeof(s->ae_engine), "sdk");
-		return 0;
-	}
-	return -1;
-}
-
 static void load_isp(const cJSON *root, VencConfigIsp *s)
 {
 	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "isp");
 	if (!obj) return;
 	safe_strcpy(s->sensor_bin, sizeof(s->sensor_bin),
 		json_get_string(obj, "sensorBin", s->sensor_bin));
-	/* ae_engine is "sdk"-only.  Retired `legacyAe` / `aeMode` / the "custom"
-	 * value are dropped on load — existing configs migrate to "sdk". */
-	{
-		const char *engine = json_get_string(obj, "aeEngine",
-			s->ae_engine);
-		if (apply_ae_engine(engine, s) != 0) {
-			fprintf(stderr, "[config] WARNING: unsupported isp.aeEngine "
-				"'%s' (only 'sdk' is supported) — using sdk\n",
-				engine);
-			(void)apply_ae_engine("sdk", s);
-		}
-	}
+	/* Retired `legacyAe` / `aeMode` / `aeEngine` keys are ignored on load. */
 	s->ae_fps = (uint32_t)json_get_int(obj, "aeFps", (int)s->ae_fps);
 	s->awb_fps = (uint32_t)json_get_int(obj, "awbFps", (int)s->awb_fps);
 	s->gain_max = (uint32_t)json_get_int(obj, "gainMax", (int)s->gain_max);
@@ -805,8 +773,6 @@ static void load_outgoing(const cJSON *root, VencConfigOutgoing *s)
 	s->enabled = json_get_bool(obj, "enabled", s->enabled);
 	safe_strcpy(s->server, sizeof(s->server),
 		json_get_string(obj, "server", s->server));
-	safe_strcpy(s->stream_mode, sizeof(s->stream_mode),
-		json_get_string(obj, "streamMode", s->stream_mode));
 	s->max_payload_size = (uint16_t)json_get_int(obj, "maxPayloadSize",
 		(int)s->max_payload_size);
 	s->fec = json_get_bool(obj, "fec", s->fec);
@@ -1138,17 +1104,6 @@ int venc_config_parse_output_uri(const char *uri, VencOutputUri *out)
 		return 0;
 	}
 
-	if (strncmp(p, "shm://", 6) == 0) {
-		out->type = VENC_OUTPUT_URI_SHM;
-		p += 6;
-		if (!p[0]) {
-			fprintf(stderr, "[venc_config] ERROR: shm:// URI missing name\n");
-			return -1;
-		}
-		safe_strcpy(out->endpoint, sizeof(out->endpoint), p);
-		return 0;
-	}
-
 	if (strncmp(p, "frame-shm://", 12) == 0) {
 		out->type = VENC_OUTPUT_URI_FRAME_SHM;
 		p += 12;
@@ -1161,7 +1116,7 @@ int venc_config_parse_output_uri(const char *uri, VencOutputUri *out)
 	}
 
 	fprintf(stderr, "[venc_config] ERROR: unsupported URI scheme in '%s' "
-		"(expected udp://, unix://, shm://, or frame-shm://)\n", uri);
+		"(expected udp://, unix://, or frame-shm://)\n", uri);
 	return -1;
 }
 
@@ -1413,7 +1368,6 @@ static void render_isp(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "isp");
 	pp_field_string(p, 2, "sensorBin",  cfg->isp.sensor_bin,  0);
-	pp_field_string(p, 2, "aeEngine",   cfg->isp.ae_engine,   0);
 	pp_field_uint(p,   2, "aeFps",      cfg->isp.ae_fps,      0);
 	pp_field_uint(p,   2, "awbFps",     cfg->isp.awb_fps,     0);
 	pp_field_uint(p,   2, "gainMax",    cfg->isp.gain_max,    0);
@@ -1479,7 +1433,6 @@ static void render_outgoing(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_section_open(p, 1, "outgoing");
 	pp_field_bool(p,   2, "enabled",         cfg->outgoing.enabled,           0);
 	pp_field_string(p, 2, "server",          cfg->outgoing.server,            0);
-	pp_field_string(p, 2, "streamMode",      cfg->outgoing.stream_mode,       0);
 	pp_field_uint(p,   2, "maxPayloadSize",  cfg->outgoing.max_payload_size,  0);
 	pp_field_bool(p,   2, "fec",             cfg->outgoing.fec,               0);
 	pp_field_bool(p,   2, "connectedUdp",    cfg->outgoing.connected_udp,     0);
@@ -1676,7 +1629,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	cJSON *isp = cJSON_AddObjectToObject(root, "isp");
 	if (isp) {
 		cJSON_AddStringToObject(isp, "sensorBin", cfg->isp.sensor_bin);
-		cJSON_AddStringToObject(isp, "aeEngine", cfg->isp.ae_engine);
 		cJSON_AddNumberToObject(isp, "aeFps", cfg->isp.ae_fps);
 		cJSON_AddNumberToObject(isp, "awbFps", cfg->isp.awb_fps);
 		cJSON_AddNumberToObject(isp, "gainMax", cfg->isp.gain_max);
@@ -1746,7 +1698,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	if (out) {
 		cJSON_AddBoolToObject(out, "enabled", cfg->outgoing.enabled);
 		cJSON_AddStringToObject(out, "server", cfg->outgoing.server);
-		cJSON_AddStringToObject(out, "streamMode", cfg->outgoing.stream_mode);
 		cJSON_AddNumberToObject(out, "maxPayloadSize", cfg->outgoing.max_payload_size);
 		cJSON_AddBoolToObject(out, "fec", cfg->outgoing.fec);
 		cJSON_AddBoolToObject(out, "connectedUdp", cfg->outgoing.connected_udp);

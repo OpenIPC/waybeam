@@ -12,7 +12,6 @@
 #include "venc_config.h"
 #include "venc_fec.h"
 #include "venc_frame_ring.h"
-#include "venc_ring.h"
 
 /* Per-frame sendmmsg() batch capacity. Typical frame at 25 Mbps/120 fps is
  * 19 RTP packets; IDR can exceed that but rarely >50. If it does, the send
@@ -39,13 +38,7 @@
  * flushes in ~150 us. */
 #define STAR6E_OUTPUT_FLUSH_BUDGET_US 4000
 
-typedef enum {
-	STAR6E_STREAM_MODE_COMPACT = 0,
-	STAR6E_STREAM_MODE_RTP = 1,
-} Star6eStreamMode;
-
 typedef struct {
-	Star6eStreamMode stream_mode;
 	VencOutputUri uri;
 	int requested_connected_udp;
 	int allow_unix_encoder_stall;
@@ -90,7 +83,6 @@ typedef struct {
 } Star6eOutputBatch;
 
 typedef struct {
-	Star6eStreamMode stream_mode;
 	VencOutputUriType transport;
 	int socket_handle;
 	struct sockaddr_storage dst;
@@ -98,7 +90,6 @@ typedef struct {
 	int connected_udp;
 	int requested_connected_udp;
 	int allow_unix_encoder_stall;
-	venc_ring_t *ring;
 	venc_frame_ring_t *frame_ring;
 	uint32_t send_errors;
 	uint32_t transport_gen; /* seqlock: odd = write in progress, even = stable */
@@ -106,7 +97,7 @@ typedef struct {
 	/* Lifetime socket-transport counters, producer-thread only.  Mirrored
 	 * into last_full_drops / last_writes at observation time so the sidecar
 	 * trailer reports transport_drops / packets_sent for udp:// and unix://
-	 * the same way it already does for the SHM rings. */
+	 * the same way it already does for the frame-shm ring. */
 	/* Producer/status shared: access both with __atomic_* relaxed ops. */
 	uint32_t socket_drops;
 	uint32_t socket_writes;
@@ -138,9 +129,9 @@ typedef struct {
 	 * last_full_drops / last_writes / last_oversize_drops carry the
 	 * lifetime counters cached at observation time so the sidecar trailer
 	 * can report transport_drops / packets_sent without a second
-	 * venc_ring_get_fill().  Sourced from the ring for shm:// and
-	 * frame-shm://, and from socket_drops / socket_writes for udp:// and
-	 * unix:// (which have no oversize concept, so that one stays 0). */
+	 * ring fill query.  Sourced from the ring for frame-shm://, and from
+	 * socket_drops / socket_writes for udp:// and unix:// (which have no
+	 * oversize concept, so that one stays 0). */
 	int in_pressure;
 	uint32_t pressure_drops;
 	uint8_t last_fill_pct;
@@ -202,7 +193,6 @@ typedef struct {
 	struct sockaddr_storage fallback_dst;
 	socklen_t fallback_dst_len;
 	uint16_t port_override;
-	uint16_t max_payload_size;
 	Star6eAudioSendTarget cached_target;
 	uint32_t cached_gen;
 	int cache_valid;
@@ -211,12 +201,9 @@ typedef struct {
 typedef size_t (*Star6eOutputRtpSendFn)(Star6eOutput *output,
 	const MI_VENC_Stream_t *stream, void *opaque);
 
-/** Validate and prepare output config from URI and stream mode name. */
+/** Validate and prepare output config from the server URI. */
 int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
-	const char *stream_mode_name, int connected_udp);
-
-/** Check if output setup is configured for RTP streaming. */
-int star6e_output_setup_is_rtp(const Star6eOutputSetup *setup);
+	int connected_udp);
 
 /** Reset output state to uninitialized. */
 void star6e_output_reset(Star6eOutput *output);
@@ -229,22 +216,14 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup);
  * picks the flag up at the next begin_frame.  -1 when the output is not
  * udp:// / unix:// RTP or the allocation fails. */
 int star6e_output_set_fec(Star6eOutput *output, int on);
-/** Check if active output uses RTP mode. */
-int star6e_output_is_rtp(const Star6eOutput *output);
-
-/** Check if active output uses shared memory mode. */
-int star6e_output_is_shm(const Star6eOutput *output);
-
-/** Check if active output uses frame-level shared memory mode. */
-int star6e_output_is_frame_shm(const Star6eOutput *output);
 
 /** Observe transport pressure for telemetry. Updates the hysteresis
  *  flag (`output->in_pressure`), the in-pressure counter
- *  (`output->pressure_drops`), and caches the latest fill_pct + SHM
+ *  (`output->pressure_drops`), and caches the latest fill_pct + transport
  *  lifetime counters (`output->last_*`) for later sidecar emit / HTTP
  *  status read with no extra query.  Never directs the caller to skip
  *  — the caller MUST always emit the frame.  See
- *  `venc_observe_pressure` in venc_ring.h for the rationale (skip-on-
+ *  `venc_observe_pressure` in output_socket.h for the rationale (skip-on-
  *  pressure broke H.265 reference chains).  Should only be called when
  *  there is a sidecar subscriber — the data has no other live consumer
  *  on the producer hot path. */
@@ -295,16 +274,15 @@ int star6e_output_reject_incomplete_access_unit(Star6eOutput *output,
 	const MI_VENC_Stream_t *stream);
 
 
-/** Begin accumulating RTP packets for a frame. When the transport is UDP
- *  and SHM is not in use, subsequent star6e_output_send_rtp_parts() calls
- *  queue into a sendmmsg() batch instead of per-packet sendmsg(). The
- *  batch is flushed by star6e_output_end_frame(). Safe to call when the
- *  transport is SHM — it becomes a no-op in that case. */
+/** Begin accumulating RTP packets for a frame. When the transport is UDP,
+ *  subsequent star6e_output_send_rtp_parts() calls queue into a sendmmsg()
+ *  batch instead of per-packet sendmsg(). The batch is flushed by
+ *  star6e_output_end_frame(). */
 void star6e_output_begin_frame(Star6eOutput *output);
 
 /** Flush any batched RTP packets for the current frame via sendmmsg().
  *  Returns the number of messages successfully sent, or 0 if batching is
- *  inactive (no packets queued or SHM transport). */
+ *  inactive (no packets queued). */
 int star6e_output_end_frame(Star6eOutput *output);
 
 /** Send RTP header and payload parts as a single UDP datagram.
@@ -320,17 +298,10 @@ int star6e_output_send_rtp_parts(Star6eOutput *output,
 /** Return and reset accumulated send error count. */
 uint32_t star6e_output_drain_send_errors(Star6eOutput *output);
 
-/** Send one raw packet in compact stream mode. */
-int star6e_output_send_compact_packet(Star6eOutput *output,
-	const uint8_t *packet, uint32_t packet_size, uint32_t max_size);
-
-/** Send entire encoder frame in compact stream mode. */
-size_t star6e_output_send_compact_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size);
-
-/** Send encoder frame via configured output mode (RTP or compact). */
+/** Send encoder frame: whole AU into the frame-shm ring, else RTP via
+ *  rtp_send. */
 size_t star6e_output_send_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size,
+	const MI_VENC_Stream_t *stream,
 	Star6eOutputRtpSendFn rtp_send, void *opaque);
 
 /** Change output destination URI without stopping streaming. */
@@ -345,25 +316,15 @@ void star6e_audio_output_reset(Star6eAudioOutput *audio_output);
 /** Initialize audio output.
  *  port_override=0 shares the active video destination.
  *  port_override!=0 uses dedicated UDP audio, following the video host for
- *  udp:// output and falling back to 127.0.0.1 for unix:// or shm:// video. */
+ *  udp:// output and falling back to 127.0.0.1 for unix:// video. */
 int star6e_audio_output_init(Star6eAudioOutput *audio_output,
-	const Star6eOutput *video_output, uint16_t port_override,
-	uint16_t max_payload_size);
+	const Star6eOutput *video_output, uint16_t port_override);
 
 /** Return the configured UDP audio port, or the shared UDP video port. */
 uint16_t star6e_audio_output_port(const Star6eAudioOutput *audio_output);
 
 /** Send audio frame as RTP packets. */
 int star6e_audio_output_send_rtp(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len, RtpPacketizerState *rtp_state,
-	uint32_t frame_ticks);
-
-/** Send audio frame in compact mode (raw bytes, no RTP). */
-int star6e_audio_output_send_compact(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len);
-
-/** Send audio frame using the configured output mode. */
-int star6e_audio_output_send(Star6eAudioOutput *audio_output,
 	const uint8_t *data, size_t len, RtpPacketizerState *rtp_state,
 	uint32_t frame_ticks);
 

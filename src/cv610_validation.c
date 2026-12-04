@@ -81,12 +81,8 @@ const char *cv610_validate_config(const VencConfig *cfg)
 	}
 	if (!cfg->outgoing.enabled)
 		return NULL;
-	if (strcmp(cfg->outgoing.stream_mode, "rtp") != 0)
-		return "CV610 phase one supports outgoing.stream_mode=rtp only";
 	if (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0)
 		return "invalid outgoing.server URI";
-	if (uri.type == VENC_OUTPUT_URI_SHM)
-		return "CV610 phase one supports udp://, unix://, or frame-shm:// output";
 	if (cfg->video0.low_latency &&
 		uri.type != VENC_OUTPUT_URI_UDP && uri.type != VENC_OUTPUT_URI_UNIX)
 		return "CV610 video0.low_latency requires a udp:// or unix:// server";
