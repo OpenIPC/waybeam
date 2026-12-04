@@ -302,8 +302,11 @@ static int resolve_cached_audio_target(Star6eAudioOutput *ao,
 	/* Cache only a consistent read: no writer active and none finished
 	 * in between.  A torn read is still used, uncached, for this send.
 	 * The fence keeps the plain target reads above ordered before the
-	 * re-read of the generation (seqlock reader rule). */
+	 * re-read of the generation (seqlock reader rule).  GCC rejects
+	 * fences under -fsanitize=thread, which does not model them. */
+#ifndef __SANITIZE_THREAD__
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
 	gen_after = __atomic_load_n(&ao->video_output->transport_gen,
 		__ATOMIC_ACQUIRE);
 	if (gen_after == gen && !(gen & 1)) {
