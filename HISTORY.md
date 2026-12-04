@@ -14,17 +14,28 @@ Maruko audio is RTP on every transport, as on Star6E and CV610.
   dedicated `audioPort` (the video host for `udp://`, `127.0.0.1` otherwise)
   or shared with `udp://` / `unix://` video. `frame-shm://` with
   `audioPort=0` behaves as on Star6E: no shared destination, nothing sent.
+- **Fixed (both backends):** the audio-target cache on Star6E and Maruko
+  was filled whenever the second `transport_gen` read was even, so a read
+  torn by a live `outgoing.server` change could be cached until the next
+  change. It is now cached only when both reads match and are even; a torn
+  read is used, uncached, for that one send.
+- **Changed:** Star6E and Maruko share `audio_codec_rtp_setup()` (random
+  seq/timestamp/SSRC, PT table, Opus 48 kHz ticks — Star6E's code, moved)
+  and `audio_codec_l16_to_be()` (the L16 network-order swap).
 - **Removed:** the raw chunk path, the `rtp_mode` switch, and the
   `max_payload_size` copies in `MarukoAudioOutput` / `MarukoBackendConfig`
   that only sized the raw chunks; the unused `volume_to_db()`.
   `scripts/audio_verify.sh` loses `--mode compact`.
 - **Tests:** `tests/test_maruko_audio.c` drives the Maruko send path over
   `unix://` shared, `udp://` shared and a dedicated port (V=2, PT, seq,
-  timestamp advance, SSRC, payload verbatim), checks the PT/tick values
-  (which match Star6E's table), the L16 byte swap on the real encode path,
-  and audio following a live `unix://` server change.
+  timestamp advance, SSRC, payload verbatim), checks the shared PT/tick
+  table and L16 swap directly, and audio following a live `unix://` server
+  change.
 - **Compatibility:** no API or config change. A Maruko `unix://` consumer
-  that parsed the `AA 01` framing must parse RTP instead.
+  that parsed the `AA 01` framing must parse RTP instead. Old Maruko also
+  sent raw `AA 01` chunks to a dedicated `127.0.0.1:audioPort` whenever
+  video was `unix://` or `frame-shm://` — the waybeam-link vehicle setup
+  that expects RTP Opus on 5601 — and those are now RTP too.
 
 ## [0.96.6] - 2026-12-04
 

@@ -118,7 +118,7 @@ static int mk_audio_expect_rtp(const char *tag, MarukoAudioOutput *ao,
 	return failures;
 }
 
-static int test_maruko_audio_rtp_init_table(void)
+static int test_audio_codec_rtp_setup_table(void)
 {
 	static const struct {
 		int codec;
@@ -135,20 +135,43 @@ static int test_maruko_audio_rtp_init_table(void)
 		{ AUDIO_CODEC_TYPE_RAW,   44100, 11,  882 },
 		{ AUDIO_CODEC_TYPE_RAW,   16000, 110, 320 },
 	};
-	MarukoAudioState st;
+	RtpPacketizerState rtp;
+	uint32_t ticks;
 	int failures = 0;
 
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-		memset(&st, 0, sizeof(st));
-		st.codec_type = cases[i].codec;
-		st.sample_rate = cases[i].rate;
-		maruko_audio_rtp_init(&st);
-		CHECK("mk audio rtp init: PT and ticks match star6e",
-			st.rtp.payload_type == cases[i].pt &&
-			st.rtp_frame_ticks == cases[i].ticks);
+		memset(&rtp, 0, sizeof(rtp));
+		ticks = 0;
+		audio_codec_rtp_setup(&rtp, cases[i].codec, cases[i].rate, &ticks);
+		CHECK("audio rtp setup: PT and ticks",
+			rtp.payload_type == cases[i].pt && ticks == cases[i].ticks);
 	}
 	return failures;
 }
+
+/* RFC 3551 L16: LE samples swap to network order, an odd trailing byte is
+ * dropped and the output never exceeds out_cap. */
+static int test_audio_codec_l16_to_be(void)
+{
+	static const uint8_t pcm[9] = { 0x01, 0x02, 0x03, 0x04,
+		0xFE, 0xFF, 0x00, 0x80, 0x55 };
+	uint8_t out[16];
+	int failures = 0;
+
+	memset(out, 0xEE, sizeof(out));
+	CHECK("audio l16: odd tail dropped",
+		audio_codec_l16_to_be(pcm, sizeof(pcm), out, sizeof(out)) == 8);
+	CHECK("audio l16: byte-swapped",
+		out[0] == 0x02 && out[1] == 0x01 && out[2] == 0x04 &&
+		out[3] == 0x03 && out[4] == 0xFF && out[5] == 0xFE &&
+		out[6] == 0x80 && out[7] == 0x00 && out[8] == 0xEE);
+	memset(out, 0xEE, sizeof(out));
+	CHECK("audio l16: capped to whole samples in out_cap",
+		audio_codec_l16_to_be(pcm, sizeof(pcm), out, 5) == 4 &&
+		out[3] == 0x03 && out[4] == 0xEE);
+	return failures;
+}
+
 
 static int test_maruko_audio_unix_shared_is_rtp(void)
 {
@@ -170,7 +193,8 @@ static int test_maruko_audio_unix_shared_is_rtp(void)
 	memset(&st, 0, sizeof(st));
 	st.codec_type = AUDIO_CODEC_TYPE_OPUS;
 	st.sample_rate = 48000;
-	maruko_audio_rtp_init(&st);
+	audio_codec_rtp_setup(&st.rtp, st.codec_type, st.sample_rate,
+		&st.rtp_frame_ticks);
 	if (rx >= 0)
 		failures += mk_audio_expect_rtp("mk audio unix opus", &ao, &st, rx);
 	maruko_audio_output_teardown(&ao);
@@ -200,7 +224,8 @@ static int test_maruko_audio_udp_shared_is_rtp(void)
 	memset(&st, 0, sizeof(st));
 	st.codec_type = AUDIO_CODEC_TYPE_RAW;
 	st.sample_rate = 16000;
-	maruko_audio_rtp_init(&st);
+	audio_codec_rtp_setup(&st.rtp, st.codec_type, st.sample_rate,
+		&st.rtp_frame_ticks);
 	if (rx >= 0)
 		failures += mk_audio_expect_rtp("mk audio udp pcm", &ao, &st, rx);
 	maruko_audio_output_teardown(&ao);
@@ -232,56 +257,12 @@ static int test_maruko_audio_dedicated_port_is_rtp(void)
 	memset(&st, 0, sizeof(st));
 	st.codec_type = AUDIO_CODEC_TYPE_G711U;
 	st.sample_rate = 8000;
-	maruko_audio_rtp_init(&st);
+	audio_codec_rtp_setup(&st.rtp, st.codec_type, st.sample_rate,
+		&st.rtp_frame_ticks);
 	if (rx >= 0)
 		failures += mk_audio_expect_rtp("mk audio dedicated g711u", &ao,
 			&st, rx);
 	maruko_audio_output_teardown(&ao);
-	maruko_output_teardown(&out);
-	if (rx >= 0)
-		close(rx);
-	return failures;
-}
-
-/* Real encode path, PCM L16: host little-endian samples must reach the
- * wire byte-swapped (network order, RFC 3551). */
-static int test_maruko_audio_l16_is_big_endian(void)
-{
-	static MarukoAudioState st;
-	MarukoOutput out;
-	char name[64], server[80];
-	uint8_t pkt[64];
-	static const uint8_t pcm[8] = { 0x01, 0x02, 0x03, 0x04,
-		0xFE, 0xFF, 0x00, 0x80 };
-	int failures = 0, rx;
-	ssize_t n;
-
-	snprintf(name, sizeof(name), "test_mk_audio_l16_%ld", (long)getpid());
-	snprintf(server, sizeof(server), "unix://%s", name);
-	rx = mk_audio_unix_receiver(name);
-	CHECK("mk audio l16: receiver", rx >= 0);
-	CHECK("mk audio l16: video output", mk_audio_output(&out, server) == 0);
-	memset(&st, 0, sizeof(st));
-	st.codec_type = AUDIO_CODEC_TYPE_RAW;
-	st.sample_rate = 16000;
-	st.channels = 1;
-	CHECK("mk audio l16: shared init",
-		maruko_audio_output_init(&st.output, &out, 0) == 0);
-	maruko_audio_rtp_init(&st);
-	audio_ring_init(&st.cap_ring);
-	audio_ring_push(&st.cap_ring, pcm, sizeof(pcm), 1);
-	/* running == 0: the encode loop drains the ring and returns. */
-	(void)maruko_audio_encode_fn(&st);
-	n = rx >= 0 ? recv(rx, pkt, sizeof(pkt), 0) : -1;
-	CHECK("mk audio l16: one packet", n == 12 + (ssize_t)sizeof(pcm));
-	CHECK("mk audio l16: payload byte-swapped",
-		n == 12 + (ssize_t)sizeof(pcm) &&
-		pkt[12] == 0x02 && pkt[13] == 0x01 &&
-		pkt[14] == 0x04 && pkt[15] == 0x03 &&
-		pkt[16] == 0xFF && pkt[17] == 0xFE &&
-		pkt[18] == 0x80 && pkt[19] == 0x00);
-	audio_ring_destroy(&st.cap_ring);
-	maruko_audio_output_teardown(&st.output);
 	maruko_output_teardown(&out);
 	if (rx >= 0)
 		close(rx);
@@ -313,7 +294,8 @@ static int test_maruko_audio_retarget_follows_video(void)
 	memset(&st, 0, sizeof(st));
 	st.codec_type = AUDIO_CODEC_TYPE_OPUS;
 	st.sample_rate = 48000;
-	maruko_audio_rtp_init(&st);
+	audio_codec_rtp_setup(&st.rtp, st.codec_type, st.sample_rate,
+		&st.rtp_frame_ticks);
 	CHECK("mk audio retarget: first send",
 		maruko_audio_output_send_rtp(&ao, payload, sizeof(payload),
 		&st.rtp, st.rtp_frame_ticks) == 0);
@@ -340,11 +322,11 @@ int test_maruko_audio(void)
 {
 	int failures = 0;
 
-	failures += test_maruko_audio_rtp_init_table();
+	failures += test_audio_codec_rtp_setup_table();
+	failures += test_audio_codec_l16_to_be();
 	failures += test_maruko_audio_unix_shared_is_rtp();
 	failures += test_maruko_audio_udp_shared_is_rtp();
 	failures += test_maruko_audio_dedicated_port_is_rtp();
-	failures += test_maruko_audio_l16_is_big_endian();
 	failures += test_maruko_audio_retarget_follows_video();
 	return failures;
 }

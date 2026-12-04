@@ -60,7 +60,7 @@ int maruko_audio_output_init(MarukoAudioOutput *ao,
 static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 	int *out_socket, struct sockaddr_storage *out_dst, socklen_t *out_len)
 {
-	uint32_t gen;
+	uint32_t gen, gen_after;
 
 	if (!ao || !ao->video_output)
 		return -1;
@@ -100,9 +100,11 @@ static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 		}
 	}
 
-	gen = __atomic_load_n(&ao->video_output->transport_gen,
+	/* Cache only a consistent read: no writer active and none finished
+	 * in between.  A torn read is still used, uncached, for this send. */
+	gen_after = __atomic_load_n(&ao->video_output->transport_gen,
 		__ATOMIC_ACQUIRE);
-	if (!(gen & 1)) {
+	if (gen_after == gen && !(gen & 1)) {
 		ao->cached_socket = *out_socket;
 		ao->cached_dst    = *out_dst;
 		ao->cached_dst_len = *out_len;
@@ -176,33 +178,6 @@ int maruko_audio_output_send_rtp(MarukoAudioOutput *ao, const uint8_t *data,
 	return 0;
 }
 
-void maruko_audio_rtp_init(MarukoAudioState *st)
-{
-	st->rtp.seq       = (uint16_t)(rand() & 0xFFFF);
-	st->rtp.timestamp = (uint32_t)rand();
-	st->rtp.ssrc      = ((uint32_t)rand() << 16) ^
-		(uint32_t)rand() ^ 0xA0D1DEAD;
-	/* Static RFC 3551 PTs at their native rate, dynamic PTs otherwise. */
-	switch (st->codec_type) {
-	case AUDIO_CODEC_TYPE_G711U:
-		st->rtp.payload_type = (st->sample_rate == 8000) ? 0 : 112;
-		break;
-	case AUDIO_CODEC_TYPE_G711A:
-		st->rtp.payload_type = (st->sample_rate == 8000) ? 8 : 113;
-		break;
-	case AUDIO_CODEC_TYPE_OPUS:
-		st->rtp.payload_type = 98;
-		break;
-	default:
-		st->rtp.payload_type = (st->sample_rate == 44100) ? 11 : 110;
-		break;
-	}
-	/* Opus runs a 48 kHz nominal RTP clock (RFC 7587 §4.2). */
-	st->rtp_frame_ticks = (st->codec_type == AUDIO_CODEC_TYPE_OPUS)
-		? (AUDIO_CODEC_OPUS_RTP_CLOCK_HZ / 50)
-		: (st->sample_rate / 50);
-}
-
 /* ── Capture / encode threads ─────────────────────────────────────────── */
 
 static void *capture_fn(void *arg)
@@ -235,7 +210,7 @@ static void *capture_fn(void *arg)
 	return NULL;
 }
 
-void *maruko_audio_encode_fn(void *arg)
+static void *encode_fn(void *arg)
 {
 	MarukoAudioState *st = arg;
 	uint8_t enc_buf[4096];
@@ -321,15 +296,9 @@ void *maruko_audio_encode_fn(void *arg)
 			data = enc_buf;
 		} else if (len > 0 && st->codec_type == AUDIO_CODEC_TYPE_RAW) {
 			/* RFC 3551: L16 in network byte order. */
-			size_t pairs = (len & ~(size_t)1) / 2;
-			if (pairs > sizeof(enc_buf) / 2)
-				pairs = sizeof(enc_buf) / 2;
-			for (size_t i = 0; i < pairs; i++) {
-				enc_buf[2 * i]     = data[2 * i + 1];
-				enc_buf[2 * i + 1] = data[2 * i];
-			}
+			len  = audio_codec_l16_to_be(data, len, enc_buf,
+				sizeof(enc_buf));
 			data = enc_buf;
-			len  = pairs * 2;
 		}
 
 		if (len > 0 && !st->stream_disabled)
@@ -434,7 +403,7 @@ static int start_threads(MarukoAudioState *st)
 				"(run as root?)\n");
 	}
 
-	if (pthread_create(&st->encode_thread, NULL, maruko_audio_encode_fn, st) != 0) {
+	if (pthread_create(&st->encode_thread, NULL, encode_fn, st) != 0) {
 		fprintf(stderr, "[audio] encode thread create failed\n");
 		st->running = 0;
 		audio_ring_wake(&st->cap_ring);
@@ -498,7 +467,8 @@ int maruko_audio_init(MarukoAudioState *state, const MarukoBackendConfig *cfg,
 		goto fail;
 	}
 
-	maruko_audio_rtp_init(state);
+	audio_codec_rtp_setup(&state->rtp, state->codec_type,
+		state->sample_rate, &state->rtp_frame_ticks);
 
 	if (!state->stream_disabled &&
 	    output->transport == VENC_OUTPUT_URI_UDP &&
@@ -510,13 +480,15 @@ int maruko_audio_init(MarukoAudioState *state, const MarukoBackendConfig *cfg,
 		goto fail;
 
 	if (state->verbose) {
+		uint16_t port = maruko_audio_output_port(&state->output);
+
 		if (state->stream_disabled) {
 			printf("[audio] Initialized: %s @ %u Hz, %u ch, record-only (no stream)\n",
 				cfg->audio.codec, state->sample_rate, state->channels);
-		} else if (maruko_audio_output_port(&state->output) != 0) {
+		} else if (port != 0) {
 			printf("[audio] Initialized: %s @ %u Hz, %u ch, port %u\n",
 				cfg->audio.codec, state->sample_rate, state->channels,
-				maruko_audio_output_port(&state->output));
+				port);
 		} else {
 			printf("[audio] Initialized: %s @ %u Hz, %u ch, shared output transport\n",
 				cfg->audio.codec, state->sample_rate, state->channels);

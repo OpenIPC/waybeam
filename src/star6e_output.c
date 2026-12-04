@@ -284,7 +284,7 @@ static int resolve_audio_target(const Star6eAudioOutput *audio_output,
 static int resolve_cached_audio_target(Star6eAudioOutput *ao,
 	Star6eAudioSendTarget *target)
 {
-	uint32_t gen;
+	uint32_t gen, gen_after;
 
 	if (!ao || !target || !ao->video_output)
 		return -1;
@@ -299,10 +299,11 @@ static int resolve_cached_audio_target(Star6eAudioOutput *ao,
 	if (resolve_audio_target(ao, target) != 0)
 		return -1;
 
-	/* Only cache if the generation is stable (even = no write in progress)
-	 * and unchanged since we started reading */
-	gen = __atomic_load_n(&ao->video_output->transport_gen, __ATOMIC_ACQUIRE);
-	if (!(gen & 1)) {
+	/* Cache only a consistent read: no writer active and none finished
+	 * in between.  A torn read is still used, uncached, for this send. */
+	gen_after = __atomic_load_n(&ao->video_output->transport_gen,
+		__ATOMIC_ACQUIRE);
+	if (gen_after == gen && !(gen & 1)) {
 		ao->cached_target = *target;
 		ao->cached_gen = gen;
 		ao->cache_valid = 1;
