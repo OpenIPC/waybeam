@@ -1,6 +1,7 @@
 #ifndef OUTPUT_SOCKET_H
 #define OUTPUT_SOCKET_H
 
+#include "rtp_sidecar.h"
 #include "venc_config.h"
 #include "venc_frame_ring.h"
 
@@ -261,5 +262,14 @@ void venc_pressure_observe(VencPressureCache *cache,
 	const venc_frame_ring_t *ring, VencOutputUriType transport,
 	int socket_handle, OutputSocketQueue *queue,
 	const uint32_t *socket_drops, const uint32_t *socket_writes);
+
+/* Fill the sidecar TRANSPORT_INFO trailer from the cache, on the thread that
+ * runs venc_pressure_observe().  Returns `out`, or NULL when the output has
+ * no fill source (no ring, no open udp:// / unix:// socket), so the trailer
+ * is omitted. */
+const RtpSidecarTransportInfo *venc_pressure_transport_info(
+	const VencPressureCache *cache, const venc_frame_ring_t *ring,
+	VencOutputUriType transport, int socket_handle,
+	RtpSidecarTransportInfo *out);
 
 #endif /* OUTPUT_SOCKET_H */

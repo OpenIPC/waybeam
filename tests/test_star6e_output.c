@@ -1138,6 +1138,22 @@ static int test_star6e_output_backpressure_hysteresis(void)
 		CHECK("bp udp init", star6e_output_init(&udp_out, &setup) == 0);
 		star6e_output_observe_pressure(&udp_out);
 		CHECK("bp udp in_pressure", udp_out.pressure.in_pressure == 0);
+		{
+			RtpSidecarTransportInfo ti;
+
+			udp_out.pressure.last_fill_pct = 42;
+			udp_out.pressure.last_full_drops = 7;
+			udp_out.pressure.last_writes = 9;
+			CHECK("bp trailer from the cache",
+				venc_pressure_transport_info(&udp_out.pressure,
+					NULL, udp_out.transport,
+					udp_out.socket_handle, &ti) == &ti &&
+				ti.fill_pct == 42 && ti.transport_drops == 7 &&
+				ti.packets_sent == 9);
+			CHECK("bp no fill source, no trailer",
+				venc_pressure_transport_info(&udp_out.pressure,
+					NULL, udp_out.transport, -1, &ti) == NULL);
+		}
 		star6e_output_teardown(&udp_out);
 		if (recv_fd >= 0)
 			close(recv_fd);

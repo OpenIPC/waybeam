@@ -520,6 +520,13 @@ int output_socket_get_fill_pct(int socket_handle,
 	return 0;
 }
 
+static int pressure_socket_source(VencOutputUriType transport,
+	int socket_handle)
+{
+	return (transport == VENC_OUTPUT_URI_UNIX ||
+		transport == VENC_OUTPUT_URI_UDP) && socket_handle >= 0;
+}
+
 void venc_pressure_observe(VencPressureCache *cache,
 	const venc_frame_ring_t *ring, VencOutputUriType transport,
 	int socket_handle, OutputSocketQueue *queue,
@@ -543,8 +550,7 @@ void venc_pressure_observe(VencPressureCache *cache,
 			oversize_drops = (uint32_t)fill.oversize_drops;
 			have_fill = 1;
 		}
-	} else if ((transport == VENC_OUTPUT_URI_UNIX ||
-	            transport == VENC_OUTPUT_URI_UDP) && socket_handle >= 0) {
+	} else if (pressure_socket_source(transport, socket_handle)) {
 		if (output_socket_get_fill_pct(socket_handle, queue,
 		    &fill_pct) == 0) {
 			full_drops = __atomic_load_n(socket_drops, __ATOMIC_RELAXED);
@@ -566,4 +572,23 @@ void venc_pressure_observe(VencPressureCache *cache,
 	__atomic_store_n(&cache->last_writes, writes, __ATOMIC_RELAXED);
 	__atomic_store_n(&cache->last_oversize_drops, oversize_drops,
 		__ATOMIC_RELAXED);
+}
+
+const RtpSidecarTransportInfo *venc_pressure_transport_info(
+	const VencPressureCache *cache, const venc_frame_ring_t *ring,
+	VencOutputUriType transport, int socket_handle,
+	RtpSidecarTransportInfo *out)
+{
+	if (!cache || !out ||
+	    (!ring && !pressure_socket_source(transport, socket_handle)))
+		return NULL;
+	memset(out, 0, sizeof(*out));
+	out->fill_pct = cache->last_fill_pct;
+	out->in_pressure = cache->in_pressure ? 1 : 0;
+	out->pressure_drops = cache->pressure_drops;
+	/* Socket transports: congestion drops / successful sends from the
+	 * batch flush; frame-shm: the ring's lifetime counters. */
+	out->transport_drops = cache->last_full_drops;
+	out->packets_sent = cache->last_writes;
+	return out;
 }

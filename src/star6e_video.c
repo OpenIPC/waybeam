@@ -114,11 +114,8 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 		uint64_t ready_us = 0;
 		uint64_t capture_us = 0;
 
-		if (state->sidecar.fd >= 0) {
-			rtp_sidecar_poll(&state->sidecar);
-			sidecar_active =
-				rtp_sidecar_is_subscribed(&state->sidecar);
-		}
+		rtp_sidecar_poll(&state->sidecar);
+		sidecar_active = rtp_sidecar_is_subscribed(&state->sidecar);
 		if (sidecar_active) {
 			frame_rtp_ts = state->rtp_state.timestamp;
 			seq_before = state->rtp_state.seq;
@@ -137,31 +134,13 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 
 		if (sidecar_active) {
 			RtpSidecarTransportInfo tinfo;
-			const RtpSidecarTransportInfo *tinfo_ptr = NULL;
-
-			/* Producer thread already populated output->last_*
-			 * fields and the in_pressure / pressure_drops state
-			 * inside star6e_output_observe_pressure() at the top
-			 * of the frame.  Read those instead of re-querying —
-			 * one SIOCOUTQ ioctl / ring-fill load per frame
-			 * instead of two.  Same thread, no atomic load
-			 * needed. */
-			if (output->frame_ring ||
-			    ((output->transport == VENC_OUTPUT_URI_UNIX ||
-			      output->transport == VENC_OUTPUT_URI_UDP) &&
-			     output->socket_handle >= 0)) {
-				memset(&tinfo, 0, sizeof(tinfo));
-				tinfo.fill_pct = output->pressure.last_fill_pct;
-				tinfo.in_pressure = output->pressure.in_pressure ? 1 : 0;
-				tinfo.pressure_drops = output->pressure.pressure_drops;
-				/* For socket transports these carry the
-				 * congestion drops / successful sends counted
-				 * in the batch flush; for the frame-shm ring
-				 * they carry the ring's lifetime counters. */
-				tinfo.transport_drops = output->pressure.last_full_drops;
-				tinfo.packets_sent = output->pressure.last_writes;
-				tinfo_ptr = &tinfo;
-			}
+			/* Read the cache star6e_output_observe_pressure() filled
+			 * at the top of the frame (output->pressure.last_*): one
+			 * SIOCOUTQ ioctl / ring-fill load per frame, not two. */
+			const RtpSidecarTransportInfo *tinfo_ptr =
+				venc_pressure_transport_info(&output->pressure,
+					output->frame_ring, output->transport,
+					output->socket_handle, &tinfo);
 
 			rtp_sidecar_send_frame_detect(&state->sidecar,
 				state->rtp_state.ssrc, frame_rtp_ts,

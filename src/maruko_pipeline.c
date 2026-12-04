@@ -4933,20 +4933,10 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 
 		/* Producer already cached fill_pct + lifetime stats inside
 		 * maruko_output_observe_pressure() above — read the cache
-		 * instead of re-querying.  One SIOCOUTQ ioctl / ring-fill
-		 * load per frame, not two. */
-		if (ctx->output.frame_ring ||
-		    ((ctx->output.transport == VENC_OUTPUT_URI_UNIX ||
-		      ctx->output.transport == VENC_OUTPUT_URI_UDP) &&
-		     ctx->output.socket_handle >= 0)) {
-			memset(&tinfo, 0, sizeof(tinfo));
-			tinfo.fill_pct = ctx->output.pressure.last_fill_pct;
-			tinfo.in_pressure = ctx->output.pressure.in_pressure ? 1 : 0;
-			tinfo.pressure_drops = ctx->output.pressure.pressure_drops;
-			tinfo.transport_drops = ctx->output.pressure.last_full_drops;
-			tinfo.packets_sent = ctx->output.pressure.last_writes;
-			tinfo_ptr = &tinfo;
-		}
+		 * instead of re-querying. */
+		tinfo_ptr = venc_pressure_transport_info(&ctx->output.pressure,
+			ctx->output.frame_ring, ctx->output.transport,
+			ctx->output.socket_handle, &tinfo);
 		if (vcfg && vcfg->detect.enabled) {
 			MarukoDetectSnapshot snap;
 			if (maruko_ipu_yolo_snapshot(ctx, &snap)) {
