@@ -8,11 +8,6 @@
 
 #include <stdint.h>
 
-typedef enum {
-	MARUKO_STREAM_COMPACT = 0,
-	MARUKO_STREAM_RTP = 1,
-} MarukoStreamMode;
-
 /* Subset of VencConfigRecord honoured by the Maruko backend.
  * Phase 6 lights up "mirror" (chn 0 → TS) and "dual" (chn 1 → TS) on top
  * of the existing "dual-stream" (chn 1 → UDP) and "off" modes.  Audio mux
@@ -40,14 +35,12 @@ typedef struct {
 	uint32_t venc_max_rate;      /* video0.bitrate: the wire total */
 	uint32_t venc_gop_size;
 	double venc_gop_seconds;
-	uint16_t max_frame_size;
 	uint16_t rtp_payload_size;
 	bool fec;                    /* outgoing.fec at startup */
 	VencOutputUri output_uri;
 	uint16_t sidecar_port;
 	PAYLOAD_TYPE_E rc_codec;
 	int rc_mode;
-	MarukoStreamMode stream_mode;
 	MI_SNR_PAD_ID_e forced_sensor_pad;
 	int forced_sensor_mode;
 	/* Configured isp.sensorBin path; resolved (with sensor-name fallback)
@@ -57,8 +50,6 @@ typedef struct {
 	int vpe_level_3dnr;
 	SensorUnlockConfig sensor_unlock;
 	int oc_level;
-	uint16_t scene_threshold;
-	uint8_t scene_holdoff;
 	/* IntraRefresh (GDR-style rolling stripe) — applied to ch0 after
 	 * StartRecvPic.  Mirror of VencConfig::video0.intra_refresh_{mode,lines,qp}.
 	 * Mode is parsed in pipeline; carry the raw string for traceability. */

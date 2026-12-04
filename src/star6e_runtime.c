@@ -1,16 +1,12 @@
 #include "star6e_runtime.h"
-#include "star6e_luma_tap.h"
 
-#include "attitude_est.h"
 #include "audio_codec.h"
 #include "debug_osd.h"
 #include "detect_wire.h"
 #include "idr_rate_limit.h"
 #include "imu_bmi270.h"
-#include "imu_ring.h"
 #include "star6e_framing_host.h"
 #include "pipeline_common.h"
-#include "scene_detector.h"
 #include "sdk_quiet.h"
 #include "star6e_controls.h"
 #include "star6e_cus3a.h"
@@ -83,212 +79,7 @@ static volatile sig_atomic_t g_running = 1;
 static volatile sig_atomic_t g_signal_count = 0;
 static struct timespec g_imu_verbose_last = {0};
 
-/* ── Attitude export (sidecar ATTITUDE trailer) ───────────────────────────
- *
- * The frame loop has just called imu_drain(), so the pipeline's IMU ring
- * holds everything up to "now". Feed the new samples into the
- * complementary filter and snapshot the attitude for this frame's sidecar
- * trailer. File-scope state is fine here: the Star6E respawn path is a
- * full re-exec (fresh process), and only the frame thread touches it. */
-static AttitudeEst g_att_est;
-static int g_att_inited;
-static struct timespec g_att_cursor;   /* last consumed sample timestamp */
-static AttitudeAxisMap g_att_map;      /* sensor→camera signed permutation */
-
-/* Live snapshot for /api/v1/attitude (HTTP thread reads, frame thread
- * writes) and the level-trim calibration accumulator (HTTP thread arms,
- * frame thread fills, HTTP thread consumes). */
-static pthread_mutex_t g_att_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct {
-	int valid, settled;
-	float roll_deg, pitch_deg, yaw_deg;
-} g_att_snap;
-enum { ATT_CAL_IDLE = 0, ATT_CAL_PENDING, ATT_CAL_DONE };
-#define ATT_CAL_SAMPLES     256u  /* early-complete target (~1.3 s @200 Hz) */
-#define ATT_CAL_MIN_SAMPLES  32u  /* enough to average even at low IMU ODR */
-static struct {
-	int state;
-	float sx, sy, sz;   /* raw sensor-frame accel sums */
-	uint32_t n;
-} g_att_cal;
-
-static int16_t att_clamp16(int v)
-{
-	if (v > 32767) return 32767;
-	if (v < -32768) return -32768;
-	return (int16_t)v;
-}
-
-static const RtpSidecarAttitudeInfo *attitude_frame_update(
-	const VencConfig *vcfg, RtpSidecarAttitudeInfo *out)
-{
-	ImuRing *ring = star6e_pipeline_imu_ring();
-	struct timespec now;
-
-	if (!ring)
-		return NULL;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	if (!g_att_inited) {
-		attitude_est_init(&g_att_est, 0.0f);
-		if (attitude_axis_map_init(&g_att_map,
-		                           vcfg->attitude.axis_fwd,
-		                           vcfg->attitude.axis_down,
-		                           vcfg->attitude.trim_roll_deg,
-		                           vcfg->attitude.trim_pitch_deg) != 0)
-			fprintf(stderr, "attitude: invalid axisFwd/axisDown "
-			        "(\"%s\"/\"%s\") — using identity\n",
-			        vcfg->attitude.axis_fwd,
-			        vcfg->attitude.axis_down);
-		g_att_cursor = now;
-		g_att_inited = 1;
-	}
-
-	ImuRingSample s[256];
-	uint32_t n = imu_ring_read_range(ring, g_att_cursor, now, s, 256);
-	for (uint32_t i = 0; i < n; i++) {
-		uint64_t ts_us = (uint64_t)s[i].ts.tv_sec * 1000000ULL +
-		                 (uint64_t)s[i].ts.tv_nsec / 1000ULL;
-		float g[3], a[3];
-		attitude_axis_map_apply(&g_att_map,
-			s[i].gyro_x, s[i].gyro_y, s[i].gyro_z, g);
-		attitude_axis_map_apply(&g_att_map,
-			s[i].accel_x, s[i].accel_y, s[i].accel_z, a);
-		attitude_est_update(&g_att_est,
-			g[0], g[1], g[2], a[0], a[1], a[2], ts_us);
-	}
-	if (n > 0) {
-		pthread_mutex_lock(&g_att_lock);
-		if (g_att_cal.state == ATT_CAL_PENDING) {
-			for (uint32_t i = 0; i < n &&
-			     g_att_cal.n < ATT_CAL_SAMPLES; i++) {
-				g_att_cal.sx += s[i].accel_x;
-				g_att_cal.sy += s[i].accel_y;
-				g_att_cal.sz += s[i].accel_z;
-				g_att_cal.n++;
-			}
-			if (g_att_cal.n >= ATT_CAL_SAMPLES)
-				g_att_cal.state = ATT_CAL_DONE;
-		}
-		pthread_mutex_unlock(&g_att_lock);
-	}
-	if (n > 0) {
-		/* Advance past the newest consumed sample; read_range is
-		 * inclusive and attitude_est_update drops dt<=0 duplicates,
-		 * so a 1 ns bump avoids re-feeding the boundary sample. */
-		g_att_cursor = s[n - 1].ts;
-		g_att_cursor.tv_nsec++;
-		if (g_att_cursor.tv_nsec >= 1000000000L) {
-			g_att_cursor.tv_nsec = 0;
-			g_att_cursor.tv_sec++;
-		}
-	}
-
-	if (!attitude_est_healthy(&g_att_est))
-		return NULL;   /* no gravity reference yet, or state went
-		                * non-finite — emit no trailer rather than a
-		                * false-valid level attitude */
-
-	int roll = attitude_est_roll_cdeg(&g_att_est);
-	int pitch = attitude_est_pitch_cdeg(&g_att_est);
-	int yaw = attitude_est_yaw_cdeg(&g_att_est);
-
-	/* Mount rotation about the camera axis, then sign trims. */
-	switch (vcfg->attitude.mount_deg) {
-	case 90:  { int t = roll; roll = pitch; pitch = -t; } break;
-	case 180: roll = -roll; pitch = -pitch; break;
-	case 270: { int t = roll; roll = -pitch; pitch = t; } break;
-	default: break;
-	}
-	if (vcfg->attitude.invert_roll)  roll = -roll;
-	if (vcfg->attitude.invert_pitch) pitch = -pitch;
-
-	long age_ms = (now.tv_sec - g_att_cursor.tv_sec) * 1000L +
-	              (now.tv_nsec - g_att_cursor.tv_nsec) / 1000000L;
-	if (age_ms < 0) age_ms = 0;
-	if (age_ms > 65535) age_ms = 65535;
-
-	out->roll_cdeg  = att_clamp16(roll);
-	out->pitch_cdeg = att_clamp16(pitch);
-	out->yaw_cdeg   = att_clamp16(yaw);
-	out->status     = RTP_SIDECAR_ATT_VALID |
-	                  (attitude_est_settled(&g_att_est)
-	                   ? RTP_SIDECAR_ATT_SETTLED : 0);
-	out->imu_age_ms = (uint16_t)age_ms;
-
-	pthread_mutex_lock(&g_att_lock);
-	g_att_snap.valid = 1;
-	g_att_snap.settled = attitude_est_settled(&g_att_est);
-	g_att_snap.roll_deg  = (float)roll  * 0.1f;
-	g_att_snap.pitch_deg = (float)pitch * 0.1f;
-	g_att_snap.yaw_deg   = (float)yaw   * 0.1f;
-	pthread_mutex_unlock(&g_att_lock);
-	return out;
-}
-
-/* ── Attitude HTTP hooks (called from the httpd thread) ─────────────────── */
-
-/* Live attitude as malloc'd JSON for GET /api/v1/attitude. */
-char *star6e_attitude_query(void)
-{
-	char *buf = malloc(192);
-	if (!buf)
-		return NULL;
-	pthread_mutex_lock(&g_att_lock);
-	if (!g_att_snap.valid) {
-		snprintf(buf, 192, "{\"valid\":false}");
-	} else {
-		snprintf(buf, 192,
-			"{\"valid\":true,\"settled\":%s,"
-			"\"rollDeg\":%.1f,\"pitchDeg\":%.1f,\"yawDeg\":%.1f}",
-			g_att_snap.settled ? "true" : "false",
-			(double)g_att_snap.roll_deg,
-			(double)g_att_snap.pitch_deg,
-			(double)g_att_snap.yaw_deg);
-	}
-	pthread_mutex_unlock(&g_att_lock);
-	return buf;
-}
-
-/* Level-trim calibration: arm the accumulator, wait for the frame loop
- * to fill it, solve the boresight trims. Completes early once
- * ATT_CAL_SAMPLES are in (~1.3 s @200 Hz); on the ≤2 s window it accepts
- * whatever arrived as long as ≥ ATT_CAL_MIN_SAMPLES — so calibration works
- * at any IMU ODR instead of always timing out below ~85 Hz. Blocking;
- * returns 0 on success, -1 on too few samples (attitude/IMU not running)
- * or an implausible gravity magnitude (device moving / free-fall). */
-int star6e_attitude_calibrate_level(const VencConfig *vcfg,
-	float *roll_deg, float *pitch_deg)
-{
-	float ax, ay, az;
-	uint32_t cnt;
-	int done = 0;
-
-	pthread_mutex_lock(&g_att_lock);
-	memset(&g_att_cal, 0, sizeof(g_att_cal));
-	g_att_cal.state = ATT_CAL_PENDING;
-	pthread_mutex_unlock(&g_att_lock);
-
-	for (int i = 0; i < 40 && !done; i++) {   /* ≤2 s window */
-		usleep(50 * 1000);
-		pthread_mutex_lock(&g_att_lock);
-		done = (g_att_cal.state == ATT_CAL_DONE);
-		pthread_mutex_unlock(&g_att_lock);
-	}
-
-	pthread_mutex_lock(&g_att_lock);
-	cnt = g_att_cal.n;
-	ax = g_att_cal.sx; ay = g_att_cal.sy; az = g_att_cal.sz;
-	g_att_cal.state = ATT_CAL_IDLE;
-	pthread_mutex_unlock(&g_att_lock);
-
-	if (cnt < ATT_CAL_MIN_SAMPLES)
-		return -1;
-	return attitude_axis_map_solve_trims(vcfg->attitude.axis_fwd,
-		vcfg->attitude.axis_down, ax / (float)cnt, ay / (float)cnt,
-		az / (float)cnt, roll_deg, pitch_deg);
-}
-
-/* ── Scene-detector stream decoders ───────────────────────────────────── */
+/* ── Encoded-frame decoders ───────────────────────────────────────────── */
 
 static uint32_t star6e_scene_frame_size(const MI_VENC_Stream_t *s)
 {
@@ -397,7 +188,7 @@ static void star6e_service_ring_low_water(Star6eOutput *output);
 static void star6e_report_frame_gate_setup(FrameGateSetupStatus st,
 	const FrameGate *g, uint32_t slot_count);
 
-/* Scene-detector IDR: goes through the shared 100 ms limiter, and a
+/* output.request_idr: goes through the shared 100 ms limiter, and a
  * coalesced request is not an error — another is already in flight.
  * Mirrors maruko_scene_request_idr(). */
 static void star6e_scene_request_idr(void *ctx)
@@ -416,7 +207,7 @@ typedef struct {
 	int system_initialized;
 	int httpd_started;
 	int pipeline_started;
-	SceneDetector scene;
+	uint16_t frames_since_idr;  /* sidecar ENC_INFO; reset on IDR */
 	PipelineRateWatch rate_watch;
 	/* Configured base size this pipeline started with — used at reinit to
 	 * detect a video0.size change (the only config field that crosses a
@@ -900,8 +691,7 @@ static int runtime_request_idr(void)
 /* Start the supervisory AE limit enforcer.  This is the sole AE path on
  * Star6E: the ISP firmware/bin AE does convergence and this thread re-asserts
  * the user's gain/shutter min/max on the exposure limit each tick.  The
- * historical aeEngine=custom userspace governor was retired — both engine
- * values now run this same enforcer (see start_ae_enforcer's caller). */
+ * historical aeEngine=custom userspace governor was retired. */
 static void start_ae_enforcer(const Star6ePipelineState *ps,
 	const VencConfig *vcfg)
 {
@@ -1107,7 +897,7 @@ static void *dual_rec_thread_fn(void *arg)
 					 * knob for inter-frame-coded video. */
 					(void)star6e_video_send_frame(&d->video,
 						&d->output, &stream, 1, 0, NULL,
-						NULL, NULL, 0);
+						NULL, 0);
 					/* ch1 can be its own frame-shm ring;
 					 * measure it here or it publishes a
 					 * health marker over a low-water
@@ -1221,13 +1011,11 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	mirror_record_locks_init(ps);
 	star6e_controls_bind(ps, vcfg);
 	star6e_iq_init();
-	venc_api_register(vcfg, "star6e", star6e_controls_callbacks(),
-		ps->luma_tap);
+	venc_api_register(vcfg, "star6e", star6e_controls_callbacks());
 	venc_api_set_record_status_fn(record_status_callback);
 	venc_api_set_record_http_control_supported(true);
 
-	scene_init(&ctx->scene, ctx->vcfg.video0.scene_threshold,
-		ctx->vcfg.video0.scene_holdoff);
+	ctx->frames_since_idr = 0;
 
 	/* AE runs in ONE mode on Star6E: the SDK firmware/bin AE converges and
 	 * the supervisory thread enforces the gain/shutter limits beside it.  The
@@ -1264,11 +1052,10 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	}
 
 	/* Let a malformed access unit re-establish the reference chain
-	 * locally, on whatever transport is configured.  Same rate-limited
-	 * primitive the scene detector uses, so both producers of forced IDRs
-	 * coalesce through one 100 ms window.  Set here rather than in the
-	 * pipeline because the callback is runtime-local, and after
-	 * star6e_output_init(), whose reset would clear it. */
+	 * locally, on whatever transport is configured.  Rate-limited, so
+	 * forced IDRs coalesce through one 100 ms window.  Set here rather
+	 * than in the pipeline because the callback is runtime-local, and
+	 * after star6e_output_init(), whose reset would clear it. */
 	ps->output.request_idr = star6e_scene_request_idr;
 	ps->output.idr_ctx = &ps->venc_channel;
 
@@ -1347,15 +1134,13 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 		    ps->dual->server[0]) {
 			Star6eOutputSetup ds_setup;
 			if (star6e_output_prepare(&ds_setup, ps->dual->server,
-			    vcfg->outgoing.stream_mode,
 			    vcfg->outgoing.connected_udp) == 0) {
 				ds_setup.allow_unix_encoder_stall =
 					vcfg->outgoing.allow_unix_encoder_stall ? 1 : 0;
 				if (star6e_output_init(&ps->dual->output,
 				    &ds_setup) == 0) {
 					star6e_video_init(&ps->dual->video, vcfg,
-						ps->sensor.mode.maxFps,
-						&ps->dual->output);
+						ps->sensor.mode.maxFps);
 					printf("> Dual-stream: ch1 → %s\n",
 						ps->dual->server);
 				}
@@ -1781,10 +1566,8 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		uint8_t is_idr = star6e_scene_is_idr(&stream);
 
 		g_osd_enc_bytes += frame_size;
-
-		scene_update(&ctx->scene, frame_size, is_idr,
-			star6e_scene_request_idr, &ps->venc_channel);
-		scene_fill_sidecar(&ctx->scene, &enc_info);
+		rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
+			frame_size, is_idr);
 		pipeline_common_rate_watch(&ctx->rate_watch, vcfg,
 			frame_size, wb_monotonic_us());
 
@@ -1796,16 +1579,6 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		 * break the H.265 reference chain (see HISTORY 0.9.2). */
 		if (rtp_sidecar_is_subscribed(&ps->video.sidecar))
 			star6e_output_observe_pressure(&ps->output);
-
-		/* Attitude: runs whenever configured (a few µs/frame + the
-		 * IMU ring mutex) — no subscription gate, so the WebUI live
-		 * readout and the level-trim calibration work standalone.
-		 * The trailer itself still only reaches the wire when a
-		 * sidecar subscriber is live (send fans out to live slots). */
-		RtpSidecarAttitudeInfo att_info;
-		const RtpSidecarAttitudeInfo *att_ptr = NULL;
-		if (vcfg->attitude.enabled && ps->imu)
-			att_ptr = attitude_frame_update(vcfg, &att_info);
 
 		/* Detection: serialise the latest IPU snapshot into a DETECT
 		 * trailer, but only when detection is active AND a sidecar
@@ -1840,7 +1613,7 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 
 		(void)star6e_video_send_frame(&ps->video, &ps->output, &stream,
 			ps->output_enabled, vcfg->system.verbose, &enc_info,
-			att_ptr, detect_ptr, detect_len);
+			detect_ptr, detect_len);
 
 		/* frame-shm ring low-water measurement.  Runs unconditionally
 		 * (no subscription gate — the consumer reads the result from
@@ -2457,8 +2230,6 @@ static void star6e_runner_teardown(void *opaque)
 		venc_httpd_stop();
 		ctx->httpd_started = 0;
 	}
-	star6e_luma_tap_destroy(ctx->ps.luma_tap);
-	ctx->ps.luma_tap = NULL;
 	if (ctx->system_initialized) {
 		MI_SYS_Exit();
 		ctx->system_initialized = 0;

@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.38.0"
+#define VENC_CONTRACT_VERSION "0.44.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -50,10 +50,9 @@ typedef struct {
 	char *(*query_iq_info)(void);
 	/* IQ set: param name + value string. Returns 0 on success, -1 on error. */
 	int (*apply_iq_param)(const char *param, const char *value);
-	/* Live-update the RTP/compact max packet payload size in bytes.
-	 * The validator caps requests at VENC_OUTPUT_PAYLOAD_CEILING_BYTES
-	 * and SHM ring slots are sized to that ceiling at startup, so any
-	 * value reaching the callback fits every transport — backends do
+	/* Live-update the RTP max packet payload size in bytes.
+	 * The validator caps requests at VENC_OUTPUT_PAYLOAD_CEILING_BYTES,
+	 * so any value reaching the callback fits every transport — backends do
 	 * not need to reject size-based requests. Returns 0 on success,
 	 * -1 if the backend has no live state to mutate. */
 	int (*apply_max_payload_size)(uint16_t size);
@@ -71,7 +70,7 @@ typedef struct {
 	/* Output transport observability snapshot.  Returns malloc'd JSON
 	 * string (caller frees) describing output queue fill, lifetime
 	 * delivery counters, and backpressure state.  The JSON includes a
-	 * "transport" discriminator field ("shm" | "udp" | "unix") so
+	 * "transport" discriminator field ("frame-shm" | "udp" | "unix") so
 	 * consumers don't have to guess.  Returns NULL only if the
 	 * backend has no observability hook at all. */
 	char *(*query_transport_status)(void);
@@ -114,15 +113,6 @@ typedef struct {
 	 * HW rebind.  Returns 0 on success, -1 if framing!=stab-fill.  NULL when
 	 * the backend has no stab path (e.g. Maruko). */
 	int (*apply_pause_stab)(bool paused);
-	/* Live attitude snapshot for GET /api/v1/attitude: malloc'd JSON
-	 * (caller frees), {"valid":false} until the estimator runs. NULL
-	 * when the backend has no attitude path (e.g. Maruko). */
-	char *(*query_attitude)(void);
-	/* Level-pose boresight calibration: blocks ≤3 s averaging accel,
-	 * solves attitude.trimRollDeg/trimPitchDeg. 0 on success, -1 on
-	 * timeout (attitude/IMU not running) or implausible gravity.
-	 * NULL when unsupported. */
-	int (*attitude_calibrate_level)(float *roll_deg, float *pitch_deg);
 	/* Live-swap the offline NPU detector .img without respawning the
 	 * pipeline.  Fired when detect.model_path/model_id/conf_thresh/nms_iou
 	 * change with the net geometry unchanged; the backend re-creates only the
@@ -138,19 +128,17 @@ typedef struct {
 /* Register all API routes with the httpd.
  * cfg points to the live config (read for GET, modified by SET).
  * backend_name is "star6e" or "maruko" (used in /api/v1/version).
- * cb may be NULL (set endpoints will return not_implemented).
- * backend_ctx is passed only to backend-specific route handlers; NULL is
- * valid for backends without such routes. */
+ * cb may be NULL (set endpoints will return not_implemented). */
 int venc_api_register(VencConfig *cfg, const char *backend_name,
-	const VencApplyCallbacks *cb, void *backend_ctx);
+	const VencApplyCallbacks *cb);
 
 /* Register the config path so restart-required sets can persist to disk
  * before triggering reinit.  Pass NULL to disable save-on-restart. */
 void venc_api_set_config_path(const char *path);
 
 /* Return 1 if a config field is supported on the named backend.
- * field_key may be canonical (video0.scene_threshold) or an accepted
- * alias (video0.sceneThreshold). */
+ * field_key may be canonical (video0.gop_size) or an accepted
+ * alias (video0.gopSize). */
 int venc_api_field_supported_for_backend(const char *backend_name,
 	const char *field_key);
 
