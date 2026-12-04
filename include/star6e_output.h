@@ -175,7 +175,7 @@ typedef struct {
 	 * losing one costs exactly one frame and must NOT trigger an IDR.
 	 *
 	 * Paced by the shared 100 ms per-channel IDR limiter inside the
-	 * callback, so this coalesces against the scene detector's requests.
+	 * callback, so this coalesces against the other forced-IDR producers.
 	 * NULL disables recovery. */
 	void (*request_idr)(void *ctx);
 	void *idr_ctx;

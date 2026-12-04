@@ -10,7 +10,6 @@
 #include "imu_ring.h"
 #include "star6e_framing_host.h"
 #include "pipeline_common.h"
-#include "scene_detector.h"
 #include "sdk_quiet.h"
 #include "star6e_controls.h"
 #include "star6e_cus3a.h"
@@ -288,7 +287,7 @@ int star6e_attitude_calibrate_level(const VencConfig *vcfg,
 		az / (float)cnt, roll_deg, pitch_deg);
 }
 
-/* ── Scene-detector stream decoders ───────────────────────────────────── */
+/* ── Encoded-frame decoders ───────────────────────────────────────────── */
 
 static uint32_t star6e_scene_frame_size(const MI_VENC_Stream_t *s)
 {
@@ -397,7 +396,7 @@ static void star6e_service_ring_low_water(Star6eOutput *output);
 static void star6e_report_frame_gate_setup(FrameGateSetupStatus st,
 	const FrameGate *g, uint32_t slot_count);
 
-/* Scene-detector IDR: goes through the shared 100 ms limiter, and a
+/* output.request_idr: goes through the shared 100 ms limiter, and a
  * coalesced request is not an error — another is already in flight.
  * Mirrors maruko_scene_request_idr(). */
 static void star6e_scene_request_idr(void *ctx)
@@ -416,7 +415,7 @@ typedef struct {
 	int system_initialized;
 	int httpd_started;
 	int pipeline_started;
-	SceneDetector scene;
+	uint16_t frames_since_idr;  /* sidecar ENC_INFO; reset on IDR */
 	PipelineRateWatch rate_watch;
 	/* Configured base size this pipeline started with — used at reinit to
 	 * detect a video0.size change (the only config field that crosses a
@@ -1225,9 +1224,6 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	venc_api_set_record_status_fn(record_status_callback);
 	venc_api_set_record_http_control_supported(true);
 
-	scene_init(&ctx->scene, ctx->vcfg.video0.scene_threshold,
-		ctx->vcfg.video0.scene_holdoff);
-
 	/* AE runs in ONE mode on Star6E: the SDK firmware/bin AE converges and
 	 * the supervisory thread enforces the gain/shutter limits beside it.  The
 	 * thread needs aeFps>0 for a tick rate. */
@@ -1263,11 +1259,10 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	}
 
 	/* Let a malformed access unit re-establish the reference chain
-	 * locally, on whatever transport is configured.  Same rate-limited
-	 * primitive the scene detector uses, so both producers of forced IDRs
-	 * coalesce through one 100 ms window.  Set here rather than in the
-	 * pipeline because the callback is runtime-local, and after
-	 * star6e_output_init(), whose reset would clear it. */
+	 * locally, on whatever transport is configured.  Rate-limited, so
+	 * forced IDRs coalesce through one 100 ms window.  Set here rather
+	 * than in the pipeline because the callback is runtime-local, and
+	 * after star6e_output_init(), whose reset would clear it. */
 	ps->output.request_idr = star6e_scene_request_idr;
 	ps->output.idr_ctx = &ps->venc_channel;
 
@@ -1779,9 +1774,20 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 
 		g_osd_enc_bytes += frame_size;
 
-		scene_update(&ctx->scene, frame_size, is_idr,
-			star6e_scene_request_idr, &ps->venc_channel);
-		scene_fill_sidecar(&ctx->scene, &enc_info);
+		/* Only what Star6E genuinely knows (as on CV610): size, type
+		 * and frames since the last IDR.  complexity, scene_change,
+		 * qp and gop_state have no producer; idr_inserted stays 0
+		 * because nothing here REQUESTS an IDR per frame (see the
+		 * CV610 fill for why it must not mirror frame_type). */
+		if (is_idr)
+			ctx->frames_since_idr = 0;
+		else if (ctx->frames_since_idr < UINT16_MAX)
+			ctx->frames_since_idr++;
+		memset(&enc_info, 0, sizeof(enc_info));
+		enc_info.frame_size_bytes = frame_size;
+		enc_info.frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR
+			: RTP_SIDECAR_FRAME_P;
+		enc_info.frames_since_idr = ctx->frames_since_idr;
 		pipeline_common_rate_watch(&ctx->rate_watch, vcfg,
 			frame_size, wb_monotonic_us());
 

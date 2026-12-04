@@ -80,8 +80,6 @@ static int test_defaults(void)
 	CHECK("defaults_audio_codec", strcmp(cfg.audio.codec, "opus") == 0);
 	CHECK("defaults_audio_vol", cfg.audio.volume == 80);
 	CHECK("defaults_audio_port", cfg.outgoing.audio_port == 5601);
-	CHECK("defaults_scene_threshold_off", cfg.video0.scene_threshold == 0);
-	CHECK("defaults_scene_holdoff", cfg.video0.scene_holdoff == 2);
 	CHECK("defaults_slice_count_off", cfg.video0.slice_count == 1);
 
 	CHECK("defaults_ref_base_off", cfg.video0.ref_base == 0);
@@ -316,8 +314,10 @@ static int test_load_full_json(void)
 		"    \"gainMin\": 1500, \"shutterMinUs\": 200 },"
 		"  \"image\": { \"mirror\": true, \"flip\": true },"
 		"  \"video0\": { \"codec\": \"h264\", \"rcMode\": \"vbr\", \"fps\": 90,"
-		/* "codec" above is intentionally legacy — parser must silently drop it. */
+		/* "codec" above is intentionally legacy — parser must silently drop it.
+		 * sceneThreshold/sceneHoldoff are retired (0.96.4) — ignored too. */
 		"    \"size\": \"1280x720\", \"bitrate\": 4096, \"gopSize\": 1, \"qpDelta\": -7,"
+		"    \"sceneThreshold\": 150, \"sceneHoldoff\": 3,"
 		"    \"framing\": \"zoom-2x\", \"zoomX\": 0.25, \"zoomY\": 0.75 },"
 		/* streamMode is retired (0.96.3) — parser must ignore it. */
 		"  \"outgoing\": { \"enabled\": true, \"server\": \"udp://10.0.0.1:6000\", \"streamMode\": \"compact\", \"maxPayloadSize\": 1200, \"connectedUdp\": false, \"allowUnixEncoderStall\": true },"
@@ -410,7 +410,6 @@ static int test_load_full_json(void)
 			unlink(p2); free(p2);
 		}
 	}
-	/* scene_threshold/scene_holdoff live in video0 section */
 
 	return failures;
 }
@@ -628,7 +627,6 @@ static int test_roundtrip(void)
 	cfg.video0.bitrate = 12000;
 	cfg.video0.qp_delta = 6;
 	cfg.system.verbose = true;
-	cfg.video0.scene_threshold = 150;
 	strcpy(cfg.video0.framing, "zoom-2x");  /* zoom_pct derived on reload */
 	cfg.video0.zoom_x = 0.25;
 	cfg.video0.zoom_y = 0.75;
@@ -654,7 +652,6 @@ static int test_roundtrip(void)
 	CHECK("roundtrip_bitrate", cfg2.video0.bitrate == 12000);
 	CHECK("roundtrip_qp_delta", cfg2.video0.qp_delta == 6);
 	CHECK("roundtrip_verbose", cfg2.system.verbose == true);
-	CHECK("roundtrip_scene_threshold", cfg2.video0.scene_threshold == 150);
 	CHECK("roundtrip_framing", strcmp(cfg2.video0.framing, "zoom-2x") == 0);
 	CHECK("roundtrip_zoom_pct", cfg2.video0.zoom_pct == 0.5);
 	CHECK("roundtrip_zoom_x", cfg2.video0.zoom_x == 0.25);

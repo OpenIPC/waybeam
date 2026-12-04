@@ -50,8 +50,6 @@ typedef struct {
 	int vpe_level_3dnr;
 	SensorUnlockConfig sensor_unlock;
 	int oc_level;
-	uint16_t scene_threshold;
-	uint8_t scene_holdoff;
 	/* IntraRefresh (GDR-style rolling stripe) — applied to ch0 after
 	 * StartRecvPic.  Mirror of VencConfig::video0.intra_refresh_{mode,lines,qp}.
 	 * Mode is parsed in pipeline; carry the raw string for traceability. */

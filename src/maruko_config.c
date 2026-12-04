@@ -114,8 +114,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 		.dir = (MI_SNR_CustDir_e)vcfg->sensor.unlock_dir,
 	};
 	cfg->oc_level = vcfg->system.overclock_level;
-	cfg->scene_threshold = vcfg->video0.scene_threshold;
-	cfg->scene_holdoff = vcfg->video0.scene_holdoff;
 	snprintf(cfg->intra_refresh_mode, sizeof(cfg->intra_refresh_mode), "%s",
 		vcfg->video0.intra_refresh_mode);
 	cfg->intra_refresh_lines = vcfg->video0.intra_refresh_lines;

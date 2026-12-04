@@ -156,8 +156,6 @@ typedef struct {
 	int qp_delta;              /* relative I/P QP delta, -12..12 */
 	uint32_t min_qp;           /* RC QP floor; 0 = leave the driver default */
 	uint32_t max_qp;           /* RC QP ceiling; 0 = leave the driver default */
-	uint16_t scene_threshold;  /* frame size spike ratio x100 for scene IDR (0=off, 150=1.5x) */
-	uint8_t scene_holdoff;     /* consecutive frames above threshold to trigger */
 	uint32_t slice_count;      /* independent H.265 slices per picture,
 	                            * 1..VENC_SLICE_COUNT_MAX; 1 = split off.
 	                            * >1 enables spatial loss concealment on the

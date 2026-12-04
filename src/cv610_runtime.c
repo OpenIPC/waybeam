@@ -3255,11 +3255,10 @@ static int cv610_run(void *opaque)
 				const RtpSidecarTransportInfo *tinfo_ptr = NULL;
 
 				/* Only what CV610 genuinely knows at this point.
-				 * complexity and scene_change stay 0: both come from
-				 * the shared scene detector, which this backend does
-				 * not compile in.  gop_state stays 0 because
-				 * nothing in this tree ever writes it — no backend
-				 * produces it, so this is not a CV610 gap.  Note the
+				 * complexity, scene_change and gop_state stay 0:
+				 * no backend produces them (the scene detector that
+				 * fed the first two on SigmaStar went in 0.96.4), so
+				 * this is not a CV610 gap.  Note the
 				 * spec reserves no "absent" sentinel for these, so a
 				 * consumer cannot tell a real 0 from an unproduced
 				 * one; see the follow-up on protocols/rtp-sidecar.md. */

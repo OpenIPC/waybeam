@@ -129,7 +129,9 @@ typedef struct {
  * Appended immediately after RtpSidecarFrame when
  * RTP_SIDECAR_FLAG_ENC_INFO is set.
  *
- * Values come from the inline scene detector's per-frame telemetry.
+ * Producers fill frame_size_bytes, frame_type and frames_since_idr;
+ * complexity, scene_change, gop_state and idr_inserted have no producer
+ * since 0.96.4 and are always 0 (kept for wire compatibility).
  */
 typedef struct {
 	uint32_t frame_size_bytes; /* encoded frame bytes                        */

@@ -463,18 +463,6 @@ static int test_field_support_by_backend(void)
 {
 	int failures = 0;
 
-	CHECK("scene_threshold supported star6e",
-		venc_api_field_supported_for_backend("star6e",
-			"video0.scene_threshold") == 1);
-	CHECK("scene_threshold alias supported star6e",
-		venc_api_field_supported_for_backend("star6e",
-			"video0.sceneThreshold") == 1);
-	CHECK("scene_threshold supported maruko",
-		venc_api_field_supported_for_backend("maruko",
-			"video0.scene_threshold") == 1);
-	CHECK("scene_holdoff supported maruko",
-		venc_api_field_supported_for_backend("maruko",
-			"video0.sceneHoldoff") == 1);
 	CHECK("regular field supported maruko",
 		venc_api_field_supported_for_backend("maruko",
 			"video0.bitrate") == 1);
@@ -756,7 +744,7 @@ static int test_cv610_restart_only_mutability(void)
 	memset(&cb, 0, sizeof(cb));
 	cb.apply_fps = test_apply_fps;
 	/* An fps live-set also re-derives the GOP in frames, so the timing
-	 * group needs apply_gop as well (live_group_supported_for_cfg). */
+	 * group needs apply_gop as well (live_group_supported). */
 	cb.apply_gop = test_apply_gop;
 	cb.apply_bitrate = test_apply_bitrate;
 
@@ -1645,6 +1633,18 @@ static int test_restart_set_rejects_legacy_codec_field(void)
 			&status, response, sizeof(response)) == 0);
 	CHECK("removed cap batch status", status == 404);
 	CHECK("removed cap batch applied nothing", cfg.video0.bitrate == 8192);
+
+	/* 0.96.4 removed the scene detector keys, canonical and alias. */
+	CHECK("removed scene rc",
+		apply_set_query_http(&cfg, "star6e", NULL,
+			"video0.scene_threshold=150", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed scene status", status == 404);
+	CHECK("removed scene alias rc",
+		apply_set_query_http(&cfg, "maruko", NULL,
+			"video0.sceneHoldoff=2", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed scene alias status", status == 404);
 
 	return failures;
 }
