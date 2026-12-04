@@ -36,15 +36,21 @@ Post-removal cleanups; one validation change.
   now `*_stream_frame_size` / `*_stream_is_idr` / `*_output_request_idr`);
   Maruko's `maruko_send_frame_rtp()` lost its unused codec argument; and the
   identical Star6E / Maruko transport-pressure observers now share
-  `venc_pressure_observe()` and a `VencPressureCache` in `output_socket.c`;
-  the FEC and audio-destination rules are one `validate_coupled_cfg()`
-  shared by the load and `/api/v1/set` paths.
+  `venc_pressure_observe()` and a `VencPressureCache` in `output_socket.c`,
+  plus one `venc_pressure_transport_info()` that fills the sidecar
+  TRANSPORT_INFO trailer from it; the FEC and audio-destination rules are
+  one `validate_coupled_cfg()` shared by the load and `/api/v1/set` paths.
 - **Tests:** `race_closed_ms_bounded` (frame gate) checked the reader's
   result against a clock loaded before the read, so a reader preempted
   mid-read failed a correct gate (about 1 in 60 runs on a contended CPU).
   It now bounds against the clock loaded after the read. New tests cover
   the `audioPort=0` rule at load (starts, audio forced off) and on
   `/api/v1/set` (409) for every backend.
+
+Closes the 0.96 streamline series (0.96.0-0.96.9): eight removals with no
+consumer — Maruko bench probes, `isp.ae_engine`, packet `shm://`, compact
+stream mode, the scene detector, the attitude estimator, QR scanning and the
+BMI270 IMU — plus Maruko audio as RTP on every transport (0.96.7).
 
 ## [0.96.8] - 2026-12-04
 
