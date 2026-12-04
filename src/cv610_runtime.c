@@ -24,7 +24,6 @@
 #include "timing.h"
 #include "frame_gate.h"
 #include "venc_frame_ring.h"
-#include "venc_ring.h"
 #include "venc_api.h"
 #include "venc_httpd.h"
 #include "venc_respawn.h"
@@ -1446,8 +1445,8 @@ static int cv610_apply_server(const char *uri)
 	 * the generation counter never bumped.  One inet_pton on a stack buffer,
 	 * on an operator-rate path.
 	 *
-	 * Gated on the type: the ring URIs carry no sockaddr, and their own
-	 * validity is checked where they are created. */
+	 * Gated on the type: a frame-shm:// URI carries no sockaddr, and its
+	 * validity is checked where the ring is created. */
 	if ((parsed.type == VENC_OUTPUT_URI_UDP ||
 	     parsed.type == VENC_OUTPUT_URI_UNIX) &&
 	    !output_socket_destination_is_usable(&parsed)) {
@@ -1457,7 +1456,6 @@ static int cv610_apply_server(const char *uri)
 	}
 
 	if (g_cv610_runner->frame_ring ||
-	    parsed.type == VENC_OUTPUT_URI_SHM ||
 	    parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		printf("> Destination %s requires a restart (ring transports are "
 			"created once); committed, respawning\n", uri);
@@ -2571,10 +2569,6 @@ static int cv610_output_start(Cv610RunnerContext *ctx)
 			CV610_FRAME_RING_SLOTS, CV610_FRAME_RING_BYTES);
 		return ctx->frame_ring ? 0 : -1;
 	}
-	if (ctx->output_uri.type == VENC_OUTPUT_URI_SHM) {
-		fprintf(stderr, "ERROR: CV610 packet-shm output is not in the first bring-up slice; use frame-shm://\n");
-		return -1;
-	}
 	/* Non-fatal at STARTUP, deliberately -- and the asymmetry with the live
 	 * retarget path is the point.
 	 *
@@ -3302,7 +3296,7 @@ static int cv610_run(void *opaque)
 					tinfo.in_pressure = ts->in_pressure ? 1 : 0;
 					tinfo.transport_drops = (uint32_t)ts->transport_drops;
 					/* Despite the name this is "frames observed in
-					 * pressure" on every backend — see venc_ring.h;
+					 * pressure" on every backend — see output_socket.h;
 					 * the wire name is kept for ABI stability across
 					 * the v0.9.2 frame-skip rollback and no backend
 					 * has ever dropped for pressure. */

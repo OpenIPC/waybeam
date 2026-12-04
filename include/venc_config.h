@@ -17,12 +17,10 @@ extern "C" {
 
 /* Upper bound on outgoing.max_payload_size in bytes. Validation enforces
  * this in venc_api_validate_loaded_config() and the live `/api/v1/set`
- * path. SHM ring slots are sized at startup to fit
- * VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 (RTP header) so any value in
+ * path. Any value in
  * [VENC_OUTPUT_PAYLOAD_MIN_BYTES, VENC_OUTPUT_PAYLOAD_CEILING_BYTES] can
- * be applied live regardless of the configured starting value, matching
- * UDP / unix:// behavior. Sized for jumbo-frame links such as the
- * Realtek 3993-byte MTU (4000 + 12 RTP + 8 UDP + 20 IP = 4040). */
+ * be applied live regardless of the configured starting value. Sized for
+ * jumbo-frame links such as the Realtek 3993-byte MTU (4000 + 12 RTP + 8 UDP + 20 IP = 4040). */
 #define VENC_OUTPUT_PAYLOAD_CEILING_BYTES 4000
 #define VENC_OUTPUT_PAYLOAD_MIN_BYTES 576
 
@@ -286,7 +284,7 @@ typedef struct {
 typedef struct {
 	bool enabled;
 	char server[VENC_CONFIG_STRING_MAX]; /* "udp://host:port", "unix://name",
-	                                      * or "shm://name" */
+	                                      * or "frame-shm://name" */
 	char stream_mode[16];               /* "rtp" or "compact" */
 	uint16_t max_payload_size;
 	bool fec;                       /* RS parity, protocols/venc-fec.md */
@@ -445,7 +443,6 @@ typedef struct {
 typedef enum {
 	VENC_OUTPUT_URI_UDP = 0,
 	VENC_OUTPUT_URI_UNIX = 1,
-	VENC_OUTPUT_URI_SHM = 2,
 	VENC_OUTPUT_URI_FRAME_SHM = 3,
 } VencOutputUriType;
 

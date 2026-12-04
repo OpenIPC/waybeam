@@ -2393,12 +2393,7 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 
 	star6e_pipeline_set_hw_clocks(pconf->oc_level, vcfg->system.verbose);
 
-	if (star6e_output_is_shm(&state->output) &&
-	    vcfg->outgoing.audio_port == 0) {
-		printf("[audio] Disabled in SHM mode (audioPort=0 has no socket to share)\n");
-	} else {
-		star6e_audio_init(&state->audio, vcfg, &state->output);
-	}
+	star6e_audio_init(&state->audio, vcfg, &state->output);
 
 	/* IMU */
 	if (vcfg->imu.enabled) {

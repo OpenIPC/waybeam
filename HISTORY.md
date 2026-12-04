@@ -1,5 +1,29 @@
 # History
 
+## [0.96.2] - 2026-12-04
+
+0.96 streamline series: the packet `shm://` output is removed.
+
+- **Removed:** the `shm://` RTP-packet ring output (`src/venc_ring.c`,
+  `include/venc_ring.h`), its test (`tests/test_venc_ring.c`), the
+  `tools/shm_consumer_test.c` / `tools/shm_ring_stats.c` tools,
+  `documentation/SHM_HARDENING.md`, every `shm://` branch in the Star6E,
+  Maruko and CV610 output/control/validation paths, the `shm` set of
+  `/api/v1/transport/status` fields and the `shm://` rewrite in
+  `init.d/S95waybeam`. It was a private experiment that fed wfb-air and
+  has no users; `frame-shm://` (the whole-frame ring) is the shared-memory
+  transport and is unchanged.
+- **Kept:** the transport-pressure telemetry. `VENC_PRESSURE_*` and
+  `venc_observe_pressure()` moved to `include/output_socket.h`; the
+  hysteresis test now drives `venc_observe_pressure()` directly and the
+  "always sends under pressure" guard (the 0.9.2 rollback) runs over
+  `unix://`.
+- **Compatibility:** `shm://` is now an unknown scheme: a config file
+  naming it is refused at startup exactly like any other unsupported
+  scheme, and `/api/v1/set` of a `shm://` server is rejected. No compat
+  shim, since nothing used it. HTTP contract 0.40.0 (breaking: a value is
+  removed).
+
 ## [0.96.1] - 2026-12-04
 
 0.96 streamline series: `isp.ae_engine` is removed.

@@ -2789,15 +2789,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 	 * parity — see star6e_ae_crop_mark_ready. */
 	maruko_ae_crop_mark_ready(ctx);
 
-	if (ctx->cfg.output_uri.type == VENC_OUTPUT_URI_SHM) {
-		if (ctx->cfg.stream_mode != MARUKO_STREAM_RTP) {
-			fprintf(stderr, "ERROR: [maruko] shm:// requires RTP mode\n");
-			return -1;
-		}
-		if (maruko_output_init_shm(&ctx->output,
-		    ctx->cfg.output_uri.endpoint) != 0)
-			return -1;
-	} else if (ctx->cfg.output_uri.type == VENC_OUTPUT_URI_FRAME_SHM) {
+	if (ctx->cfg.output_uri.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		if (maruko_output_init_frame_shm(&ctx->output,
 		    ctx->cfg.output_uri.endpoint) != 0)
 			return -1;
@@ -5003,7 +4995,7 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 		 * maruko_output_observe_pressure() above — read the cache
 		 * instead of re-querying.  One SIOCOUTQ ioctl / ring-fill
 		 * load per frame, not two. */
-		if (ctx->output.ring || ctx->output.frame_ring ||
+		if (ctx->output.frame_ring ||
 		    ((ctx->output.transport == VENC_OUTPUT_URI_UNIX ||
 		      ctx->output.transport == VENC_OUTPUT_URI_UDP) &&
 		     ctx->output.socket_handle >= 0)) {
@@ -5069,8 +5061,7 @@ int maruko_pipeline_run(MarukoBackendContext *ctx)
 	 * and output_socket_send_parts() refuses with EINVAL, so frames are
 	 * counted as drops.  The operator gets an HTTP-reachable craft and can
 	 * fix outgoing.server live. */
-	if (ctx->output.socket_handle < 0 && !ctx->output.ring &&
-	    !ctx->output.frame_ring)
+	if (ctx->output.socket_handle < 0 && !ctx->output.frame_ring)
 		fprintf(stderr, "WARNING: [maruko] running with no video output; "
 			"set outgoing.server over the API to bring one up\n");
 

@@ -322,7 +322,7 @@ omitted fields keep their compiled-in defaults.
   `framing` knob expands to either digital zoom (Star6E and Maruko) or image
   stabilization (`stab` HW-crop / `stab-fill` floating-image, Star6E only;
   live `pauseStab`).
-- **`outgoing`** — destination URI (`udp://`, `unix://`, `shm://`,
+- **`outgoing`** — destination URI (`udp://`, `unix://`,
   `frame-shm://`), stream mode (`rtp` / `compact`), payload sizing,
   optional dedicated audio + sidecar UDP ports.
 - **`fpv`** — center-priority ROI bands + 3DNR level.
@@ -342,9 +342,8 @@ omitted fields keep their compiled-in defaults.
 ### Starting a stream
 
 Set `outgoing.enabled` to `true` and `outgoing.server` to
-`udp://<receiver_ip>:5600`, `unix://<abstract_name>`,
-`shm://<ring_name>` (RTP-packet ring), or `frame-shm://<ring_name>`
-(whole-frame ring; see [Frame-SHM output](#frame-shm-output)).
+`udp://<receiver_ip>:5600`, `unix://<abstract_name>`, or
+`frame-shm://<ring_name>` (whole-frame ring; see [Frame-SHM output](#frame-shm-output)).
 
 ## HTTP API
 
@@ -392,7 +391,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.1","backend":"star6e","contract_version":"0.39.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.2","backend":"star6e","contract_version":"0.40.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1356,7 +1355,7 @@ Notes:
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `outgoing.enabled` | bool | live | Enable/disable streaming output |
-| `outgoing.server` | string | live | Destination URI (`udp://ip:port`, `unix://name`, `shm://name`, or `frame-shm://name`). Live on all three backends — **CV610 from 0.77.0**. A `udp://` ↔ `unix://` change takes effect in place. The ring transports are created once at start and cannot move in place: Star6E and Maruko **refuse** such a write, while CV610 **commits it and respawns**, answering `200` with `reinit_pending` (it was restart-required there until 0.77.0, and refusing would have made `frame-shm://` unreachable through the API) |
+| `outgoing.server` | string | live | Destination URI (`udp://ip:port`, `unix://name`, or `frame-shm://name`). Live on all three backends — **CV610 from 0.77.0**. A `udp://` ↔ `unix://` change takes effect in place. The `frame-shm://` ring is created once at start and cannot move in place: Star6E and Maruko **refuse** such a write, while CV610 **commits it and respawns**, answering `200` with `reinit_pending` (it was restart-required there until 0.77.0, and refusing would have made `frame-shm://` unreachable through the API) |
 | `outgoing.stream_mode` | string | restart | `"rtp"` or `"compact"` |
 | `outgoing.max_payload_size` | uint16 | restart | Max UDP payload bytes |
 | `outgoing.connected_udp` | bool | restart | Connect UDP socket (applies only to `udp://`) |
@@ -1369,8 +1368,8 @@ both `rtp` and `compact` mode. On every backend, `audioPort=0` sends audio
 to the video destination for `udp://` and `unix://` (CV610 from 0.89.1),
 which suits a link process reading one socket; in `rtp` mode the receiver
 splits the streams by payload type (details in `documentation/HTTP_API_CONTRACT.md`).
-`shm://` and `frame-shm://` cannot share audio; a nonzero `audioPort` uses
-a dedicated local UDP destination.
+`frame-shm://` cannot share audio; a nonzero `audioPort` uses a dedicated
+local UDP destination.
 
 > **`unix://` requires a deep datagram queue.** Unlike UDP, an AF_UNIX
 > datagram sender blocks on the *receiver's* queue depth. The kernel
@@ -1405,9 +1404,9 @@ boundaries instead of re-fragmenting pre-built RTP packets. The ring is an
 each slot carries an 8-byte `VencFrameMeta` header (`pts`, `codec`, `flags`
 — `flags` bit 0 marks an IDR, bit 3 is reserved for the receiver-set
 SALVAGED flag) followed by the raw frame. On a full ring (consumer stalled or gone)
-the encoder drops the frame and keeps running — it never blocks. Like
-`shm://` it is video-only (a nonzero `audioPort` uses a dedicated local
-UDP audio destination) and cannot be switched to/from live (restart
+the encoder drops the frame and keeps running — it never blocks. It is
+video-only (a nonzero `audioPort` uses a dedicated local UDP audio
+destination) and cannot be switched to/from live (restart
 required). Wire format is specified in the coordination repo at
 `protocols/frame-shm.md`; validate a live ring with
 `tools/frame_shm_consumer_test.c`.

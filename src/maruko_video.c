@@ -15,7 +15,6 @@
 
 typedef struct {
 	MarukoOutput *output;
-	venc_ring_t *ring;
 } MarukoRtpWriteContext;
 
 /* Two passes — size, then copy — rather than a growing buffer: the sizes are
@@ -189,17 +188,6 @@ static int maruko_rtp_write(const uint8_t *header, size_t header_len,
 	if (!ctx || !header || !payload1 || header_len == 0 || payload1_len == 0)
 		return -1;
 
-	/* SHM path: write RTP packet to ring buffer (zero pre-flatten copy). */
-	if (ctx->ring) {
-		size_t total_payload = payload1_len + payload2_len;
-		if (header_len > UINT16_MAX || total_payload > UINT16_MAX)
-			return -1;
-		return venc_ring_write3(ctx->ring,
-			header, (uint16_t)header_len,
-			payload1, (uint16_t)payload1_len,
-			payload2, (uint16_t)payload2_len);
-	}
-
 	output = ctx->output;
 	if (!output)
 		return -1;
@@ -303,7 +291,6 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 {
 	MarukoRtpWriteContext ctx = {
 		.output = output,
-		.ring = output ? output->ring : NULL,
 	};
 	HevcRtpStats frame_stats = {0};
 	size_t total_bytes;
@@ -314,7 +301,7 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 	 * non-PT_H265 branch removed. */
 	(void)codec;
 
-	/* Open sendmmsg batch for UDP; no-op for SHM. */
+	/* Open sendmmsg batch for UDP. */
 	maruko_output_begin_frame(output);
 	if (output->fec.frame)
 		max_payload = venc_fec_payload_size((uint16_t)max_payload,
@@ -560,19 +547,16 @@ size_t maruko_video_send_frame(const i6c_venc_strm *stream,
 	if (output->frame_ring)
 		return maruko_send_frame_ring(stream, output);
 
-	if (output->socket_handle < 0 && !output->ring)
+	if (output->socket_handle < 0)
 		return 0;
 
 	if (cfg->stream_mode == MARUKO_STREAM_RTP) {
 		total_bytes = maruko_send_frame_rtp(stream, output, rtp, params,
 			cfg->rc_codec, cfg->rtp_payload_size, stats);
-	} else if (!output->ring) {
+	} else {
 		total_bytes = maruko_send_frame_compact(stream,
 			output->socket_handle, &output->dst, output->dst_len,
 			output->connected_udp, cfg->max_frame_size);
-	} else {
-		/* Compact mode not supported over SHM */
-		return 0;
 	}
 
 	return total_bytes;

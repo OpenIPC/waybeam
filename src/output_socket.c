@@ -184,7 +184,7 @@ int output_socket_fill_destination(const VencOutputUri *uri,
 	case VENC_OUTPUT_URI_UNIX:
 		return fill_unix_destination(uri->endpoint, dst, dst_len);
 	default:
-		fprintf(stderr, "[output_socket] shm:// is not a datagram socket transport\n");
+		fprintf(stderr, "[output_socket] frame-shm:// is not a datagram socket transport\n");
 		return -1;
 	}
 }
@@ -201,10 +201,6 @@ int output_socket_configure(int *socket_handle, struct sockaddr_storage *dst,
 
 	if (!socket_handle || !dst || !dst_len || !transport || !uri)
 		return -1;
-	if (uri->type == VENC_OUTPUT_URI_SHM) {
-		fprintf(stderr, "[output_socket] shm:// requires ring-buffer output\n");
-		return -1;
-	}
 
 	/* Resolve the destination BEFORE touching the socket.
 	 *

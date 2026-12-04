@@ -42,15 +42,10 @@
 #include <unistd.h>
 
 /* Guard the live max_payload_size ceiling against future tightenings:
- * - RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
- *   truncates above it).
- * - SHM ring slot_data_size is uint32 in the header but published as
- *   uint16-fitting (slot_data + 12 must fit into the 65535 cap that
- *   venc_ring_create rejects). */
+ * RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
+ * truncates above it). */
 _Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= RTP_BUFFER_MAX,
 	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES exceeds RTP_BUFFER_MAX cap");
-_Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= 65535,
-	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES would overflow SHM slot_data_size");
 
 /* ── Shared state (set by venc_api_register) ─────────────────────────── */
 
@@ -1536,8 +1531,7 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		/* Lower bound keeps RTP/FU header overhead a small fraction of
 		 * payload; upper bound fits inside the per-slot scratch
 		 * (STAR6E_OUTPUT_BATCH_SLOT_SCRATCH/MARUKO_OUTPUT_BATCH_SLOT_SCRATCH
-		 * = 4096 minus 12-byte RTP header) and inside the SHM ring slot
-		 * sized at startup. Above that range UDP datagrams exceed any
+		 * = 4096 minus 12-byte RTP header). Above that range UDP datagrams exceed any
 		 * realistic single-hop MTU and IP fragmentation defeats the
 		 * point. */
 		if (v < VENC_OUTPUT_PAYLOAD_MIN_BYTES ||
