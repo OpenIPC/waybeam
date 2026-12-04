@@ -463,18 +463,6 @@ static int test_field_support_by_backend(void)
 {
 	int failures = 0;
 
-	CHECK("scene_threshold supported star6e",
-		venc_api_field_supported_for_backend("star6e",
-			"video0.scene_threshold") == 1);
-	CHECK("scene_threshold alias supported star6e",
-		venc_api_field_supported_for_backend("star6e",
-			"video0.sceneThreshold") == 1);
-	CHECK("scene_threshold supported maruko",
-		venc_api_field_supported_for_backend("maruko",
-			"video0.scene_threshold") == 1);
-	CHECK("scene_holdoff supported maruko",
-		venc_api_field_supported_for_backend("maruko",
-			"video0.sceneHoldoff") == 1);
 	CHECK("regular field supported maruko",
 		venc_api_field_supported_for_backend("maruko",
 			"video0.bitrate") == 1);
@@ -756,7 +744,7 @@ static int test_cv610_restart_only_mutability(void)
 	memset(&cb, 0, sizeof(cb));
 	cb.apply_fps = test_apply_fps;
 	/* An fps live-set also re-derives the GOP in frames, so the timing
-	 * group needs apply_gop as well (live_group_supported_for_cfg). */
+	 * group needs apply_gop as well (live_group_supported). */
 	cb.apply_gop = test_apply_gop;
 	cb.apply_bitrate = test_apply_bitrate;
 
@@ -1646,6 +1634,18 @@ static int test_restart_set_rejects_legacy_codec_field(void)
 	CHECK("removed cap batch status", status == 404);
 	CHECK("removed cap batch applied nothing", cfg.video0.bitrate == 8192);
 
+	/* 0.96.4 removed the scene detector keys, canonical and alias. */
+	CHECK("removed scene rc",
+		apply_set_query_http(&cfg, "star6e", NULL,
+			"video0.scene_threshold=150", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed scene status", status == 404);
+	CHECK("removed scene alias rc",
+		apply_set_query_http(&cfg, "maruko", NULL,
+			"video0.sceneHoldoff=2", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed scene alias status", status == 404);
+
 	return failures;
 }
 
@@ -2273,19 +2273,17 @@ static int test_frame_gate_loaded_config_bounds(void)
 static int test_outgoing_fec_validation(void)
 {
 	static const struct {
-		const char *name, *server, *mode;
+		const char *name, *server;
 		uint16_t payload;
 		bool fec, ok;
 	} c[] = {
-		{ "fec off, shm, 4000 B (control)", "shm://x", "rtp", 4000, false, true },
-		{ "fec udp 1400", "udp://127.0.0.1:5600", "rtp", 1400, true, true },
-		{ "fec unix 1400", "unix://now-video", "rtp", 1400, true, true },
-		{ "fec no server", "", "rtp", 1400, true, true },
-		{ "fec 3780 B", "udp://127.0.0.1:5600", "rtp", 3780, true, true },
-		{ "fec 3781 B", "udp://127.0.0.1:5600", "rtp", 3781, true, false },
-		{ "fec shm", "shm://x", "rtp", 1400, true, false },
-		{ "fec frame-shm", "frame-shm://x", "rtp", 1400, true, false },
-		{ "fec compact", "udp://127.0.0.1:5600", "compact", 1400, true, false },
+		{ "fec off, frame-shm, 4000 B (control)", "frame-shm://x", 4000, false, true },
+		{ "fec udp 1400", "udp://127.0.0.1:5600", 1400, true, true },
+		{ "fec unix 1400", "unix://now-video", 1400, true, true },
+		{ "fec no server", "", 1400, true, true },
+		{ "fec 3780 B", "udp://127.0.0.1:5600", 3780, true, true },
+		{ "fec 3781 B", "udp://127.0.0.1:5600", 3781, true, false },
+		{ "fec frame-shm", "frame-shm://x", 1400, true, false },
 	};
 	VencConfig cfg;
 	int failures = 0;
@@ -2295,8 +2293,6 @@ static int test_outgoing_fec_validation(void)
 		venc_config_defaults(&cfg);
 		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
 			c[i].server);
-		snprintf(cfg.outgoing.stream_mode,
-			sizeof(cfg.outgoing.stream_mode), "%s", c[i].mode);
 		cfg.outgoing.max_payload_size = c[i].payload;
 		cfg.outgoing.fec = c[i].fec;
 		CHECK(c[i].name,

@@ -77,7 +77,6 @@ static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 	if (ao->port_override == 0) {
 		/* Shared video target. */
 		if (ao->video_output->socket_handle < 0 ||
-		    ao->video_output->ring ||
 		    ao->video_output->dst_len == 0)
 			return -1;
 		*out_socket = ao->video_output->socket_handle;
@@ -179,7 +178,7 @@ static int maruko_audio_send(MarukoAudioOutput *ao, const uint8_t *data,
 		return 0;
 	}
 
-	/* Compact (raw): tiny 4-byte preamble, mirrors Star6E format. */
+	/* Raw framing when video is not udp://: AA 01 len_hi len_lo + data. */
 	uint8_t hdr[4];
 	uint16_t max_chunk = ao->max_payload_size > 4 ?
 		(uint16_t)(ao->max_payload_size - 4) : 0;
@@ -240,7 +239,7 @@ static void *capture_fn(void *arg)
 
 static int video_output_is_rtp(const MarukoOutput *out)
 {
-	return out && out->transport == VENC_OUTPUT_URI_UDP && !out->ring;
+	return out && out->transport == VENC_OUTPUT_URI_UDP;
 }
 
 static void *encode_fn(void *arg)

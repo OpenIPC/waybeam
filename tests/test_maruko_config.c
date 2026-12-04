@@ -19,10 +19,8 @@ int test_maruko_config(void)
 	CHECK("maruko defaults fps", cfg.sensor_fps == 30);
 	CHECK("maruko defaults bitrate", cfg.venc_max_rate == 8192);
 	CHECK("maruko defaults gop", cfg.venc_gop_size == 30);
-	CHECK("maruko defaults payload", cfg.max_frame_size == 1400);
 	CHECK("maruko defaults codec", cfg.rc_codec == PT_H265);
 	CHECK("maruko defaults rc mode", cfg.rc_mode == 3);
-	CHECK("maruko defaults stream mode", cfg.stream_mode == MARUKO_STREAM_RTP);
 	CHECK("maruko defaults slice count", cfg.slice_count == 1);
 	CHECK("maruko defaults forced pad", cfg.forced_sensor_pad == (MI_SNR_PAD_ID_e)-1);
 	CHECK("maruko defaults forced mode", cfg.forced_sensor_mode == -1);
@@ -43,7 +41,6 @@ int test_maruko_config(void)
 	vcfg.video0.zoom_y = 0.75;
 	strcpy(vcfg.video0.rc_mode, "vbr");
 	strcpy(vcfg.outgoing.server, "udp://192.168.2.20:5602");
-	strcpy(vcfg.outgoing.stream_mode, "compact");
 	vcfg.outgoing.max_payload_size = 900;
 	vcfg.sensor.index = 2;
 	vcfg.sensor.mode = 3;
@@ -70,7 +67,6 @@ int test_maruko_config(void)
 	CHECK("maruko config sink port", cfg.output_uri.port == 5602);
 	CHECK("maruko config codec", cfg.rc_codec == PT_H265);
 	CHECK("maruko config rc mode", cfg.rc_mode == 4);
-	CHECK("maruko config stream mode", cfg.stream_mode == MARUKO_STREAM_COMPACT);
 	CHECK("maruko config forced pad", cfg.forced_sensor_pad == (MI_SNR_PAD_ID_e)2);
 	CHECK("maruko config forced mode", cfg.forced_sensor_mode == 3);
 	CHECK("maruko config isp bin", strcmp(cfg.isp_bin_path, "/etc/sensors/imx415.bin") == 0);
@@ -88,10 +84,11 @@ int test_maruko_config(void)
 	CHECK("maruko config unix uri name",
 		strcmp(cfg.output_uri.endpoint, "waybeam_maruko") == 0);
 
-	strcpy(vcfg.outgoing.server, "shm://maruko_ring");
-	CHECK("maruko config shm uri ok", maruko_config_from_venc(&vcfg, &cfg) == 0);
-	CHECK("maruko config shm uri type", cfg.output_uri.type == VENC_OUTPUT_URI_SHM);
-	CHECK("maruko config shm uri name",
+	strcpy(vcfg.outgoing.server, "frame-shm://maruko_ring");
+	CHECK("maruko config frame-shm uri ok", maruko_config_from_venc(&vcfg, &cfg) == 0);
+	CHECK("maruko config frame-shm uri type",
+		cfg.output_uri.type == VENC_OUTPUT_URI_FRAME_SHM);
+	CHECK("maruko config frame-shm uri name",
 		strcmp(cfg.output_uri.endpoint, "maruko_ring") == 0);
 
 	strcpy(vcfg.outgoing.server, "udp://192.168.2.20:5602");

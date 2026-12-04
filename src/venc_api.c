@@ -42,15 +42,10 @@
 #include <unistd.h>
 
 /* Guard the live max_payload_size ceiling against future tightenings:
- * - RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
- *   truncates above it).
- * - SHM ring slot_data_size is uint32 in the header but published as
- *   uint16-fitting (slot_data + 12 must fit into the 65535 cap that
- *   venc_ring_create rejects). */
+ * RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
+ * truncates above it). */
 _Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= RTP_BUFFER_MAX,
 	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES exceeds RTP_BUFFER_MAX cap");
-_Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= 65535,
-	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES would overflow SHM slot_data_size");
 
 /* ── Shared state (set by venc_api_register) ─────────────────────────── */
 
@@ -611,7 +606,6 @@ static const FieldDesc g_fields[] = {
 	FIELD_UI(video0, max_qp,       FT_UINT,   MUT_LIVE, &ui_max_qp),
 	FIELD(outgoing, enabled,           FT_BOOL,   MUT_LIVE),
 	FIELD(outgoing, server,            FT_STRING, MUT_LIVE),
-	FIELD(outgoing, stream_mode,       FT_STRING, MUT_RESTART),
 	FIELD(outgoing, max_payload_size,  FT_UINT16, MUT_LIVE),
 	FIELD_UI(outgoing, fec,            FT_BOOL,   MUT_LIVE,    &ui_outgoing_fec),
 	FIELD(outgoing, connected_udp,     FT_BOOL,   MUT_RESTART),
@@ -626,7 +620,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(discovery, name,         FT_STRING, MUT_RESTART),
 	FIELD(discovery, bare_alias,   FT_BOOL,   MUT_RESTART),
 
-	FIELD(isp, ae_engine,         FT_STRING, MUT_RESTART),
 	FIELD(isp, ae_fps,            FT_UINT,   MUT_RESTART),
 	FIELD_UI(isp, awb_fps,        FT_UINT,   MUT_LIVE,    &ui_awb_fps),
 	FIELD(isp, keep_aspect,       FT_BOOL,   MUT_RESTART),
@@ -669,8 +662,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(snapshot, channel,   FT_INT,    MUT_RESTART),
 	FIELD_UI(snapshot, width,  FT_UINT, MUT_RESTART, &ui_snapshot_width),
 	FIELD_UI(snapshot, height, FT_UINT, MUT_RESTART, &ui_snapshot_height),
-	FIELD(video0, scene_threshold,  FT_UINT16, MUT_RESTART),
-	FIELD(video0, scene_holdoff,   FT_UINT8,  MUT_RESTART),
 	FIELD_UI(video0, slice_count,  FT_UINT,   MUT_RESTART, &ui_slice_count),
 	FIELD_UI(video0, low_latency,  FT_BOOL,   MUT_RESTART, &ui_low_latency),
 	/* Frame gate: restart-required like resilience/sliceCount.  It is a
@@ -790,7 +781,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "fpv.roiSteps", "fpv.roi_steps" },
 	{ "fpv.roiCenter", "fpv.roi_center" },
 	{ "fpv.noiseLevel", "fpv.noise_level" },
-	{ "isp.aeEngine", "isp.ae_engine" },
 	{ "isp.aeFps", "isp.ae_fps" },
 	{ "isp.awbFps", "isp.awb_fps" },
 	{ "isp.keepAspect", "isp.keep_aspect" },
@@ -805,8 +795,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "record.maxSeconds", "record.max_seconds" },
 	{ "record.maxMB", "record.max_mb" },
 	{ "record.gopSize", "record.gop_size" },
-	{ "video0.sceneThreshold", "video0.scene_threshold" },
-	{ "video0.sceneHoldoff", "video0.scene_holdoff" },
 	{ "video0.sliceCount", "video0.slice_count" },
 	{ "video0.lowLatency", "video0.low_latency" },
 	{ "video0.frameGateCloseSlots", "video0.frame_gate_close_slots" },
@@ -823,7 +811,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "outgoing.sidecarPort", "outgoing.sidecar_port" },
 	{ "outgoing.connectedUdp", "outgoing.connected_udp" },
 	{ "outgoing.allowUnixEncoderStall", "outgoing.allow_unix_encoder_stall" },
-	{ "outgoing.streamMode", "outgoing.stream_mode" },
 	{ "discovery.serviceType", "discovery.service_type" },
 	{ "discovery.bareAlias", "discovery.bare_alias" },
 	{ "debug.showOsd", "debug.show_osd" },
@@ -875,7 +862,7 @@ static int cv610_field_is_restart_only(const char *canonical_key)
 		/* outgoing.enabled and outgoing.server LEFT this list in 0.77.0,
 		 * once cv610_apply_output_enabled() and cv610_apply_server()
 		 * existed to honour them.  Order matters and is not cosmetic:
-		 * live_group_supported_for_cfg() gates LIVE_GROUP_OUTGOING on
+		 * live_group_supported() gates LIVE_GROUP_OUTGOING on
 		 * those callbacks being present, so widening first would have
 		 * advertised `live` in /api/v1/capabilities while every write
 		 * was rejected -- the exact lie this list exists to prevent. */
@@ -1303,10 +1290,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		    strcmp(cfg->isp.awb_mode, "ct_manual") != 0)
 			return "awb_mode must be 'auto' or 'ct_manual'";
 	}
-	if (strcmp(key, "isp.ae_engine") == 0) {
-		if (strcmp(cfg->isp.ae_engine, "sdk") != 0)
-			return "ae_engine must be 'sdk'";
-	}
 	if (strcmp(key, "isp.sensor_bin") == 0) {
 		/* Empty string opts into the /etc/sensors/<sensor>.bin fallback on
 		 * the SigmaStar backends -- on CV610 it is a no-op, and there is no
@@ -1498,10 +1481,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 				return "video0.size height must be a multiple of 8";
 		}
 	}
-	if (strcmp(key, "video0.scene_holdoff") == 0 &&
-	    cfg->video0.scene_holdoff == 0 &&
-	    cfg->video0.scene_threshold > 0)
-		return "video0.scene_holdoff must be >= 1 when scene_threshold > 0";
 	if (strcmp(key, "video0.slice_count") == 0) {
 		/* 1 = split off.  The ceiling is a cross-backend sanity bound,
 		 * not necessarily the delivered count: row-based vendor APIs
@@ -1542,8 +1521,7 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		/* Lower bound keeps RTP/FU header overhead a small fraction of
 		 * payload; upper bound fits inside the per-slot scratch
 		 * (STAR6E_OUTPUT_BATCH_SLOT_SCRATCH/MARUKO_OUTPUT_BATCH_SLOT_SCRATCH
-		 * = 4096 minus 12-byte RTP header) and inside the SHM ring slot
-		 * sized at startup. Above that range UDP datagrams exceed any
+		 * = 4096 minus 12-byte RTP header). Above that range UDP datagrams exceed any
 		 * realistic single-hop MTU and IP fragmentation defeats the
 		 * point. */
 		if (v < VENC_OUTPUT_PAYLOAD_MIN_BYTES ||
@@ -1581,8 +1559,8 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 /* outgoing.fec couples three outgoing keys, so it is checked once on the
  * whole staged config, never per key: `fec=true&maxPayloadSize=1400` must
  * pass in either order.  Parity rides the udp:// / unix:// RTP path and must
- * fit 3800 B; on shm it would cost 1/5 of the encoder rate and send nothing.
- * Every backend sends parity. */
+ * fit 3800 B; on frame-shm it would cost 1/5 of the encoder rate and send
+ * nothing.  Every backend sends parity. */
 static const char *validate_fec_cfg(const VencConfig *cfg)
 {
 	VencOutputUri uri;
@@ -1591,8 +1569,6 @@ static const char *validate_fec_cfg(const VencConfig *cfg)
 		return NULL;
 	if (cfg->outgoing.max_payload_size > VENC_FEC_MAX_PAYLOAD_BYTES)
 		return "outgoing.fec requires outgoing.max_payload_size <= 3780";
-	if (strcmp(cfg->outgoing.stream_mode, "rtp") != 0)
-		return "outgoing.fec requires outgoing.stream_mode=rtp";
 	if (cfg->outgoing.server[0] &&
 	    (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0 ||
 	     (uri.type != VENC_OUTPUT_URI_UDP &&
@@ -1614,7 +1590,6 @@ const char *venc_api_validate_loaded_config(const VencConfig *cfg)
 		"video0.max_qp",
 		"video0.intra_refresh_qp",
 		"video0.size",
-		"video0.scene_holdoff",
 		"video0.slice_count",
 		"video0.frame_gate_close_slots",
 		"video0.frame_gate_max_closed_ms",
@@ -2155,8 +2130,8 @@ static int parse_query_params(const char *query, SetQueryParam *params,
 	return 0;
 }
 
-static int live_group_supported_for_cfg(const VencConfig *cfg,
-	LiveApplyGroup group, const LiveBatchTouched *touched)
+static int live_group_supported(LiveApplyGroup group,
+	const LiveBatchTouched *touched)
 {
 	if (!g_cb)
 		return 0;
@@ -2167,12 +2142,8 @@ static int live_group_supported_for_cfg(const VencConfig *cfg,
 	case LIVE_GROUP_VIDEO_TIMING:
 		if (touched && touched->video_fps && !g_cb->apply_fps)
 			return 0;
-		if (cfg && !(cfg->video0.scene_threshold > 0) &&
-		    touched && (touched->video_fps || touched->video_gop) &&
+		if (touched && (touched->video_fps || touched->video_gop) &&
 		    !g_cb->apply_gop)
-			return 0;
-		if (cfg && cfg->video0.scene_threshold > 0 &&
-		    touched && touched->video_gop)
 			return 0;
 		return 1;
 	case LIVE_GROUP_QP_DELTA:
@@ -2373,7 +2344,7 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 
 	if (!cfg || commit_config_locked(cfg) != 0)
 		return -1;
-	if (!live_group_supported_for_cfg(cfg, group, touched))
+	if (!live_group_supported(group, touched))
 		return -2;
 
 	switch (group) {
@@ -2385,8 +2356,7 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 			if (rc != 0)
 				return -1;
 		}
-		if (!(cfg->video0.scene_threshold > 0) &&
-		    touched && (touched->video_fps || touched->video_gop)) {
+		if (touched && (touched->video_fps || touched->video_gop)) {
 			/* Base the GOP frame count on the fps the encoder is
 			 * actually running at, not the committed request: a live
 			 * fps above the current sensor mode's max is clamped to
@@ -2652,7 +2622,7 @@ static int preflight_live_group_callbacks(const VencConfig *cfg,
 		return -1;
 
 	for (i = 0; i < group_count; i++) {
-		if (!live_group_supported_for_cfg(cfg, group_order[i], touched)) {
+		if (!live_group_supported(group_order[i], touched)) {
 			*status_code = 501;
 			return make_error_json("not_implemented",
 				param_count == 1 ? "apply callback not available" :
@@ -2773,7 +2743,7 @@ static int apply_live_set_query(SetQueryParam *params, size_t param_count,
 	/* Snapshot g_cfg under the mutex, then drop it for the
 	 * validation/preflight pass.  field_from_string_cfg(),
 	 * validate_field_cfg(), validate_backend_config(), and
-	 * live_group_supported_for_cfg() all operate on the local copy and
+	 * live_group_supported() all operate on the local copy and
 	 * only read write-once globals (g_backend, g_cb function table) —
 	 * no shared mutable state, so they're safe outside the mutex.
 	 *

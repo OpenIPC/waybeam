@@ -10,7 +10,6 @@
   },
   "isp": {
     "sensorBin": "",
-    "aeEngine": "sdk",
     "aeFps": 15,
     "awbFps": 15,
     "gainMax": 0,
@@ -36,8 +35,6 @@
     "qpDelta": -12,
     "minQp": 0,
     "maxQp": 0,
-    "sceneThreshold": 0,
-    "sceneHoldoff": 2,
     "sliceCount": 1,
     "lowLatency": false,
     "frameGateCloseSlots": 0,
@@ -55,7 +52,6 @@
   "outgoing": {
     "enabled": false,
     "server": "",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "fec": false,
     "connectedUdp": true,

@@ -61,43 +61,17 @@ static int test_star6e_video_init_rtp_state(void)
 
 	venc_config_defaults(&cfg);
 
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", "rtp", 0);
+	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", 0);
 	CHECK("star6e video rtp prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e video rtp output init", ret == 0);
 
-	star6e_video_init(&state, &cfg, 60, &output);
-	CHECK("star6e video rtp max frame", state.max_frame_size == 1400);
+	star6e_video_init(&state, &cfg, 60);
 	CHECK("star6e video rtp payload", state.rtp_payload_size == 1400);
 	CHECK("star6e video rtp sensor fps", state.sensor_framerate == 60);
 	CHECK("star6e video rtp frame ticks", state.rtp_frame_ticks == 1500);
 	CHECK("star6e video rtp payload type", state.rtp_state.payload_type == 97);
 	CHECK("star6e video rtp frame counter", state.frame_counter == 0);
-
-	star6e_output_teardown(&output);
-	return failures;
-}
-
-static int test_star6e_video_init_compact_state(void)
-{
-	VencConfig cfg;
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	Star6eVideoState state = {0};
-	int failures = 0;
-	int ret;
-
-	venc_config_defaults(&cfg);
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", "compact", 0);
-	CHECK("star6e video compact prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e video compact output init", ret == 0);
-
-	star6e_video_init(&state, &cfg, 120, &output);
-	CHECK("star6e video compact sensor fps", state.sensor_framerate == 120);
-	CHECK("star6e video compact frame ticks", state.rtp_frame_ticks == 0);
-	CHECK("star6e video compact payload type", state.rtp_state.payload_type == 0);
-	CHECK("star6e video compact params zero", state.param_sets.vps_len == 0);
 
 	star6e_output_teardown(&output);
 	return failures;
@@ -128,11 +102,11 @@ static int test_star6e_video_send_frame_rtp(void)
 	recv_socket = create_udp_receiver(&port);
 	CHECK("star6e video send receiver", recv_socket >= 0);
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
+	ret = star6e_output_prepare(&setup, uri, 0);
 	CHECK("star6e video send prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e video send output init", ret == 0);
-	star6e_video_init(&state, &cfg, 30, &output);
+	star6e_video_init(&state, &cfg, 30);
 	seq_before = state.rtp_state.seq;
 	ts_before = state.rtp_state.timestamp;
 
@@ -216,10 +190,10 @@ static int test_star6e_video_fec_payload_derived(void)
 	sock = create_udp_receiver(&port);
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
 	CHECK("fec payload: output up",
-		sock >= 0 && star6e_output_prepare(&setup, uri, "rtp", 0) == 0 &&
+		sock >= 0 && star6e_output_prepare(&setup, uri, 0) == 0 &&
 		star6e_output_init(&output, &setup) == 0 &&
 		star6e_output_set_fec(&output, 1) == 0);
-	star6e_video_init(&state, &cfg, 60, &output);
+	star6e_video_init(&state, &cfg, 60);
 
 	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL,
 		NULL, NULL, 0);
@@ -261,11 +235,11 @@ static int test_star6e_video_send_frame_disabled(void)
 
 	venc_config_defaults(&cfg);
 
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", "rtp", 0);
+	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", 0);
 	CHECK("star6e video disabled prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e video disabled output init", ret == 0);
-	star6e_video_init(&state, &cfg, 30, &output);
+	star6e_video_init(&state, &cfg, 30);
 	seq_before = state.rtp_state.seq;
 	ts_before = state.rtp_state.timestamp;
 
@@ -315,11 +289,11 @@ static int test_star6e_video_sidecar_ext(void)
 	CHECK("star6e sidecar probe socket", probe_socket >= 0);
 	cfg.outgoing.sidecar_port = sidecar_port;
 
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", "rtp", 0);
+	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", 0);
 	CHECK("star6e sidecar prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e sidecar output init", ret == 0);
-	star6e_video_init(&state, &cfg, 30, &output);
+	star6e_video_init(&state, &cfg, 30);
 
 	memset(&sidecar_addr, 0, sizeof(sidecar_addr));
 	sidecar_addr.sin_family = AF_INET;
@@ -538,16 +512,49 @@ static int test_star6e_video_sidecar_transport_layouts(void)
 	return failures;
 }
 
+static int test_rtp_sidecar_enc_info_fill(void)
+{
+	RtpSidecarEncInfo info;
+	uint16_t since = 7;
+	int failures = 0;
+
+	memset(&info, 0xff, sizeof(info));
+	rtp_sidecar_enc_info_fill(&info, &since, 4321, 1);
+	CHECK("enc_info fill: IDR resets the counter", since == 0);
+	CHECK("enc_info fill: IDR fields",
+		info.frame_size_bytes == 4321 &&
+		info.frame_type == RTP_SIDECAR_FRAME_IDR &&
+		info.frames_since_idr == 0);
+	CHECK("enc_info fill: unproduced fields zeroed",
+		info.qp == 0 && info.complexity == 0 &&
+		info.scene_change == 0 && info.gop_state == 0 &&
+		info.idr_inserted == 0);
+
+	rtp_sidecar_enc_info_fill(&info, &since, 99, 0);
+	rtp_sidecar_enc_info_fill(&info, &since, 100, 0);
+	CHECK("enc_info fill: P increments", since == 2);
+	CHECK("enc_info fill: P fields",
+		info.frame_size_bytes == 100 &&
+		info.frame_type == RTP_SIDECAR_FRAME_P &&
+		info.frames_since_idr == 2);
+
+	since = UINT16_MAX;
+	rtp_sidecar_enc_info_fill(&info, &since, 1, 0);
+	CHECK("enc_info fill: counter saturates",
+		since == UINT16_MAX && info.frames_since_idr == UINT16_MAX);
+	return failures;
+}
+
 int test_star6e_video(void)
 {
 	int failures = 0;
 
 	failures += test_star6e_video_init_rtp_state();
-	failures += test_star6e_video_init_compact_state();
 	failures += test_star6e_video_send_frame_rtp();
 	failures += test_star6e_video_send_frame_disabled();
 	failures += test_star6e_video_fec_payload_derived();
 	failures += test_star6e_video_sidecar_ext();
 	failures += test_star6e_video_sidecar_transport_layouts();
+	failures += test_rtp_sidecar_enc_info_fill();
 	return failures;
 }

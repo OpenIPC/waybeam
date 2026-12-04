@@ -1,5 +1,119 @@
 # History
 
+## [0.96.4] - 2026-12-04
+
+0.96 streamline series: the scene detector and its two keys are removed.
+
+- **Removed:** `src/scene_detector.c` / `include/scene_detector.h` and the
+  `video0.scene_threshold` / `video0.scene_holdoff` fields (file keys
+  `video0.sceneThreshold` / `sceneHoldoff`) with their aliases, holdoff
+  validation, Maruko backend-config copies, dashboard controls, default
+  config lines and `api_test_suite.sh` save/restore. It shipped off
+  (`sceneThreshold: 0`) and nothing in the ecosystem enabled its IDR
+  insertion.
+- **Telemetry change:** with the threshold at 0 the detector still computed
+  `complexity` on every frame, so Star6E and Maruko on 0.94.x sent a
+  non-zero ENC_INFO `complexity`. It is now always 0; a ground consumer
+  that charts it (waybeam-hub pipeline stats / link-log CSV) sees a flat
+  zero column. waybeam-now does not read it.
+- **Changed:** Star6E and Maruko now fill sidecar ENC_INFO directly, like
+  CV610: `frame_size_bytes`, `frame_type` and a per-backend
+  `frames_since_idr` counter (reset on IDR). `complexity`, `scene_change`
+  and `idr_inserted` are always 0 (`idr_inserted` for CV610's reason: no
+  controller requests a per-frame IDR, and mirroring `frame_type` would
+  double-count). A live `video0.fps` / `video0.gop_size` write now always
+  re-derives the GOP; it was skipped while `scene_threshold > 0`.
+- **Kept:** `*_scene_frame_size`, `*_scene_is_idr` and
+  `*_scene_request_idr` — they feed the OSD byte count, the rate watch and
+  `output.request_idr` malformed-AU recovery.
+- **Compatibility:** `sceneThreshold` / `sceneHoldoff` in an existing
+  `/etc/waybeam.json` load silently and are dropped at the next save.
+  `/api/v1/set` of either key (canonical or alias) returns 404. Sidecar wire
+  layout unchanged. HTTP contract 0.42.0 (breaking: fields removed).
+
+## [0.96.3] - 2026-12-04
+
+0.96 streamline series: the `compact` stream mode and the
+`outgoing.stream_mode` key are removed.
+
+- **Removed:** the `compact` raw-NAL video send paths on Star6E
+  (`star6e_output_send_compact_packet/_frame`) and Maruko
+  (`maruko_send_frame_compact`), Star6E's compact (`AA 01`) audio send, the
+  `Star6eStreamMode` / `MarukoStreamMode` enums, and the
+  `outgoing.stream_mode` field (file key `outgoing.streamMode`) with its
+  alias, validation (`outgoing.fec` and CV610), dashboard control, default
+  config lines and `api_test_suite.sh` asserts. Nothing consumed compact:
+  every receiver in the ecosystem expects RTP. The RTP checks that could no
+  longer be false are now unconditional, `star6e_output_prepare()` loses its
+  mode argument, and the payload-size copies that only sized compact
+  chunks (`max_frame_size`, the Star6E audio `max_payload_size`) are gone.
+- **Kept:** Maruko's transport-selected raw `AA 01` audio framing, used
+  when the video server is not `udp://`.
+- **Compatibility:** a `streamMode` key in an existing `/etc/waybeam.json`
+  loads silently (a `"compact"` value now streams RTP) and is dropped at the
+  next save. `/api/v1/set` of `outgoing.stream_mode` /
+  `outgoing.streamMode` returns 404. HTTP contract 0.41.0 (breaking: a
+  field is removed).
+
+## [0.96.2] - 2026-12-04
+
+0.96 streamline series: the packet `shm://` output is removed.
+
+- **Removed:** the `shm://` RTP-packet ring output (`src/venc_ring.c`,
+  `include/venc_ring.h`), its test (`tests/test_venc_ring.c`), the
+  `tools/shm_consumer_test.c` / `tools/shm_ring_stats.c` tools,
+  `documentation/SHM_HARDENING.md`, every `shm://` branch in the Star6E,
+  Maruko and CV610 output/control/validation paths, the `shm` set of
+  `/api/v1/transport/status` fields and the `shm://` rewrite in
+  `init.d/S95waybeam`. It was a private experiment that fed wfb-air and
+  has no users; `frame-shm://` (the whole-frame ring) is the shared-memory
+  transport and is unchanged.
+- **Kept:** the transport-pressure telemetry. `VENC_PRESSURE_*` and
+  `venc_observe_pressure()` moved to `include/output_socket.h`; the
+  hysteresis test now drives `venc_observe_pressure()` directly and the
+  "always sends under pressure" guard (the 0.9.2 rollback) runs over
+  `unix://`.
+- **Compatibility:** `shm://` is now an unknown scheme: a config file
+  naming it is refused at startup exactly like any other unsupported
+  scheme, and `/api/v1/set` of a `shm://` server is rejected. No compat
+  shim, since nothing used it. HTTP contract 0.40.0 (breaking: a value is
+  removed).
+
+## [0.96.1] - 2026-12-04
+
+0.96 streamline series: `isp.ae_engine` is removed.
+
+- **Removed:** the `isp.ae_engine` field (file key `isp.aeEngine`), its
+  alias, validation, dashboard control and capabilities entry, and the
+  `aeEngine` line in the default configs. `"sdk"` has been its only accepted
+  value since 0.47.0 (the `"custom"` userspace AE was retired in 0.22.0 on
+  Maruko and 0.47.0 on Star6E), so it selected nothing. AE is unchanged: the
+  SDK firmware/bin AE with the supervisory limits thread at `isp.aeFps`
+  (plus the paced native 3A on Maruko).
+- **Compatibility:** an `aeEngine` key in an existing `/etc/waybeam.json`
+  loads silently and is dropped at the next save. `/api/v1/set` of
+  `isp.ae_engine` / `isp.aeEngine` returns 404. HTTP contract 0.39.0
+  (breaking: a field is removed).
+
+## [0.96.0] - 2026-12-04
+
+Opens the 0.96 streamline series: a stack of removals of features with no
+consumer. This one removes the env-gated Maruko bench probes.
+
+- **Removed:** the Phase 5a stab-fill probe (`MARUKO_STABFILL_PROBE`,
+  `src/maruko_stabfill_probe.c`), the Phase-1 SCL stab bench (`STAB_BENCH=1`
+  build option, `WAYBEAM_STAB_BENCH`, `src/maruko_stab_bench.c`), the
+  dual-VENC SDK probe (`MARUKO_DUAL_VENC_PROBE`), the 3A freeze toggle
+  (`WAYBEAM_NO_3A`) and the global IQ API-bypass loop
+  (`MARUKO_IQ_BYPASS_ALL`). All were bench-only: they did nothing unless an
+  environment variable or build flag was set, and their questions are
+  answered (see the Maruko stab specs and HISTORY entries that used them).
+- **Kept:** the real stab path (`maruko_setup_stabfill_venc`), the paced
+  native 3A (`g_inj_setrunmode`), `VENC_RT_PRIO` and `SENSOR`.
+- **Compatibility:** no config keys or API routes change. A launch that
+  still sets one of the removed variables simply runs the normal path;
+  `make STAB_BENCH=1` builds the normal binary.
+
 ## [0.95.0] - 2026-12-04
 
 New resilience preset `sweep`: on CV610, a GOP of one intra-refresh sweep.
