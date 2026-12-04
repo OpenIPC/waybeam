@@ -1505,6 +1505,58 @@ static int test_star6e_output_unix_backpressure(void)
 	return failures;
 }
 
+/* Wrapper-level cache: star6e_output_observe_pressure() must take the
+ * unix:// fill source and mirror the socket lifetime counters into the
+ * last_* fields the sidecar trailer and /api/v1/transport/status read.
+ * Without a fill source it must clear in_pressure and leave the cache. */
+static int test_star6e_output_observe_pressure_caches(void)
+{
+	char abstract_name[64];
+	char uri[80];
+	Star6eOutputSetup setup;
+	Star6eOutput output;
+	int recv_fd;
+	int failures = 0;
+
+	snprintf(abstract_name, sizeof(abstract_name),
+		"test_unix_cache_%ld", (long)getpid());
+	recv_fd = create_unix_receiver(abstract_name);
+	CHECK("cache recv socket", recv_fd >= 0);
+	snprintf(uri, sizeof(uri), "unix://%s", abstract_name);
+	CHECK("cache prepare",
+		star6e_output_prepare(&setup, uri, "rtp", 0) == 0);
+	CHECK("cache init", star6e_output_init(&output, &setup) == 0);
+
+	output.socket_writes = 7;
+	output.socket_drops = 3;
+	output.last_oversize_drops = 99;
+	star6e_output_observe_pressure(&output);
+	CHECK("cache empty fill", output.last_fill_pct == 0);
+	CHECK("cache writes", output.last_writes == 7);
+	CHECK("cache full drops", output.last_full_drops == 3);
+	CHECK("cache no oversize on unix", output.last_oversize_drops == 0);
+	CHECK("cache no pressure", output.in_pressure == 0 &&
+		output.pressure_drops == 0);
+
+	/* No fill source: the flag clears, the cache is left as it was. */
+	{
+		int fd = output.socket_handle;
+
+		output.socket_handle = -1;
+		output.in_pressure = 1;
+		output.socket_writes = 8;
+		star6e_output_observe_pressure(&output);
+		CHECK("cache no source clears pressure", output.in_pressure == 0);
+		CHECK("cache no source keeps cache", output.last_writes == 7);
+		output.socket_handle = fd;
+	}
+
+	star6e_output_teardown(&output);
+	if (recv_fd >= 0)
+		close(recv_fd);
+	return failures;
+}
+
 /* A wedged unix:// consumer must not stall the encode thread.
  *
  * These sends run between MI_VENC_GetStream and MI_VENC_ReleaseStream, so
@@ -2347,6 +2399,7 @@ int test_star6e_output(void)
 	failures += test_audio_target_cache_hit_stable();
 	failures += test_star6e_output_backpressure_hysteresis();
 	failures += test_star6e_output_unix_backpressure();
+	failures += test_star6e_output_observe_pressure_caches();
 	failures += test_output_socket_dontwait_calibrates_a_blocking_socket();
 	failures += test_star6e_output_unix_flush_is_bounded();
 	failures += test_star6e_output_unix_stall_mode_resumes_without_drops();
