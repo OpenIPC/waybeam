@@ -9,8 +9,13 @@
   `video0.sceneThreshold` / `sceneHoldoff`) with their aliases, holdoff
   validation, Maruko backend-config copies, dashboard controls, default
   config lines and `api_test_suite.sh` save/restore. It shipped off
-  (`sceneThreshold: 0`) and nothing in the ecosystem enabled it or read its
-  `complexity` / `scene_change` telemetry.
+  (`sceneThreshold: 0`) and nothing in the ecosystem enabled its IDR
+  insertion.
+- **Telemetry change:** with the threshold at 0 the detector still computed
+  `complexity` on every frame, so Star6E and Maruko on 0.94.x sent a
+  non-zero ENC_INFO `complexity`. It is now always 0; a ground consumer
+  that charts it (waybeam-hub pipeline stats / link-log CSV) sees a flat
+  zero column. waybeam-now does not read it.
 - **Changed:** Star6E and Maruko now fill sidecar ENC_INFO directly, like
   CV610: `frame_size_bytes`, `frame_type` and a per-backend
   `frames_since_idr` counter (reset on IDR). `complexity`, `scene_change`
