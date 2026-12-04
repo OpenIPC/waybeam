@@ -1,5 +1,24 @@
 # History
 
+## [0.96.0] - 2026-12-04
+
+Opens the 0.96 streamline series: a stack of removals of features with no
+consumer. This one removes the env-gated Maruko bench probes.
+
+- **Removed:** the Phase 5a stab-fill probe (`MARUKO_STABFILL_PROBE`,
+  `src/maruko_stabfill_probe.c`), the Phase-1 SCL stab bench (`STAB_BENCH=1`
+  build option, `WAYBEAM_STAB_BENCH`, `src/maruko_stab_bench.c`), the
+  dual-VENC SDK probe (`MARUKO_DUAL_VENC_PROBE`), the 3A freeze toggle
+  (`WAYBEAM_NO_3A`) and the global IQ API-bypass loop
+  (`MARUKO_IQ_BYPASS_ALL`). All were bench-only: they did nothing unless an
+  environment variable or build flag was set, and their questions are
+  answered (see the Maruko stab specs and HISTORY entries that used them).
+- **Kept:** the real stab path (`maruko_setup_stabfill_venc`), the paced
+  native 3A (`g_inj_setrunmode`), `VENC_RT_PRIO` and `SENSOR`.
+- **Compatibility:** no config keys or API routes change. A launch that
+  still sets one of the removed variables simply runs the normal path;
+  `make STAB_BENCH=1` builds the normal binary.
+
 ## [0.95.0] - 2026-12-04
 
 New resilience preset `sweep`: on CV610, a GOP of one intra-refresh sweep.

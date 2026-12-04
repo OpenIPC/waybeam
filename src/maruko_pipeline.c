@@ -18,8 +18,6 @@
 #include "maruko_framing.h"
 #include "maruko_framing_host.h"
 #include "maruko_recorder.h"
-#include "maruko_stab_bench.h"
-#include "maruko_stabfill_probe.h"
 #include "maruko_ts_recorder.h"
 #include "maruko_video.h"
 #include "output_socket.h"
@@ -2245,60 +2243,6 @@ static int maruko_start_venc(const MarukoBackendConfig *cfg,
 		framerate, cfg->rc_codec);
 	/* refPred is applied earlier (pre-StartRecvPic); see comment above. */
 
-	/* Phase 7 dual-VENC SDK probe (debug-only, env-gated).
-	 *
-	 * Set MARUKO_DUAL_VENC_PROBE=1 to attempt CreateChn(dev, 1, ...)
-	 * after channel 0 is fully started.  Reports a 3-stage signal:
-	 *   (a) CreateChn ret  — does SDK accept a 2nd channel on dev 0?
-	 *   (b) SetInputSourceConfig ret — RING_DMA path accepts ch1?
-	 *   (c) StartRecvPic ret — channel actually starts?
-	 *
-	 * Channel 1 is torn down immediately; this does NOT bind VPE -> ch1.
-	 * Use the result to decide whether to commit to a full Phase 7 port
-	 * (Gemini-style mirror or per-channel resolution) on Maruko.
-	 */
-	if (getenv("MARUKO_DUAL_VENC_PROBE")) {
-		MI_VENC_CHN probe_ch = 1;
-		i6c_venc_chn probe_attr = attr;  /* mirror chn 0 attrs */
-		MI_S32 probe_ret;
-
-		printf("> [maruko][probe] dual-VENC SDK probe BEGIN "
-			"(dev=%d, probe_chn=%d)\n",
-			(int)venc_dev, (int)probe_ch);
-
-		probe_ret = maruko_mi_venc_create_chn(venc_dev, probe_ch,
-			&probe_attr);
-		printf("> [maruko][probe] CreateChn(dev=%d, chn=%d) ret=%d\n",
-			(int)venc_dev, (int)probe_ch, (int)probe_ret);
-
-		if (probe_ret == 0) {
-			i6c_venc_src_conf src = I6C_VENC_SRC_CONF_RING_DMA;
-			MI_S32 src_ret = maruko_mi_venc_set_input_source(
-				venc_dev, probe_ch, &src);
-			printf("> [maruko][probe] SetInputSourceConfig(chn=%d,"
-				" RING_DMA) ret=%d\n",
-				(int)probe_ch, (int)src_ret);
-
-			MI_S32 start_ret = maruko_mi_venc_start_recv(venc_dev,
-				probe_ch);
-			printf("> [maruko][probe] StartRecvPic(chn=%d) ret=%d\n",
-				(int)probe_ch, (int)start_ret);
-			if (start_ret == 0)
-				(void)maruko_mi_venc_stop_recv(venc_dev, probe_ch);
-
-			(void)maruko_mi_venc_destroy_chn(venc_dev, probe_ch);
-			printf("> [maruko][probe] DestroyChn(chn=%d) — torn down\n",
-				(int)probe_ch);
-		}
-
-		printf("> [maruko][probe] dual-VENC SDK probe END\n");
-	}
-
-	/* Phase 5a stab-fill go/no-go: does the i6c VENC accept manual
-	 * ChnInputPort pushes? (env-gated; see maruko_stabfill_probe.h). */
-	if (getenv("MARUKO_STABFILL_PROBE"))
-		maruko_stabfill_probe_run((int)venc_dev, &attr, width, height);
-
 	return 0;
 }
 
@@ -2781,29 +2725,9 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 		 * the value removed entirely in 0.47.0 — paced native is the only
 		 * AE (HISTORY 0.22.0). */
 
-		/* Experimental bench toggle: WAYBEAM_NO_3A=1 freezes 3A entirely —
-		 * pause the vendor auto-run (SetRunMode OFF) and start NO pacer /
-		 * supervisory thread, so AE/AWB hold at the ISP-bin defaults (static
-		 * exposure). Sheds all per-frame 3A/apply cost, to test whether 3A —
-		 * vs the raw ISP per-frame time budget — is what caps high fps.
-		 * Bench use only (exposure no longer adapts). */
-		const char *no_3a_env = getenv("WAYBEAM_NO_3A");
-		int no_3a = (no_3a_env && no_3a_env[0] && no_3a_env[0] != '0');
-		if (no_3a) {
-			if (g_inj_setrunmode) {
-				int rm = g_inj_setrunmode(0, 0, 1); /* E_CUS3A_MODE_OFF */
-				printf("> [maruko] WAYBEAM_NO_3A: CUS3A_SetRunMode(OFF) "
-					"ret=%d — 3A FROZEN (static IQ, no pacer/"
-					"supervisory)\n", rm);
-			} else {
-				printf("> [maruko] WAYBEAM_NO_3A set but CUS3A_SetRunMode "
-					"symbol missing — vendor 3A stays active\n");
-			}
-		}
-
 		/* Supervisory thread: limits-only (enforces isp.gainMax and
 		 * the fps-derived shutter ceiling on the vendor algo). */
-		if (!no_3a && ctx->cfg.ae_fps > 0) {
+		if (ctx->cfg.ae_fps > 0) {
 			MarukoCus3aConfig ae_cfg;
 			maruko_cus3a_config_defaults(&ae_cfg);
 			ae_cfg.sensor_fps    = ctx->sensor.fps;
@@ -2842,7 +2766,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 		 * auto-run.  If any is missing, leave the vendor auto-run
 		 * active (full-rate, correct image, higher CPU) rather than
 		 * pausing it and ticking an unarmed RunOnce (frozen 3A). */
-		if (!no_3a && g_inj_setrunmode && g_inj_runonce && g_inj_runonce_now) {
+		if (g_inj_setrunmode && g_inj_runonce && g_inj_runonce_now) {
 			g_inj_run = 1;
 			if (pthread_create(&g_inj_flip_thread, NULL,
 					maruko_ae_pacer_thread, NULL) != 0)
@@ -2852,7 +2776,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 			printf("> [maruko] AE mode: paced native 3A "
 				"(vendor AE+AWB, pacer @%u Hz after "
 				"convergence)\n", g_inj_fps);
-		else if (!no_3a)
+		else
 			printf("> [maruko] AE mode: native full-rate "
 				"(pacer unavailable — CUS3A symbols "
 				"missing)\n");
@@ -3958,19 +3882,11 @@ static void maruko_pipeline_init_streaming(MarukoBackendContext *ctx,
 	rt->venc_fd = maruko_mi_venc_get_fd(ctx->venc_device, ctx->venc_channel);
 	rt->last_activity_us = wb_monotonic_us();
 	rt->last_warn_us = rt->last_activity_us;
-
-	/* Phase-1 stab SCL bench (development builds only; no-op stub in
-	 * production).  Runs once, inert unless WAYBEAM_STAB_BENCH is set. */
-	maruko_stab_bench_maybe_start(ctx);
 }
 
 static void maruko_pipeline_cleanup_streaming(MarukoBackendContext *ctx,
 	MarukoStreamRuntime *rt)
 {
-	/* Join the bench thread before tearing down ports (mirrors the stab
-	 * teardown ordering rule: never disable a tapped port with the reader
-	 * still live). */
-	maruko_stab_bench_stop();
 	if (rt->venc_fd >= 0) {
 		maruko_mi_venc_close_fd(ctx->venc_device, ctx->venc_channel);
 		rt->venc_fd = -1;
