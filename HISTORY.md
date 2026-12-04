@@ -1,5 +1,25 @@
 # History
 
+## [0.94.2] - 2026-12-04
+
+CV610: no re-encoding.
+
+- **Change:** the CV610 channel is created with CBR
+  `max_reencode_times = 0`. The SDK default is 2: a picture that overshoots
+  its budget is encoded again, up to twice, and that picture and every slice
+  behind it leave later. On a live link a late picture costs more than an
+  oversized one. venc never wrote this field before, so the default was in
+  force. It is set once, right after the channel is created; there is no
+  config key.
+- **Measured on the bench CV610 (720p50, 6 slices, racing):**
+  `/proc/umap/rc` shows `max_reencode_times` 2 on 0.94.1 and 0 on 0.94.2,
+  and it stays 0 after a live `video0.bitrate` change
+  (`ss_mpi_venc_set_chn_attr`). The `recode` counter in `/proc/umap/venc`
+  read 0 in 42,937 pictures on the old build: re-encodes did not happen in a
+  still bench scene, so the change is for high-motion overshoots, and a
+  still scene looks the same with or without it.
+- Star6E and Maruko are unchanged.
+
 ## [0.94.1] - 2026-11-29
 
 CV610: Opus audio packets are bare again.

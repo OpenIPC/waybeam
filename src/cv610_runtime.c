@@ -2257,6 +2257,7 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 	Cv610EncoderConfig enc;
 	ot_venc_chn_attr attr;
 	ot_venc_h265_vui vui;
+	ot_venc_rc_param rc_param;
 	ot_venc_start_param start;
 	ot_mpp_chn source;
 	ot_mpp_chn destination;
@@ -2326,6 +2327,19 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 		ctx->config.video0.gop_size, ctx->pipeline.fps);
 	if (cv610_apply_encoder_config(ctx, &enc) != 0)
 		return -1;
+	/* No re-encoding: the SDK default lets CBR encode an over-budget picture
+	 * up to 2 more times, which holds it and every slice behind it.  A late
+	 * picture costs more on a live link than an oversized one. */
+	memset(&rc_param, 0, sizeof(rc_param));
+	if (ss_mpi_venc_get_rc_param(CV610_VENC_CHN, &rc_param) != TD_SUCCESS)
+		return -1;
+	rc_param.h265_cbr_param.max_reencode_times = 0;
+	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &rc_param);
+	if (ret != TD_SUCCESS) {
+		fprintf(stderr, "ERROR: ss_mpi_venc_set_rc_param=0x%x\n",
+			(unsigned)ret);
+		return -1;
+	}
 	/* video0.minQp/maxQp are MUT_LIVE, but they also have to take effect on
 	 * a cold boot -- the config is read before the channel exists, so the
 	 * live path never runs for a value that was already in the file. */
