@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.40.0`
+- `contract_version`: `0.41.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.2",
-    "contract_version": "0.40.0",
+    "app_version": "0.96.3",
+    "contract_version": "0.41.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -136,7 +136,7 @@ Response `200`:
       "isp": { "sensorBin": "/etc/sensors/imx415_greg_fpvXVIII-gpt200.bin", "aeFps": 15, "gainMax": 0, "awbMode": "auto", "awbCt": 5500, "keepAspect": true },
       "image": { "mirror": false, "flip": false, "rotate": 0 },
       "video0": { "rcMode": "cbr", "fps": 90, "size": "auto", "bitrate": 8192, "gopSize": 1.0, "qpDelta": 0, "sceneThreshold": 0, "sceneHoldoff": 2, "sliceCount": 1, "resilience": "off", "intraRefreshQp": 0, "zoomX": 0.5, "zoomY": 0.5, "framing": "off", "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0 },
-      "outgoing": { "enabled": true, "server": "udp://192.168.2.20:5600", "streamMode": "rtp", "maxPayloadSize": 1400, "connectedUdp": false, "allowUnixEncoderStall": false },
+      "outgoing": { "enabled": true, "server": "udp://192.168.2.20:5600", "maxPayloadSize": 1400, "connectedUdp": false, "allowUnixEncoderStall": false },
       "fpv": { "roiEnabled": false, "roiQp": -20, "roiSteps": 2, "roiCenter": 0.4, "noiseLevel": 0 },
       "record": { "enabled": false, "mode": "off", "dir": "/tmp/sdcard", "format": "ts", "maxSeconds": 300, "maxMB": 500 },
       "debug": { "showOsd": false }
@@ -198,7 +198,6 @@ Response `200`:
       "system.verbose": { "mutability": "live", "supported": true },
       "outgoing.enabled": { "mutability": "live", "supported": true },
       "outgoing.server": { "mutability": "live", "supported": true },
-      "outgoing.stream_mode": { "mutability": "restart_required", "supported": true },
       "outgoing.connected_udp": { "mutability": "restart_required", "supported": true },
       "outgoing.allow_unix_encoder_stall": { "mutability": "restart_required", "supported": true },
       "discovery.enabled": { "mutability": "restart_required", "supported": true },
@@ -650,24 +649,22 @@ curl "http://<device-ip>/api/v1/set?outgoing.server=udp://<receiver-ip>:5600"
 - Live redirects support `udp://` and `unix://`. Live switch to/from `frame-shm://` is not supported (restart required).
 - `connectedUdp` applies only to `udp://`.
 - `frame-shm://` is video-only. It cannot share audio; use a nonzero `audioPort` for separate UDP audio.
-- On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`. In `rtp` mode audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
+- On every backend, `audioPort=0` sends audio to the active video destination for both `udp://` and `unix://`. Audio keeps its own SSRC and sequence and is never covered by RS parity; the receiver splits the streams by payload type.
 - On Star6E, a nonzero `audioPort` keeps audio on a dedicated UDP port. With `unix://` or `frame-shm://` video output, that dedicated audio port is sent to `127.0.0.1:<audioPort>`.
 - `frame-shm://` publishes whole Annex-B frames into an 8-slot SPSC ring (384 KB per slot on Star6E and Maruko, 512 KB on CV610 — 16 × 512 KB is the ring *format*'s default, not what any venc backend creates); each slot is prefixed with an 8-byte `VencFrameMeta` (`pts`, `codec`, `flags`; `flags` bit 0 = IDR). On a full ring the encoder drops the frame and keeps running (never blocks). `outgoing.maxPayloadSize` does not apply (no packetization). `GET /api/v1/transport/status` reports `"transport":"frame-shm"` with `framesSent`/`fillPct`/`transportDrops`/`oversizeDrops`.
 
-### Stream Mode and Send Feedback
+### Payload Size and Send Feedback
 
 ```bash
 # Live: change max payload size on the fly (576..4000)
 curl "http://<device-ip>/api/v1/set?outgoing.maxPayloadSize=4000"
 
 # Restart-only
-curl "http://<device-ip>/api/v1/set?outgoing.stream_mode=compact"
 curl "http://<device-ip>/api/v1/set?outgoing.connected_udp=true"
 curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
 ```
 
-- `outgoing.stream_mode`: `"rtp"` (default) or `"compact"`. Determines packetization format.
-- `outgoing.max_payload_size`: Maximum RTP/compact packet payload in bytes. Default `1400`.
+- `outgoing.max_payload_size`: Maximum RTP packet payload in bytes. Default `1400`.
   `MUT_LIVE` — applies on the next encoded frame; in-flight packetization for the
   current frame keeps the old size. Range `[576, 4000]`. Values above ~1472 require
   end-to-end MTU support (e.g. Realtek's 3993-byte jumbo-frame links); on a
@@ -685,7 +682,7 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   PT 100, its own SSRC and sequence space, at most 3800 B per datagram, 25 % of the
   video. `video0.bitrate` stays the **total** on the wire: the encoder is programmed
   with 4/5 of it (at startup and on every live write), parity takes the rest.
-  Requires `streamMode=rtp`, a `udp://` or `unix://` server (or none yet), and
+  Requires a `udp://` or `unix://` server (or none yet), and
   `maxPayloadSize <= 3780`; those combinations are rejected, including a live
   `maxPayloadSize` above 3780 while it is on. The rule is checked on the whole
   request, so `fec=true&maxPayloadSize=1400` is accepted in either order, and on
@@ -2049,6 +2046,12 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`). `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **`roi_qp` and `video0.max_qp` interact**: the delta is subtracted from the frame QP, so CBR raises the base QP roughly 1:1 to pay for it and pins at the RC ceiling once `base_qp + |roi_qp|` passes it — at which point the target is missed by multiples. The `±20` bound is calibrated for the *default* ceiling; measured on CV610 at a fixed `roiQp -20`, `max_qp` 45/40/35 delivered 1.4x / **5.8x** / **12.0x** of target with the frame QP pinned at the configured ceiling. Star6E's default ceiling is **48**, not 51 (`/proc/mi_modules/mi_venc/mi_venc0`: `MaxQp 48 MinQp 12`), so it has three fewer QP of margin than CV610. Since 0.80.0 a sustained overrun is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.41.0` (**breaking**, `outgoing.stream_mode` removed; from venc 0.96.3):
+  the field, its `outgoing.streamMode` alias and its capabilities entry are
+  gone, along with the `compact` raw-NAL video mode it selected; video is
+  always RTP. `/api/v1/set?outgoing.stream_mode=…` now returns 404 and a
+  stray `streamMode` in a config file is ignored. `outgoing.fec` no longer
+  names `streamMode` among its requirements.
 - `0.40.0` (**breaking**, packet `shm://` output removed; from venc 0.96.2):
   `outgoing.server` no longer accepts `shm://NAME`; it is an unknown scheme
   and is rejected like any other. `GET /api/v1/transport/status` loses its

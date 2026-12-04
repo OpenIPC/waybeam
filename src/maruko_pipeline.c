@@ -3824,8 +3824,7 @@ typedef struct {
 #define MARUKO_IDLE_ABORT_US ((uint64_t)20 * 1000000ULL)
 #define MARUKO_IDLE_WARN_US  ((uint64_t)1 * 1000000ULL)
 #define MARUKO_PKTZR_VERBOSE_ACTIVE(ctx) ((ctx)->cfg.verbose && \
-	(ctx)->cfg.rc_codec == PT_H265 && \
-	(ctx)->cfg.stream_mode == MARUKO_STREAM_RTP)
+	(ctx)->cfg.rc_codec == PT_H265)
 
 static pthread_mutex_t g_sensor_fps_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -3854,13 +3853,11 @@ static void maruko_pipeline_init_streaming(MarukoBackendContext *ctx,
 {
 	memset(rt, 0, sizeof(*rt));
 	rt->fps_kick_frame = ctx->sensor.fps;
-	if (ctx->cfg.stream_mode == MARUKO_STREAM_RTP) {
-		maruko_video_init_rtp_state(&rt->rtp_state, ctx->cfg.rc_codec,
-			ctx->sensor.fps);
-		__atomic_store_n(&ctx->rtp_frame_ticks,
-			rt->rtp_state.frame_ticks, __ATOMIC_RELAXED);
-		rtp_sidecar_sender_init(&rt->sidecar, ctx->cfg.sidecar_port);
-	}
+	maruko_video_init_rtp_state(&rt->rtp_state, ctx->cfg.rc_codec,
+		ctx->sensor.fps);
+	__atomic_store_n(&ctx->rtp_frame_ticks,
+		rt->rtp_state.frame_ticks, __ATOMIC_RELAXED);
+	rtp_sidecar_sender_init(&rt->sidecar, ctx->cfg.sidecar_port);
 	if (ctx->cfg.verbose) {
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
@@ -5065,8 +5062,7 @@ int maruko_pipeline_run(MarukoBackendContext *ctx)
 		fprintf(stderr, "WARNING: [maruko] running with no video output; "
 			"set outgoing.server over the API to bring one up\n");
 
-	if (ctx->cfg.stream_mode == MARUKO_STREAM_RTP &&
-	    ctx->cfg.rc_codec != PT_H265) {
+	if (ctx->cfg.rc_codec != PT_H265) {
 		fprintf(stderr,
 			"ERROR: [maruko] RTP output mode requires codec=h265;"
 			" rc_codec=%d not supported — aborting pipeline\n",
@@ -5074,8 +5070,7 @@ int maruko_pipeline_run(MarukoBackendContext *ctx)
 		return -1;
 	}
 
-	if (ctx->cfg.stream_mode == MARUKO_STREAM_RTP)
-		printf("> [maruko] RTP packetizer enabled\n");
+	printf("> [maruko] RTP packetizer enabled\n");
 	printf("> [maruko] entering stream loop\n");
 
 	maruko_pipeline_init_streaming(ctx, &rt);

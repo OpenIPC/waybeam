@@ -38,13 +38,7 @@
  * flushes in ~150 us. */
 #define STAR6E_OUTPUT_FLUSH_BUDGET_US 4000
 
-typedef enum {
-	STAR6E_STREAM_MODE_COMPACT = 0,
-	STAR6E_STREAM_MODE_RTP = 1,
-} Star6eStreamMode;
-
 typedef struct {
-	Star6eStreamMode stream_mode;
 	VencOutputUri uri;
 	int requested_connected_udp;
 	int allow_unix_encoder_stall;
@@ -89,7 +83,6 @@ typedef struct {
 } Star6eOutputBatch;
 
 typedef struct {
-	Star6eStreamMode stream_mode;
 	VencOutputUriType transport;
 	int socket_handle;
 	struct sockaddr_storage dst;
@@ -200,7 +193,6 @@ typedef struct {
 	struct sockaddr_storage fallback_dst;
 	socklen_t fallback_dst_len;
 	uint16_t port_override;
-	uint16_t max_payload_size;
 	Star6eAudioSendTarget cached_target;
 	uint32_t cached_gen;
 	int cache_valid;
@@ -209,12 +201,9 @@ typedef struct {
 typedef size_t (*Star6eOutputRtpSendFn)(Star6eOutput *output,
 	const MI_VENC_Stream_t *stream, void *opaque);
 
-/** Validate and prepare output config from URI and stream mode name. */
+/** Validate and prepare output config from the server URI. */
 int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
-	const char *stream_mode_name, int connected_udp);
-
-/** Check if output setup is configured for RTP streaming. */
-int star6e_output_setup_is_rtp(const Star6eOutputSetup *setup);
+	int connected_udp);
 
 /** Reset output state to uninitialized. */
 void star6e_output_reset(Star6eOutput *output);
@@ -227,8 +216,6 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup);
  * picks the flag up at the next begin_frame.  -1 when the output is not
  * udp:// / unix:// RTP or the allocation fails. */
 int star6e_output_set_fec(Star6eOutput *output, int on);
-/** Check if active output uses RTP mode. */
-int star6e_output_is_rtp(const Star6eOutput *output);
 
 /** Observe transport pressure for telemetry. Updates the hysteresis
  *  flag (`output->in_pressure`), the in-pressure counter
@@ -311,17 +298,10 @@ int star6e_output_send_rtp_parts(Star6eOutput *output,
 /** Return and reset accumulated send error count. */
 uint32_t star6e_output_drain_send_errors(Star6eOutput *output);
 
-/** Send one raw packet in compact stream mode. */
-int star6e_output_send_compact_packet(Star6eOutput *output,
-	const uint8_t *packet, uint32_t packet_size, uint32_t max_size);
-
-/** Send entire encoder frame in compact stream mode. */
-size_t star6e_output_send_compact_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size);
-
-/** Send encoder frame via configured output mode (RTP or compact). */
+/** Send encoder frame: whole AU into the frame-shm ring, else RTP via
+ *  rtp_send. */
 size_t star6e_output_send_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size,
+	const MI_VENC_Stream_t *stream,
 	Star6eOutputRtpSendFn rtp_send, void *opaque);
 
 /** Change output destination URI without stopping streaming. */
@@ -338,23 +318,13 @@ void star6e_audio_output_reset(Star6eAudioOutput *audio_output);
  *  port_override!=0 uses dedicated UDP audio, following the video host for
  *  udp:// output and falling back to 127.0.0.1 for unix:// video. */
 int star6e_audio_output_init(Star6eAudioOutput *audio_output,
-	const Star6eOutput *video_output, uint16_t port_override,
-	uint16_t max_payload_size);
+	const Star6eOutput *video_output, uint16_t port_override);
 
 /** Return the configured UDP audio port, or the shared UDP video port. */
 uint16_t star6e_audio_output_port(const Star6eAudioOutput *audio_output);
 
 /** Send audio frame as RTP packets. */
 int star6e_audio_output_send_rtp(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len, RtpPacketizerState *rtp_state,
-	uint32_t frame_ticks);
-
-/** Send audio frame in compact mode (raw bytes, no RTP). */
-int star6e_audio_output_send_compact(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len);
-
-/** Send audio frame using the configured output mode. */
-int star6e_audio_output_send(Star6eAudioOutput *audio_output,
 	const uint8_t *data, size_t len, RtpPacketizerState *rtp_state,
 	uint32_t frame_ticks);
 

@@ -54,7 +54,6 @@
   "outgoing": {
     "enabled": false,
     "server": "",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "fec": false,
     "connectedUdp": true,

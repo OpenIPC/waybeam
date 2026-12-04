@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.40.0"
+#define VENC_CONTRACT_VERSION "0.41.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -50,7 +50,7 @@ typedef struct {
 	char *(*query_iq_info)(void);
 	/* IQ set: param name + value string. Returns 0 on success, -1 on error. */
 	int (*apply_iq_param)(const char *param, const char *value);
-	/* Live-update the RTP/compact max packet payload size in bytes.
+	/* Live-update the RTP max packet payload size in bytes.
 	 * The validator caps requests at VENC_OUTPUT_PAYLOAD_CEILING_BYTES,
 	 * so any value reaching the callback fits every transport — backends do
 	 * not need to reject size-based requests. Returns 0 on success,

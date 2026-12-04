@@ -62,7 +62,6 @@ static int test_defaults(void)
 	CHECK("defaults_zoom_y", cfg.video0.zoom_y == 0.5);
 	CHECK("defaults_enabled", cfg.outgoing.enabled == false);
 	CHECK("defaults_server", cfg.outgoing.server[0] == '\0');
-	CHECK("defaults_stream_mode", strcmp(cfg.outgoing.stream_mode, "rtp") == 0);
 	CHECK("defaults_payload", cfg.outgoing.max_payload_size == 1400);
 	CHECK("defaults_connected_udp", cfg.outgoing.connected_udp == true);
 	CHECK("defaults_allow_unix_encoder_stall",
@@ -320,6 +319,7 @@ static int test_load_full_json(void)
 		/* "codec" above is intentionally legacy — parser must silently drop it. */
 		"    \"size\": \"1280x720\", \"bitrate\": 4096, \"gopSize\": 1, \"qpDelta\": -7,"
 		"    \"framing\": \"zoom-2x\", \"zoomX\": 0.25, \"zoomY\": 0.75 },"
+		/* streamMode is retired (0.96.3) — parser must ignore it. */
 		"  \"outgoing\": { \"enabled\": true, \"server\": \"udp://10.0.0.1:6000\", \"streamMode\": \"compact\", \"maxPayloadSize\": 1200, \"connectedUdp\": false, \"allowUnixEncoderStall\": true },"
 		"  \"fpv\": { \"roiEnabled\": true, \"roiQp\": -18, \"roiSteps\": 2, \"noiseLevel\": 5 }"
 		"}";
@@ -362,7 +362,6 @@ static int test_load_full_json(void)
 	CHECK("load_zoom_y", cfg.video0.zoom_y == 0.75);
 	CHECK("load_enabled", cfg.outgoing.enabled == true);
 	CHECK("load_server", strcmp(cfg.outgoing.server, "udp://10.0.0.1:6000") == 0);
-	CHECK("load_stream_mode", strcmp(cfg.outgoing.stream_mode, "compact") == 0);
 	CHECK("load_payload", cfg.outgoing.max_payload_size == 1200);
 	CHECK("load_connected_udp", cfg.outgoing.connected_udp == false);
 	CHECK("load_allow_unix_encoder_stall",
@@ -1072,7 +1071,6 @@ static int test_sample_config_file(void)
 	}
 	CHECK("sample_enabled", cfg.outgoing.enabled == false);
 	CHECK("sample_server", strcmp(cfg.outgoing.server, "") == 0);
-	CHECK("sample_stream_mode", strcmp(cfg.outgoing.stream_mode, "rtp") == 0);
 	CHECK("sample_bitrate", cfg.video0.bitrate == 8192);
 	CHECK("sample_web_port", cfg.system.web_port == 80);
 	CHECK("sample_audio_off", cfg.audio.enabled == false);

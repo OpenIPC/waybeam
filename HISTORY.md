@@ -1,5 +1,29 @@
 # History
 
+## [0.96.3] - 2026-12-04
+
+0.96 streamline series: the `compact` stream mode and the
+`outgoing.stream_mode` key are removed.
+
+- **Removed:** the `compact` raw-NAL video send paths on Star6E
+  (`star6e_output_send_compact_packet/_frame`) and Maruko
+  (`maruko_send_frame_compact`), Star6E's compact (`AA 01`) audio send, the
+  `Star6eStreamMode` / `MarukoStreamMode` enums, and the
+  `outgoing.stream_mode` field (file key `outgoing.streamMode`) with its
+  alias, validation (`outgoing.fec` and CV610), dashboard control, default
+  config lines and `api_test_suite.sh` asserts. Nothing consumed compact:
+  every receiver in the ecosystem expects RTP. The RTP checks that could no
+  longer be false are now unconditional, `star6e_output_prepare()` loses its
+  mode argument, and the payload-size copies that only sized compact
+  chunks (`max_frame_size`, the Star6E audio `max_payload_size`) are gone.
+- **Kept:** Maruko's transport-selected raw `AA 01` audio framing, used
+  when the video server is not `udp://`.
+- **Compatibility:** a `streamMode` key in an existing `/etc/waybeam.json`
+  loads silently (a `"compact"` value now streams RTP) and is dropped at the
+  next save. `/api/v1/set` of `outgoing.stream_mode` /
+  `outgoing.streamMode` returns 404. HTTP contract 0.41.0 (breaking: a
+  field is removed).
+
 ## [0.96.2] - 2026-12-04
 
 0.96 streamline series: the packet `shm://` output is removed.

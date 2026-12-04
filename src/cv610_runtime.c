@@ -2537,11 +2537,9 @@ static int cv610_output_start(Cv610RunnerContext *ctx)
 	}
 
 	/* Seed the RTP session for EVERY transport, not just the socket path.
-	 * The SigmaStar backends gate this on the *stream mode* (rtp vs
-	 * compact), not the transport — star6e_output_is_rtp() reads
-	 * output->stream_mode, and the shipped default is "rtp" — so a Star6E
-	 * craft on frame-shm:// still seeds ssrc/timestamp/seq and puts them on
-	 * the sidecar wire.  Seeding only on the socket path made CV610 the one
+	 * The SigmaStar backends seed it unconditionally, so a Star6E craft on
+	 * frame-shm:// still seeds ssrc/timestamp/seq and puts them on the
+	 * sidecar wire.  Seeding only on the socket path made CV610 the one
 	 * backend sending a zero ssrc there, which a consumer keying on
 	 * "ssrc != 0 means session present" would read as a different craft
 	 * state.  Nothing else consumes ctx->rtp or frame_ticks off the socket

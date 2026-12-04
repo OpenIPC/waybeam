@@ -1454,10 +1454,9 @@ static int maruko_apply_max_payload_size(uint16_t size)
 	/* Validation enforces [VENC_OUTPUT_PAYLOAD_MIN_BYTES,
 	 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES], so any value reaching here
 	 * fits every transport. Plain uint16_t stores are atomic on ARM;
-	 * the encoder thread re-reads cfg->rtp_payload_size /
-	 * cfg->max_frame_size once per frame. */
+	 * the encoder thread re-reads cfg->rtp_payload_size once per
+	 * frame. */
 	g_ctx.backend_cfg->rtp_payload_size = size;
-	g_ctx.backend_cfg->max_frame_size = size;
 
 	/* stderr (unbuffered) so the live trace lands in the log even when
 	 * stdout is buffered or captured by the audio filter. */
