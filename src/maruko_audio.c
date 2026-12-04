@@ -100,9 +100,9 @@ static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 		}
 	}
 
-	/* Cache only a consistent read: no writer active and none finished
-	 * in between.  A torn read is still used, uncached, for this send.
-	 * The fence keeps the plain target reads above ordered before the
+	/* Use and cache only a consistent read: no writer active and none
+	 * finished in between.  A torn read may pair a just-closed fd with a
+	 * stale address, so this send is dropped instead.  The fence keeps the plain target reads above ordered before the
 	 * re-read of the generation (seqlock reader rule).  GCC rejects
 	 * fences under -fsanitize=thread, which does not model them. */
 #ifndef __SANITIZE_THREAD__
@@ -110,13 +110,13 @@ static int maruko_audio_resolve_target(MarukoAudioOutput *ao,
 #endif
 	gen_after = __atomic_load_n(&ao->video_output->transport_gen,
 		__ATOMIC_ACQUIRE);
-	if (gen_after == gen && !(gen & 1)) {
-		ao->cached_socket = *out_socket;
-		ao->cached_dst    = *out_dst;
-		ao->cached_dst_len = *out_len;
-		ao->cached_gen    = gen;
-		ao->cache_valid   = 1;
-	}
+	if (gen_after != gen || (gen & 1))
+		return -1;
+	ao->cached_socket = *out_socket;
+	ao->cached_dst    = *out_dst;
+	ao->cached_dst_len = *out_len;
+	ao->cached_gen    = gen;
+	ao->cache_valid   = 1;
 	return 0;
 }
 
@@ -170,18 +170,22 @@ int maruko_audio_output_send_rtp(MarukoAudioOutput *ao, const uint8_t *data,
 		struct sockaddr_storage dst;
 		socklen_t dst_len;
 	} target;
+	int ret = -1;
 
 	if (!ao || !data || len == 0 || !rtp)
 		return -1;
+	/* RTP time follows capture cadence: a dropped frame (send failure, no
+	 * target, or a retarget in progress) still advances the timestamp, and
+	 * the sequence too, so the receiver sees a gap instead of later audio
+	 * shifted against video.  Same rule as cv610_audio.c. */
 	if (maruko_audio_resolve_target(ao, &target.socket, &target.dst,
-	    &target.dst_len) != 0)
-		return -1;
-
-	if (rtp_packetizer_send_packet(rtp, send_audio_rtp, &target,
-	    data, len, NULL, 0, 0) != 0)
-		return -1;
+	    &target.dst_len) == 0)
+		ret = rtp_packetizer_send_packet(rtp, send_audio_rtp, &target,
+			data, len, NULL, 0, 0);
+	if (ret != 0)
+		rtp->seq++;
 	rtp->timestamp += frame_ticks;
-	return 0;
+	return ret;
 }
 
 /* ── Capture / encode threads ─────────────────────────────────────────── */

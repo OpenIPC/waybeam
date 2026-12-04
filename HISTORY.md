@@ -27,6 +27,15 @@ Post-removal cleanups; one validation change.
 
   Use a nonzero `audioPort` (dedicated local UDP) or `-1` (record only).
   HTTP contract 0.46.0 (`/api/v1/set` gains a 409).
+- **Fix (Star6E, Maruko): a dropped audio frame no longer shifts later
+  audio against video.** The RTP timestamp advanced only after a successful
+  send, so each frame lost to a full `unix://` queue, a missing target or a
+  retarget in progress moved every later packet 20 ms earlier against video.
+  Now, as on CV610, a dropped frame still advances the timestamp and the
+  sequence number (the receiver sees a gap). A target read while a retarget
+  is in progress is dropped instead of being used, since it can pair a
+  just-closed socket with a stale address. Old code; it matters more now
+  that Maruko audio shares the `unix://` video socket.
 - **Performance (Star6E):** with a sidecar port configured but nobody
   subscribed, each frame no longer takes the RTP/seq snapshot and the
   capture timestamp only to discard them (one clock read remains: the

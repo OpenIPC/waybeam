@@ -318,6 +318,40 @@ static int test_maruko_audio_retarget_follows_video(void)
 	return failures;
 }
 
+/* A frame that cannot be sent (no receiver bound, or a retarget in
+ * progress) still advances RTP time and sequence, like cv610_audio.c: the
+ * receiver sees a gap instead of later audio shifted against video. */
+static int test_maruko_audio_drop_keeps_rtp_time(void)
+{
+	MarukoOutput out;
+	MarukoAudioOutput ao;
+	RtpPacketizerState rtp;
+	static const uint8_t payload[3] = { 1, 2, 3 };
+	char name[64], server[80];
+	int failures = 0;
+
+	snprintf(name, sizeof(name), "test_mk_audio_none_%ld", (long)getpid());
+	snprintf(server, sizeof(server), "unix://%s", name);
+	CHECK("mk audio drop: video output", mk_audio_output(&out, server) == 0);
+	CHECK("mk audio drop: init", maruko_audio_output_init(&ao, &out, 0) == 0);
+	memset(&rtp, 0, sizeof(rtp));
+	rtp.seq = 100;
+	rtp.timestamp = 1000;
+	CHECK("mk audio drop: no receiver fails",
+		maruko_audio_output_send_rtp(&ao, payload, sizeof(payload),
+		&rtp, 960) != 0);
+	CHECK("mk audio drop: seq and timestamp advance",
+		rtp.seq == 101 && rtp.timestamp == 1960);
+	out.transport_gen++;
+	CHECK("mk audio drop: torn target dropped",
+		maruko_audio_output_send_rtp(&ao, payload, sizeof(payload),
+		&rtp, 960) != 0 && rtp.seq == 102 && rtp.timestamp == 2920);
+	out.transport_gen++;
+	maruko_audio_output_teardown(&ao);
+	maruko_output_teardown(&out);
+	return failures;
+}
+
 int test_maruko_audio(void)
 {
 	int failures = 0;
@@ -328,5 +362,6 @@ int test_maruko_audio(void)
 	failures += test_maruko_audio_udp_shared_is_rtp();
 	failures += test_maruko_audio_dedicated_port_is_rtp();
 	failures += test_maruko_audio_retarget_follows_video();
+	failures += test_maruko_audio_drop_keeps_rtp_time();
 	return failures;
 }
