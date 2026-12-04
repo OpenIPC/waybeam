@@ -210,7 +210,8 @@ gate reopens.
 **R4 — Interaction with `idr_rate_limit` and the scene detector.** A reopen
 produces a large P-frame after a temporal gap; the scene detector may read that
 as a cut and request an IDR — re-introducing the keyframe the gate exists to
-avoid. May need a short suppression window after reopen.
+avoid. May need a short suppression window after reopen. (Moot since
+0.96.4: the scene detector was removed.)
 
 **R5 — CV610 parity: implemented, link untested.** Wired using
 `ss_mpi_venc_stop_chn` / `ss_mpi_venc_start_chn(recv_pic_num = -1)`, confirmed

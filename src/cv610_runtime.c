@@ -24,7 +24,6 @@
 #include "timing.h"
 #include "frame_gate.h"
 #include "venc_frame_ring.h"
-#include "venc_ring.h"
 #include "venc_api.h"
 #include "venc_httpd.h"
 #include "venc_respawn.h"
@@ -1446,8 +1445,8 @@ static int cv610_apply_server(const char *uri)
 	 * the generation counter never bumped.  One inet_pton on a stack buffer,
 	 * on an operator-rate path.
 	 *
-	 * Gated on the type: the ring URIs carry no sockaddr, and their own
-	 * validity is checked where they are created. */
+	 * Gated on the type: a frame-shm:// URI carries no sockaddr, and its
+	 * validity is checked where the ring is created. */
 	if ((parsed.type == VENC_OUTPUT_URI_UDP ||
 	     parsed.type == VENC_OUTPUT_URI_UNIX) &&
 	    !output_socket_destination_is_usable(&parsed)) {
@@ -1457,7 +1456,6 @@ static int cv610_apply_server(const char *uri)
 	}
 
 	if (g_cv610_runner->frame_ring ||
-	    parsed.type == VENC_OUTPUT_URI_SHM ||
 	    parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		printf("> Destination %s requires a restart (ring transports are "
 			"created once); committed, respawning\n", uri);
@@ -2539,11 +2537,9 @@ static int cv610_output_start(Cv610RunnerContext *ctx)
 	}
 
 	/* Seed the RTP session for EVERY transport, not just the socket path.
-	 * The SigmaStar backends gate this on the *stream mode* (rtp vs
-	 * compact), not the transport — star6e_output_is_rtp() reads
-	 * output->stream_mode, and the shipped default is "rtp" — so a Star6E
-	 * craft on frame-shm:// still seeds ssrc/timestamp/seq and puts them on
-	 * the sidecar wire.  Seeding only on the socket path made CV610 the one
+	 * The SigmaStar backends seed it unconditionally, so a Star6E craft on
+	 * frame-shm:// still seeds ssrc/timestamp/seq and puts them on the
+	 * sidecar wire.  Seeding only on the socket path made CV610 the one
 	 * backend sending a zero ssrc there, which a consumer keying on
 	 * "ssrc != 0 means session present" would read as a different craft
 	 * state.  Nothing else consumes ctx->rtp or frame_ticks off the socket
@@ -2570,10 +2566,6 @@ static int cv610_output_start(Cv610RunnerContext *ctx)
 		ctx->frame_ring = venc_frame_ring_create(ctx->output_uri.endpoint,
 			CV610_FRAME_RING_SLOTS, CV610_FRAME_RING_BYTES);
 		return ctx->frame_ring ? 0 : -1;
-	}
-	if (ctx->output_uri.type == VENC_OUTPUT_URI_SHM) {
-		fprintf(stderr, "ERROR: CV610 packet-shm output is not in the first bring-up slice; use frame-shm://\n");
-		return -1;
 	}
 	/* Non-fatal at STARTUP, deliberately -- and the asymmetry with the live
 	 * retarget path is the point.
@@ -2820,7 +2812,7 @@ static int cv610_init(void *opaque)
 			cv610_callbacks.export_isp_bin = NULL;
 		}
 		if (venc_api_register(&ctx->config, "cv610",
-			&cv610_callbacks, NULL) != 0)
+			&cv610_callbacks) != 0)
 			return -1;
 	}
 	venc_api_set_record_status_fn(cv610_record_status_callback);
@@ -3117,15 +3109,14 @@ static int cv610_run(void *opaque)
 				}
 			}
 			VencFrameMeta frame_meta;
+			RtpSidecarEncInfo enc;
 
 			is_idr = cv610_frame_is_idr(frame, frame_len);
 			/* Outside the sidecar gate on purpose: a counter that only
 			 * advances while a probe is subscribed would report the
 			 * frames since the subscription, not since the IDR. */
-			if (is_idr)
-				ctx->frames_since_idr = 0;
-			else if (ctx->frames_since_idr < UINT16_MAX)
-				ctx->frames_since_idr++;
+			rtp_sidecar_enc_info_fill(&enc, &ctx->frames_since_idr,
+				(uint32_t)frame_len, is_idr);
 			if (!ctx->slice_census_done &&
 			    ctx->requested_slice_count > 1) {
 				uint32_t vcl_nals = cv610_frame_vcl_nal_count(frame,
@@ -3258,33 +3249,9 @@ static int cv610_run(void *opaque)
 			}
 
 			if (sc_send) {
-				RtpSidecarEncInfo enc;
 				RtpSidecarTransportInfo tinfo;
 				const RtpSidecarTransportInfo *tinfo_ptr = NULL;
 
-				/* Only what CV610 genuinely knows at this point.
-				 * complexity and scene_change stay 0: both come from
-				 * the shared scene detector, which this backend does
-				 * not compile in.  gop_state stays 0 because
-				 * nothing in this tree ever writes it — no backend
-				 * produces it, so this is not a CV610 gap.  Note the
-				 * spec reserves no "absent" sentinel for these, so a
-				 * consumer cannot tell a real 0 from an unproduced
-				 * one; see the follow-up on protocols/rtp-sidecar.md. */
-				memset(&enc, 0, sizeof(enc));
-				enc.frame_size_bytes = (uint32_t)frame_len;
-				enc.frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR
-					: RTP_SIDECAR_FRAME_P;
-				/* Left 0 deliberately, like complexity/scene_change/
-				 * gop_state just below: the field means "the controller
-				 * REQUESTED an IDR after this frame", and this backend has
-				 * no such controller.  Setting it on every IDR made it a
-				 * duplicate of frame_type and FLAG_KEYFRAME, and a ground
-				 * consumer that sums it as "IDR insertions" would read a
-				 * once-per-GOP static scene as one insertion per second
-				 * while an identically configured SigmaStar craft reports
-				 * zero. */
-				enc.idr_inserted = 0;
 				/* start_qp is the encoder's own per-frame value and is
 				 * exactly what the contract asks for ("start QP /
 				 * closest available per-frame QP").  The struct is
@@ -3292,7 +3259,6 @@ static int cv610_run(void *opaque)
 				 * h265_info.ref_type from it. */
 				enc.qp = stream.h265_info.start_qp > 255u
 					? 255u : (uint8_t)stream.h265_info.start_qp;
-				enc.frames_since_idr = ctx->frames_since_idr;
 
 				if (sc_have_ts) {
 					const Cv610TransportSample *ts = &sc_ts;
@@ -3302,7 +3268,7 @@ static int cv610_run(void *opaque)
 					tinfo.in_pressure = ts->in_pressure ? 1 : 0;
 					tinfo.transport_drops = (uint32_t)ts->transport_drops;
 					/* Despite the name this is "frames observed in
-					 * pressure" on every backend — see venc_ring.h;
+					 * pressure" on every backend — see output_socket.h;
 					 * the wire name is kept for ABI stability across
 					 * the v0.9.2 frame-skip rollback and no backend
 					 * has ever dropped for pressure. */

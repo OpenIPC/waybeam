@@ -5,7 +5,6 @@
 #include "maruko_controls.h"
 #include "maruko_iq.h"
 #include "maruko_pipeline.h"
-#include "scene_detector.h"
 #include "star6e_recorder.h"
 #include "star6e_ts_recorder.h"
 #include "venc_api.h"
@@ -153,12 +152,6 @@ static void maruko_bind_controls(MarukoRunnerContext *ctx)
 	maruko_controls_bind(&ctx->backend, &ctx->vcfg);
 }
 
-static void maruko_reset_scene(MarukoBackendContext *backend)
-{
-	scene_init(&backend->scene, backend->cfg.scene_threshold,
-		backend->cfg.scene_holdoff);
-}
-
 static int maruko_runner_init(void *opaque)
 {
 	MarukoRunnerContext *ctx = opaque;
@@ -203,8 +196,8 @@ static int maruko_runner_init(void *opaque)
 
 	maruko_iq_init();
 	maruko_bind_controls(ctx);
-	maruko_reset_scene(backend);
-	venc_api_register(&ctx->vcfg, "maruko", maruko_controls_callbacks(), NULL);
+	backend->frames_since_idr = 0;
+	venc_api_register(&ctx->vcfg, "maruko", maruko_controls_callbacks());
 	g_maruko_runner_ctx = ctx;
 	/* Explicit, not positional: the callback below takes rec_writer_lock on
 	 * the httpd thread, which is already accepting.  Maruko happened to get

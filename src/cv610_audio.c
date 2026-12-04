@@ -291,8 +291,12 @@ static int cv610_audio_output_start(Cv610AudioState *state,
 {
 	VencOutputUri audio_output;
 
-	if (config->outgoing.audio_port < 0)
+	if (config->outgoing.audio_port < 0 || (video_output &&
+		venc_audio_record_only(config->outgoing.audio_port,
+		video_output->type))) {
+		printf("> CV610 audio record-only (not streamed)\n");
 		return 0;
+	}
 	if (cv610_audio_derive_output(config, video_output, &audio_output) != 0)
 		return -1;
 	if (output_socket_configure(&state->socket_handle, &state->destination,

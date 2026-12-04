@@ -256,7 +256,6 @@ static int send_frame_impl(RtpSidecarSender *s,
 	uint64_t capture_us, uint64_t frame_ready_us,
 	const RtpSidecarEncInfo *enc_info,
 	const RtpSidecarTransportInfo *transport_info,
-	const RtpSidecarAttitudeInfo *attitude_info,
 	const void *detect_blob, uint16_t detect_len)
 {
 	if (!s || s->fd < 0)
@@ -326,21 +325,7 @@ static int send_frame_impl(RtpSidecarSender *s,
 		off += sizeof(wire);
 	}
 
-	if (attitude_info) {
-		RtpSidecarAttitudeWire wire;
-
-		memset(&wire, 0, sizeof(wire));
-		wire.roll_cdeg  = (int16_t)htons((uint16_t)attitude_info->roll_cdeg);
-		wire.pitch_cdeg = (int16_t)htons((uint16_t)attitude_info->pitch_cdeg);
-		wire.yaw_cdeg   = (int16_t)htons((uint16_t)attitude_info->yaw_cdeg);
-		wire.status     = htons(attitude_info->status);
-		wire.imu_age_ms = htons(attitude_info->imu_age_ms);
-		wire.reserved   = 0;
-
-		flags |= RTP_SIDECAR_FLAG_ATTITUDE;
-		memcpy(buf + off, &wire, sizeof(wire));
-		off += sizeof(wire);
-	}
+	/* ATTITUDE (0x08) is reserved: no producer since 0.96.5. */
 
 	/* DETECT last (highest bit).  Opaque blob built by the host; drop it
 	 * rather than overflow the datagram (a well-formed trailer is bounded
@@ -379,31 +364,17 @@ static int send_frame_impl(RtpSidecarSender *s,
 	return rc;
 }
 
-int rtp_sidecar_send_frame_full(RtpSidecarSender *s,
-	uint32_t ssrc, uint32_t rtp_ts,
-	uint16_t seq_first, uint16_t seq_count,
-	uint64_t capture_us, uint64_t frame_ready_us,
-	const RtpSidecarEncInfo *enc_info,
-	const RtpSidecarTransportInfo *transport_info,
-	const RtpSidecarAttitudeInfo *attitude_info)
-{
-	return send_frame_impl(s, ssrc, rtp_ts, seq_first, seq_count,
-		capture_us, frame_ready_us, enc_info, transport_info,
-		attitude_info, NULL, 0);
-}
-
 int rtp_sidecar_send_frame_detect(RtpSidecarSender *s,
 	uint32_t ssrc, uint32_t rtp_ts,
 	uint16_t seq_first, uint16_t seq_count,
 	uint64_t capture_us, uint64_t frame_ready_us,
 	const RtpSidecarEncInfo *enc_info,
 	const RtpSidecarTransportInfo *transport_info,
-	const RtpSidecarAttitudeInfo *attitude_info,
 	const void *detect_blob, uint16_t detect_len)
 {
 	return send_frame_impl(s, ssrc, rtp_ts, seq_first, seq_count,
 		capture_us, frame_ready_us, enc_info, transport_info,
-		attitude_info, detect_blob, detect_len);
+		detect_blob, detect_len);
 }
 
 int rtp_sidecar_send_frame_transport(RtpSidecarSender *s,
@@ -413,9 +384,9 @@ int rtp_sidecar_send_frame_transport(RtpSidecarSender *s,
 	const RtpSidecarEncInfo *enc_info,
 	const RtpSidecarTransportInfo *transport_info)
 {
-	return rtp_sidecar_send_frame_full(s, ssrc, rtp_ts,
-		seq_first, seq_count, capture_us, frame_ready_us,
-		enc_info, transport_info, NULL);
+	return send_frame_impl(s, ssrc, rtp_ts, seq_first, seq_count,
+		capture_us, frame_ready_us, enc_info, transport_info,
+		NULL, 0);
 }
 
 int rtp_sidecar_send_frame(RtpSidecarSender *s,
@@ -424,7 +395,6 @@ int rtp_sidecar_send_frame(RtpSidecarSender *s,
 	uint64_t capture_us, uint64_t frame_ready_us,
 	const RtpSidecarEncInfo *enc_info)
 {
-	return rtp_sidecar_send_frame_full(s, ssrc, rtp_ts,
-		seq_first, seq_count, capture_us, frame_ready_us,
-		enc_info, NULL, NULL);
+	return send_frame_impl(s, ssrc, rtp_ts, seq_first, seq_count,
+		capture_us, frame_ready_us, enc_info, NULL, NULL, 0);
 }
