@@ -1224,6 +1224,8 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	venc_api_set_record_status_fn(record_status_callback);
 	venc_api_set_record_http_control_supported(true);
 
+	ctx->frames_since_idr = 0;
+
 	/* AE runs in ONE mode on Star6E: the SDK firmware/bin AE converges and
 	 * the supervisory thread enforces the gain/shutter limits beside it.  The
 	 * thread needs aeFps>0 for a tick rate. */
