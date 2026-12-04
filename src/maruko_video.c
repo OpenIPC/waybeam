@@ -279,16 +279,13 @@ static size_t maruko_send_frame_hevc(const i6c_venc_strm *stream,
 
 static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 	MarukoOutput *output, MarukoRtpState *rtp, H26xParamSets *params,
-	PAYLOAD_TYPE_E codec, size_t max_payload, HevcRtpStats *stats)
+	size_t max_payload, HevcRtpStats *stats)
 {
 	HevcRtpStats frame_stats = {0};
 	size_t total_bytes;
 
 	if (!stream || !output || !rtp)
 		return 0;
-	/* HEVC is the only supported codec since 0.10.12 — defensive
-	 * non-PT_H265 branch removed. */
-	(void)codec;
 
 	/* Open sendmmsg batch for UDP. */
 	maruko_output_begin_frame(output);
@@ -457,5 +454,5 @@ size_t maruko_video_send_frame(const i6c_venc_strm *stream,
 		return 0;
 
 	return maruko_send_frame_rtp(stream, output, rtp, params,
-		cfg->rc_codec, cfg->rtp_payload_size, stats);
+		cfg->rtp_payload_size, stats);
 }
