@@ -529,7 +529,7 @@ static int pressure_socket_source(VencOutputUriType transport,
 
 void venc_pressure_observe(VencPressureCache *cache,
 	const venc_frame_ring_t *ring, VencOutputUriType transport,
-	int socket_handle, OutputSocketQueue *queue,
+	int socket_handle, const OutputSocketQueue *queue,
 	const uint32_t *socket_drops, const uint32_t *socket_writes)
 {
 	uint8_t fill_pct = 0;

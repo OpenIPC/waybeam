@@ -26,8 +26,9 @@ Post-removal cleanups; one validation change.
   Use a nonzero `audioPort` (dedicated local UDP) or `-1` (record only).
   HTTP contract 0.46.0 (`/api/v1/set` gains a 409).
 - **Performance (Star6E):** with a sidecar port configured but nobody
-  subscribed, each frame no longer takes the RTP/seq snapshot, a clock read
-  and the capture timestamp only to discard them; the socket is still polled
+  subscribed, each frame no longer takes the RTP/seq snapshot and the
+  capture timestamp only to discard them (one clock read remains: the
+  subscription expiry check); the socket is still polled
   every frame so `SUBSCRIBE` arrives, and the ENC_INFO `frames_since_idr`
   counter still advances every frame. Maruko and CV610 already worked this
   way. No wire change.
