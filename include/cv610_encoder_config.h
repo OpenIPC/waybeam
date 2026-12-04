@@ -49,6 +49,7 @@ typedef struct {
 	Cv610IntraConfig intra;
 	Cv610RefConfig ref;
 	Cv610SliceConfig slice;
+	uint32_t sweep;	/* resilience "sweep": GOP of one refresh sweep, tuned rc */
 } Cv610EncoderConfig;
 
 /* Pure mapping from the shared config to CV610 encoder concepts. Vendor

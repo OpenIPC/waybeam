@@ -1,5 +1,46 @@
 # History
 
+## [0.95.0] - 2026-12-04
+
+New resilience preset `sweep`: on CV610, a GOP of one intra-refresh sweep.
+
+- **Why:** the CV610 encoder refreshes once per GOP. The GOP-start P
+  picture (VPS/SPS/PPS + recovery-point SEI) restarts the column sweep, and
+  the sweep stops at the far edge until the next GOP start. Under `racing`'s
+  2 s GOP a lost slice therefore stays on screen until the next GOP start,
+  up to 2 s.
+- **`sweep`** expands exactly like `racing` in the config. On CV610,
+  `cv610_encoder_config_derive()` passes no explicit GOP, so the GOP becomes
+  one sweep (8 frames, 160 ms at 720p50), and the channel gets rate control
+  tuned against late pictures: `row_qp_delta` 6, `max_i_proportion` 3 and
+  scene mode 1 ("motion scene"). Star6E and Maruko start every GOP with an
+  IDR, so there a one-sweep GOP would be IDR spam: `sweep` stays `racing`.
+- `GET /api/v1/intra/status` on CV610 under `sweep`: `gop.explicit_sec` 0,
+  `gop.auto` true. The startup line now prints the GOP in force
+  (`GOP=0.16s/8f`), not the config's `gopSize`.
+- **Measured on the bench CV610** (IMX662 720p50, 6 slices, CBR, two runs
+  per arm, `racing` and `sweep` interleaved on this build). Each arm: 12 s
+  still scene, then 12 s with `isp.shutter_max_us` toggled every 0.4 s as a
+  stand-in for motion. "Heal" = pictures until a decode with one slice
+  removed matches the undamaged decode again (8 positions x 3 slices).
+
+  | | `racing` | `sweep` |
+  |---|---|---|
+  | heal, middle/last slice lost (ffmpeg), max | 98 / 100 | 0 / 4 |
+  | heal, first slice lost (`vah265dec`, whole AUs), max | 103 / 104 | 12 / 11 |
+  | P picture right after an IDR | 216 / 218 kB | 28 / 22 kB |
+  | largest picture, stress | 77 / 77 kB | 37 / 38 kB |
+  | capture -> encoded, still, max | 48 / 50 ms | 14 / 14 ms |
+  | packets/s at 2200 B, still / stress | 697 / 678 | 638 / 716 |
+  | VPS+SPS+PPS+SEI packets/s | 2 | 31 |
+
+- **Cost:** five small packets per sweep (about 29 packets/s, 4.9 kbit/s at
+  720p50). They are NAL units of the restart picture, in the same RTP
+  stream and the same FEC block as its slices.
+- Not covered by the bench: real motion and picture quality by eye. In the
+  still scene `sweep` spent 16 % fewer bytes than the CBR target; under
+  stress both presets met it.
+
 ## [0.94.2] - 2026-12-04
 
 CV610: no re-encoding.

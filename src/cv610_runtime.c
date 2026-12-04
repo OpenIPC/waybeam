@@ -2048,7 +2048,8 @@ static int cv610_apply_encoder_config(Cv610RunnerContext *ctx,
 	intra_status.lines_clamped = enc->intra.derived.lines_clamped;
 	intra_status.requested_qp = ctx->config.video0.intra_refresh_qp;
 	intra_status.effective_qp = enc->intra.request_i_qp;
-	intra_status.explicit_gop_sec = ctx->config.video0.gop_size;
+	intra_status.explicit_gop_sec = enc->sweep ? 0.0 :
+		ctx->config.video0.gop_size;
 	intra_status.effective_gop_sec = enc->intra.derived.gop_overridden
 		? ctx->config.video0.gop_size : enc->intra.derived.gop_sec;
 	intra_status.gop_auto = enc->intra.derived.gop_overridden
@@ -2252,12 +2253,55 @@ fail:
 	return -1;
 }
 
+/* Rate-control settings venc owns at channel start (the CBR channel's other
+ * rc fields stay at the driver default):
+ * - No re-encoding: the SDK default lets CBR encode an over-budget picture up
+ *   to 2 more times, which holds it and every slice behind it.  A late picture
+ *   costs more on a live link than an oversized one.
+ * - resilience "sweep": bench CV610, 720p50: with the SDK's row_qp_delta 1 and
+ *   max_i_proportion 20 the P picture after an IDR came out 4-9x a normal one;
+ *   6 and 3 keep it near normal and cut the largest pictures under stress by
+ *   about a third.  Scene 1 is the SDK's "motion scene"; the default 0 is a
+ *   camera that does not move. */
+static int cv610_apply_rc_tuning(uint32_t sweep)
+{
+	ot_venc_rc_param rc_param;
+	td_s32 ret;
+
+	memset(&rc_param, 0, sizeof(rc_param));
+	ret = ss_mpi_venc_get_rc_param(CV610_VENC_CHN, &rc_param);
+	if (ret != TD_SUCCESS) {
+		fprintf(stderr, "ERROR: ss_mpi_venc_get_rc_param=0x%x\n",
+			(unsigned)ret);
+		return -1;
+	}
+	rc_param.h265_cbr_param.max_reencode_times = 0;
+	if (sweep) {
+		rc_param.row_qp_delta = 6;
+		rc_param.h265_cbr_param.max_i_proportion = 3;
+	}
+	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &rc_param);
+	if (ret != TD_SUCCESS) {
+		fprintf(stderr, "ERROR: ss_mpi_venc_set_rc_param=0x%x\n",
+			(unsigned)ret);
+		return -1;
+	}
+	if (sweep) {
+		ret = ss_mpi_venc_set_scene_mode(CV610_VENC_CHN, OT_VENC_SCENE_1);
+		if (ret != TD_SUCCESS) {
+			fprintf(stderr, "ERROR: ss_mpi_venc_set_scene_mode=0x%x\n",
+				(unsigned)ret);
+			return -1;
+		}
+	}
+	return 0;
+}
+
 static int cv610_venc_start(Cv610RunnerContext *ctx)
 {
 	Cv610EncoderConfig enc;
 	ot_venc_chn_attr attr;
 	ot_venc_h265_vui vui;
-	ot_venc_rc_param rc_param;
 	ot_venc_start_param start;
 	ot_mpp_chn source;
 	ot_mpp_chn destination;
@@ -2321,29 +2365,16 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 	 * already in force (its rollback step) and accept it as a no-op, so it has
 	 * to be computed the way the API computes it. `gop` above can diverge: it
 	 * takes the intra-derived auto-GOP whenever a config enables intra refresh
-	 * without pinning gop_size, and then the replay would be refused and report
-	 * "rollback incomplete" against a channel nothing had touched. */
+	 * without pinning gop_size, or always under resilience "sweep", and then the
+	 * replay would be refused and report "rollback incomplete" against a channel
+	 * nothing had touched.  The cost: writing the config's own gopSize back is
+	 * accepted while the auto GOP stays in force. */
 	ctx->applied_gop_frames = pipeline_common_gop_frames(
 		ctx->config.video0.gop_size, ctx->pipeline.fps);
 	if (cv610_apply_encoder_config(ctx, &enc) != 0)
 		return -1;
-	/* No re-encoding: the SDK default lets CBR encode an over-budget picture
-	 * up to 2 more times, which holds it and every slice behind it.  A late
-	 * picture costs more on a live link than an oversized one. */
-	memset(&rc_param, 0, sizeof(rc_param));
-	ret = ss_mpi_venc_get_rc_param(CV610_VENC_CHN, &rc_param);
-	if (ret != TD_SUCCESS) {
-		fprintf(stderr, "ERROR: ss_mpi_venc_get_rc_param=0x%x\n",
-			(unsigned)ret);
+	if (cv610_apply_rc_tuning(enc.sweep) != 0)
 		return -1;
-	}
-	rc_param.h265_cbr_param.max_reencode_times = 0;
-	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &rc_param);
-	if (ret != TD_SUCCESS) {
-		fprintf(stderr, "ERROR: ss_mpi_venc_set_rc_param=0x%x\n",
-			(unsigned)ret);
-		return -1;
-	}
 	/* video0.minQp/maxQp are MUT_LIVE, but they also have to take effect on
 	 * a cold boot -- the config is read before the channel exists, so the
 	 * live path never runs for a value that was already in the file. */
@@ -2436,7 +2467,7 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 
 	printf("> CV610 H.265 %ux%u@%u CBR=%u kbit/s GOP=%.2fs/%uf\n",
 		ctx->pipeline.out_width, ctx->pipeline.out_height, ctx->pipeline.fps,
-		ctx->config.video0.bitrate, ctx->config.video0.gop_size, gop);
+		ctx->config.video0.bitrate, (double)gop / ctx->pipeline.fps, gop);
 	return 0;
 }
 

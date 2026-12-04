@@ -468,6 +468,7 @@ int venc_config_apply_resilience_preset(const char *name, VencConfigVideo *v)
 	 *   quality     off       0    4.0s   -         yes (IDR-based)
 	 *   sprint      150ms     0    0.5s   150ms     yes (intra+short GOP)
 	 *   racing      150ms     0    2.0s   150ms     yes
+	 *   sweep       150ms     0    2.0s*  150ms     yes (*CV610: one sweep)
 	 *   endurance   500ms     0    2.0s   500ms     yes
 	 *   patrol      500ms     0    4.0s   500ms     yes
 	 *   rally       150ms     1    2.0s   300ms     no  (light refPred)
@@ -484,6 +485,9 @@ int venc_config_apply_resilience_preset(const char *name, VencConfigVideo *v)
 		{ "quality",    "off",      0, 0, 4.0 },
 		{ "sprint",     "fast",     0, 0, 0.5 },   /* intra-refresh + aggressive IDR */
 		{ "racing",     "fast",     0, 0, 2.0 },
+		/* racing, but one-sweep GOP on CV610 (cv610_encoder_config_derive);
+		 * Star6E/Maruko start a GOP with an IDR, so not there. */
+		{ "sweep",      "fast",     0, 0, 2.0 },
 		{ "endurance",  "balanced", 0, 0, 2.0 },
 		{ "patrol",     "balanced", 0, 0, 4.0 },
 		{ "rally",      "fast",     1, 1, 2.0 },
@@ -695,7 +699,7 @@ static void load_video0(const cJSON *root, VencConfigVideo *v)
 		safe_strcpy(v->resilience, sizeof(v->resilience), rname);
 		if (venc_config_apply_resilience_preset(v->resilience, v) != 0) {
 			fprintf(stderr, "[config] WARNING: unknown video0.resilience "
-				"'%s' (use off|quality|racing|range|fpv|ltr[:N]) — falling "
+				"'%s' (use off|quality|racing|sweep|range|fpv|ltr[:N]) — falling "
 				"back to off\n", v->resilience);
 			safe_strcpy(v->resilience, sizeof(v->resilience), "off");
 			(void)venc_config_apply_resilience_preset("off", v);
