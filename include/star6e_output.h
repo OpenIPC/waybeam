@@ -230,9 +230,6 @@ int star6e_output_set_fec(Star6eOutput *output, int on);
 /** Check if active output uses RTP mode. */
 int star6e_output_is_rtp(const Star6eOutput *output);
 
-/** Check if active output uses frame-level shared memory mode. */
-int star6e_output_is_frame_shm(const Star6eOutput *output);
-
 /** Observe transport pressure for telemetry. Updates the hysteresis
  *  flag (`output->in_pressure`), the in-pressure counter
  *  (`output->pressure_drops`), and caches the latest fill_pct + transport

@@ -468,11 +468,6 @@ int star6e_output_is_rtp(const Star6eOutput *output)
 	return output && output->stream_mode == STAR6E_STREAM_MODE_RTP;
 }
 
-int star6e_output_is_frame_shm(const Star6eOutput *output)
-{
-	return output && output->transport == VENC_OUTPUT_URI_FRAME_SHM;
-}
-
 int star6e_output_frame_ring_fill(
 	const Star6eOutput *output, venc_frame_ring_fill_t *out)
 {

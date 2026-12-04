@@ -13,10 +13,6 @@
 
 /* MARUKO_REFTYPE_ENHANCE_P_NOTFORREF (=5) is defined in maruko_video.h. */
 
-typedef struct {
-	MarukoOutput *output;
-} MarukoRtpWriteContext;
-
 /* Two passes — size, then copy — rather than a growing buffer: the sizes are
  * already known and an IRAP can be megabytes, so a realloc loop would copy it
  * repeatedly on the encode loop.  Mirrors star6e_output_stream_flatten(). */
@@ -182,14 +178,10 @@ static int maruko_rtp_write(const uint8_t *header, size_t header_len,
 	const uint8_t *payload1, size_t payload1_len,
 	const uint8_t *payload2, size_t payload2_len, void *opaque)
 {
-	const MarukoRtpWriteContext *ctx = opaque;
-	MarukoOutput *output;
+	MarukoOutput *output = opaque;
 
-	if (!ctx || !header || !payload1 || header_len == 0 || payload1_len == 0)
-		return -1;
-
-	output = ctx->output;
-	if (!output)
+	if (!output || !header || !payload1 || header_len == 0 ||
+	    payload1_len == 0)
 		return -1;
 
 	/* Batched path: enqueue into sendmmsg() batch when active. */
@@ -226,7 +218,7 @@ sent:
 /* H.265-only frame sender: iterates the stream, delegates AP aggregation
  * and FU-A fragmentation to the shared hevc_rtp module. */
 static size_t maruko_send_frame_hevc(const i6c_venc_strm *stream,
-	MarukoRtpWriteContext *ctx, MarukoRtpState *rtp, H26xParamSets *params,
+	MarukoOutput *output, MarukoRtpState *rtp, H26xParamSets *params,
 	size_t max_payload, HevcRtpStats *stats)
 {
 	RtpPacketizerState state;
@@ -276,7 +268,7 @@ static size_t maruko_send_frame_hevc(const i6c_venc_strm *stream,
 				((pack->packNum > 0 && k == nal_count - 1) ||
 				 (pack->packNum == 0));
 			total_bytes += hevc_rtp_send_annexb(data, length, params,
-				&state, maruko_rtp_write, ctx, last_nal, max_payload,
+				&state, maruko_rtp_write, output, last_nal, max_payload,
 				stats);
 		}
 	}
@@ -289,9 +281,6 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 	MarukoOutput *output, MarukoRtpState *rtp, H26xParamSets *params,
 	PAYLOAD_TYPE_E codec, size_t max_payload, HevcRtpStats *stats)
 {
-	MarukoRtpWriteContext ctx = {
-		.output = output,
-	};
 	HevcRtpStats frame_stats = {0};
 	size_t total_bytes;
 
@@ -308,7 +297,7 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 			output->slice_avg);
 	if (!stats)
 		stats = &frame_stats; /* slice sizes, every frame */
-	total_bytes = maruko_send_frame_hevc(stream, &ctx, rtp, params,
+	total_bytes = maruko_send_frame_hevc(stream, output, rtp, params,
 		max_payload, stats);
 	(void)maruko_output_end_frame(output);
 	if (stats->rtp_packets)
