@@ -312,6 +312,26 @@ int output_socket_send_parts_flags(int socket_handle,
 	return sent < 0 ? -1 : 0;
 }
 
+int output_socket_send_parts_stall(int socket_handle,
+	const struct sockaddr_storage *dst, socklen_t dst_len,
+	int connected_udp,
+	const uint8_t *header, size_t header_len,
+	const uint8_t *payload1, size_t payload1_len,
+	const uint8_t *payload2, size_t payload2_len,
+	int stall, OutputSocketQueue *queue)
+{
+	if (output_socket_send_parts_flags(socket_handle, dst, dst_len,
+	    connected_udp, header, header_len, payload1, payload1_len,
+	    payload2, payload2_len, stall ? MSG_DONTWAIT : 0) == 0)
+		return 0;
+	if (!stall || (errno != EAGAIN && errno != EWOULDBLOCK))
+		return -1;
+	output_socket_note_saturation(socket_handle, queue);
+	return output_socket_send_parts_flags(socket_handle, dst, dst_len,
+		connected_udp, header, header_len, payload1, payload1_len,
+		payload2, payload2_len, 0);
+}
+
 int output_socket_capture_capacity(int socket_handle, OutputSocketQueue *queue)
 {
 	int sndbuf = 0;

@@ -109,7 +109,7 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.13",
+    "app_version": "0.96.14",
     "contract_version": "0.46.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"

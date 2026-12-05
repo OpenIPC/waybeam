@@ -135,6 +135,20 @@ int output_socket_send_parts_flags(int socket_handle,
 	const uint8_t *payload1, size_t payload1_len,
 	const uint8_t *payload2, size_t payload2_len, int flags);
 
+/** output_socket_send_parts() for a sender that may block.  With @p stall
+ *  set (allowUnixEncoderStall on a unix:// output) the socket has no send
+ *  timeout, so a full peer queue never fails a send and never calibrates
+ *  @p queue.  Try without waiting first; on a full queue calibrate, then
+ *  block as the mode asks.  Without @p stall this is
+ *  output_socket_send_parts().  Same return and errno. */
+int output_socket_send_parts_stall(int socket_handle,
+	const struct sockaddr_storage *dst, socklen_t dst_len,
+	int connected_udp,
+	const uint8_t *header, size_t header_len,
+	const uint8_t *payload1, size_t payload1_len,
+	const uint8_t *payload2, size_t payload2_len,
+	int stall, OutputSocketQueue *queue);
+
 /** Producer-side queue-fill snapshot for udp:// / unix:// outputs.
  *
  * Reads SIOCOUTQ (current bytes in send queue) and divides by the capacity

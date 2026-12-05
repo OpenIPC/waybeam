@@ -4,10 +4,15 @@
 #include "venc_rec_writer.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 /* ── maruko_video_stream_flatten: the async recorder's copy ───────────── */
@@ -288,6 +293,86 @@ static int test_maruko_video_fec(void)
 	return failures;
 }
 
+static void *mk_delayed_drain(void *opaque)
+{
+	int *fd_stop = opaque;	/* [0] socket, [1] stop flag */
+	uint8_t packet[2048];
+
+	/* Long enough that the flush reliably meets the full queue first. */
+	usleep(100000);
+	while (!__atomic_load_n(&fd_stop[1], __ATOMIC_ACQUIRE)) {
+		while (recv(fd_stop[0], packet, sizeof(packet), MSG_DONTWAIT) > 0)
+			;
+		usleep(1000);
+	}
+	return NULL;
+}
+
+/* allowUnixEncoderStall: the batch flush blocks on a full unix:// queue
+ * and never times out, so only a non-blocking first try sees the full queue
+ * that calibrates the fill denominator.  The frame still goes out whole. */
+static int test_maruko_output_unix_stall_calibrates(void)
+{
+	char server[96];
+	struct sockaddr_un a;
+	VencOutputUri uri;
+	MarukoOutput output;
+	pthread_t thread;
+	int fd_stop[2] = {-1, 0};
+	int failures = 0;
+	uint8_t hdr[12] = {0x80};
+	uint8_t payload[1400];
+	size_t len;
+
+	memset(payload, 'M', sizeof(payload));
+	memset(&a, 0, sizeof(a));
+	a.sun_family = AF_UNIX;
+	len = (size_t)snprintf(a.sun_path + 1, sizeof(a.sun_path) - 1,
+		"test_mk_stall_%ld", (long)getpid());
+	fd_stop[0] = socket(AF_UNIX, SOCK_DGRAM, 0);
+	CHECK("mk stall: receiver", fd_stop[0] >= 0 &&
+		bind(fd_stop[0], (struct sockaddr *)&a, (socklen_t)
+			(offsetof(struct sockaddr_un, sun_path) + 1 + len)) == 0);
+	snprintf(server, sizeof(server), "unix://%s", a.sun_path + 1);
+	memset(&output, 0, sizeof(output));
+	CHECK("mk stall: output",
+		venc_config_parse_output_uri(server, &uri) == 0 &&
+		maruko_output_init(&output, &uri, 0, 1) == 0);
+	{
+		int flags = fcntl(output.socket_handle, F_GETFL, 0);
+
+		(void)fcntl(output.socket_handle, F_SETFL, flags | O_NONBLOCK);
+		while (sendto(output.socket_handle, payload, sizeof(payload), 0,
+		    (const struct sockaddr *)&output.dst, output.dst_len) > 0)
+			;
+		(void)fcntl(output.socket_handle, F_SETFL, flags);
+	}
+	if (pthread_create(&thread, NULL, mk_delayed_drain, fd_stop) != 0) {
+		CHECK("mk stall: drain thread", 0);
+		maruko_output_teardown(&output);
+		close(fd_stop[0]);
+		return failures;
+	}
+	maruko_output_begin_frame(&output);
+	for (int i = 0; i < 8; i++)
+		(void)maruko_output_batch_enqueue(&output, hdr, sizeof(hdr),
+			payload, sizeof(payload), NULL, 0);
+	(void)maruko_output_end_frame(&output);
+	__atomic_store_n(&fd_stop[1], 1, __ATOMIC_RELEASE);
+	pthread_join(thread, NULL);
+
+	CHECK("mk stall: whole frame sent, nothing dropped",
+		__atomic_load_n(&output.socket_writes, __ATOMIC_RELAXED) == 8 &&
+		__atomic_load_n(&output.socket_drops, __ATOMIC_RELAXED) == 0 &&
+		output.send_errors == 0);
+	CHECK("mk stall: calibrated capacity",
+		output.send_queue.unix_capacity > 0);
+
+	maruko_output_teardown(&output);
+	close(fd_stop[0]);
+	return failures;
+}
+
 int test_maruko_video(void)
 {
 	MarukoOutput output;
@@ -299,6 +384,7 @@ int test_maruko_video(void)
 	failures += test_maruko_flatten_matches_the_star6e_contract();
 	failures += test_maruko_flatten_refuses_an_access_unit_over_the_queue_cap();
 	failures += test_maruko_video_fec();
+	failures += test_maruko_output_unix_stall_calibrates();
 	unsigned int info_cap;
 
 	memset(&output, 0, sizeof(output));

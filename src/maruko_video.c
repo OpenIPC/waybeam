@@ -198,10 +198,12 @@ static int maruko_rtp_write(const uint8_t *header, size_t header_len,
 
 	/* Fallback: either batch inactive or packet too big for scratch —
 	 * send immediately via sendmsg(). */
-	if (output_socket_send_parts(output->socket_handle, &output->dst,
+	if (output_socket_send_parts_stall(output->socket_handle, &output->dst,
 	    output->dst_len, output->connected_udp,
 	    header, header_len, payload1, payload1_len,
-	    payload2, payload2_len) != 0) {
+	    payload2, payload2_len,
+	    output->transport == VENC_OUTPUT_URI_UNIX &&
+	    output->allow_unix_encoder_stall, &output->send_queue) != 0) {
 		maruko_output_account_send_failure(output, output->socket_handle, 1);
 		return -1;
 	}

@@ -187,6 +187,7 @@ static int maruko_batch_flush(MarukoOutput *output)
 	uint64_t started;
 	uint64_t deadline;
 	uint64_t elapsed;
+	int flags;
 	int fd;
 
 	if (b->count == 0)
@@ -219,10 +220,14 @@ static int maruko_batch_flush(MarukoOutput *output)
 		started = wb_monotonic_us();
 		deadline = started + b->flush_budget_us;
 	}
+	/* Stall mode has no send timeout, so a blocking send never sees the
+	 * full queue that calibrates the fill denominator.  Send without
+	 * waiting until the queue first fills, calibrate, then block. */
+	flags = b->allow_unix_encoder_stall ? MSG_DONTWAIT : 0;
 
 	while (sent_total < b->count) {
 		int n = sendmmsg(fd, b->msgs + sent_total,
-			(unsigned int)(b->count - sent_total), 0);
+			(unsigned int)(b->count - sent_total), flags);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
@@ -231,11 +236,14 @@ static int maruko_batch_flush(MarukoOutput *output)
 				 * timeout and so never reports EAGAIN.  Each
 				 * retry has already cost a SO_SNDTIMEO sleep
 				 * in the kernel, so looping to the deadline
-				 * costs ~2 iterations, not a busy-spin. */
+				 * costs ~2 iterations, not a busy-spin.  In
+				 * stall mode this is the MSG_DONTWAIT try. */
 				output_socket_note_saturation(fd,
 					&output->send_queue);
-				if (b->allow_unix_encoder_stall)
+				if (b->allow_unix_encoder_stall) {
+					flags = 0;
 					continue;
+				}
 				if (wb_monotonic_us() < deadline)
 					continue;
 				__atomic_fetch_add(&output->socket_drops,
@@ -272,8 +280,10 @@ static int maruko_batch_flush(MarukoOutput *output)
 		sent_total += (size_t)n;
 		if (sent_total < b->count) {
 			output_socket_note_saturation(fd, &output->send_queue);
-			if (b->allow_unix_encoder_stall)
+			if (b->allow_unix_encoder_stall) {
+				flags = 0;
 				continue;
+			}
 			if (wb_monotonic_us() >= deadline) {
 				__atomic_fetch_add(&output->socket_drops,
 					(uint32_t)(b->count - sent_total),
