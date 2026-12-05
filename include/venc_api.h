@@ -148,8 +148,8 @@ int venc_api_field_supported_for_backend(const char *backend_name,
  * pointing at the first offender.  Used by venc_config_load() to refuse
  * boot on configs that would crash MI_VENC_CreateChn or similar.  The one
  * exception is audioPort=0 on frame-shm://, which /api/v1/set refuses:
- * here it logs a warning and clears cfg->audio.enabled instead, so video
- * still starts. */
+ * here it logs a warning and leaves cfg as loaded, and the backends run
+ * audio record-only (venc_audio_record_only()), so video still starts. */
 const char *venc_api_validate_loaded_config(VencConfig *cfg);
 
 /* Pipeline reinit request flag (shared between API and backend).
