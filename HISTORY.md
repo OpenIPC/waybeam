@@ -18,6 +18,9 @@ The Star6E and Maruko init script writes the pidfile the CV610 one does.
   still in teardown) is still a stop: with the file left, a supervisor
   would start venc again once the teardown ends, for example in the middle
   of a pre-flash stop.
+- `scripts/star6e_direct_deploy.sh` and `scripts/maruko_direct_deploy.sh`:
+  their `stop_venc` removes the pidfile before `killall`, as `stop` does, so
+  a deploy's stop is not taken for a crash.
 - It is a marker only. An API respawn gives waybeam a new PID, so the file
   names the original launch; `stop` still signals by process name and
   never by the pidfile (CRASH_LOG.md, the CV610 audio entry).
