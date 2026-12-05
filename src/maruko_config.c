@@ -2,7 +2,6 @@
 
 #include "codec_config.h"
 #include "pipeline_common.h"
-#include "rtp_packetizer.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,14 +21,12 @@ void maruko_config_defaults(MarukoBackendConfig *cfg)
 	cfg->venc_max_rate = 8192;
 	cfg->venc_gop_size = 30;
 	cfg->venc_gop_seconds = 1.0;
-	cfg->max_frame_size = RTP_DEFAULT_PAYLOAD;
 	cfg->output_uri.type = VENC_OUTPUT_URI_UDP;
 	snprintf(cfg->output_uri.host, sizeof(cfg->output_uri.host), "%s",
 		"127.0.0.1");
 	cfg->output_uri.port = 5000;
 	cfg->rc_codec = PT_H265;
 	cfg->rc_mode = 3;
-	cfg->stream_mode = MARUKO_STREAM_RTP;
 	cfg->forced_sensor_pad = (MI_SNR_PAD_ID_e)-1;
 	cfg->forced_sensor_mode = -1;
 	cfg->isp_bin_path[0] = '\0';
@@ -51,10 +48,8 @@ void maruko_config_defaults(MarukoBackendConfig *cfg)
 	cfg->frame_gate_close_slots = 0;
 	cfg->frame_gate_max_closed_ms = 0;
 	snprintf(cfg->resilience, sizeof(cfg->resilience), "%s", "off");
-	memset(&cfg->imu, 0, sizeof(cfg->imu));
 	memset(&cfg->audio, 0, sizeof(cfg->audio));
 	cfg->audio_port = 5601;
-	cfg->max_payload_size = RTP_DEFAULT_PAYLOAD;
 	memset(&cfg->record, 0, sizeof(cfg->record));
 	snprintf(cfg->record.mode, sizeof(cfg->record.mode), "%s", "off");
 	snprintf(cfg->record.format, sizeof(cfg->record.format), "%s", "ts");
@@ -86,7 +81,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 	cfg->venc_gop_size = pipeline_common_gop_frames(cfg->venc_gop_seconds,
 		cfg->sensor_fps);
 
-	cfg->max_frame_size = vcfg->outgoing.max_payload_size;
 	cfg->rtp_payload_size = vcfg->outgoing.max_payload_size;
 	cfg->fec = vcfg->outgoing.fec;
 	cfg->sidecar_port = vcfg->outgoing.sidecar_port;
@@ -95,10 +89,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 	    venc_config_parse_output_uri(vcfg->outgoing.server,
 	    &cfg->output_uri) != 0)
 		return -1;
-
-	cfg->stream_mode =
-		(strcmp(vcfg->outgoing.stream_mode, "compact") == 0) ?
-		MARUKO_STREAM_COMPACT : MARUKO_STREAM_RTP;
 
 	if (codec_config_resolve_codec_rc(vcfg->video0.rc_mode,
 	    &cfg->rc_codec, &cfg->rc_mode) != 0) {
@@ -121,8 +111,6 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 		.dir = (MI_SNR_CustDir_e)vcfg->sensor.unlock_dir,
 	};
 	cfg->oc_level = vcfg->system.overclock_level;
-	cfg->scene_threshold = vcfg->video0.scene_threshold;
-	cfg->scene_holdoff = vcfg->video0.scene_holdoff;
 	snprintf(cfg->intra_refresh_mode, sizeof(cfg->intra_refresh_mode), "%s",
 		vcfg->video0.intra_refresh_mode);
 	cfg->intra_refresh_lines = vcfg->video0.intra_refresh_lines;
@@ -153,10 +141,8 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 	cfg->isp_shutter_max_us = vcfg->isp.shutter_max_us;
 	cfg->isp_gain_min = vcfg->isp.gain_min;
 	cfg->isp_shutter_min_us = vcfg->isp.shutter_min_us;
-	cfg->imu = vcfg->imu;
 	cfg->audio = vcfg->audio;
 	cfg->audio_port = vcfg->outgoing.audio_port;
-	cfg->max_payload_size = vcfg->outgoing.max_payload_size;
 
 	cfg->record.enabled = vcfg->record.enabled ? 1 : 0;
 	snprintf(cfg->record.mode, sizeof(cfg->record.mode), "%s",

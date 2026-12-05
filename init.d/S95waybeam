@@ -5,6 +5,12 @@ RESPAWN="waybeam-resp"
 WATCHDOG="waybeam-wd"
 DAEMON_PATH="/usr/bin/waybeam"
 LOG_PATH="/tmp/waybeam.log"
+# Written by start, removed by a failed start and first thing by stop, as in
+# the CV610 script: it says waybeam should be running, so a supervisor can
+# tell a stop (even one that times out) from a crash.  An API restart gives
+# waybeam a new PID, so it names only the original launch: never signal by
+# it (CRASH_LOG.md, CV610 audio).
+PIDFILE="/var/run/waybeam.pid"
 
 # waybeam forks a respawn child on SIGHUP / API restart that changes
 # its comm to "waybeam-resp" so the new process can survive the
@@ -17,26 +23,13 @@ still_running() {
     pidof "$DAEMON" "$RESPAWN" "$WATCHDOG" >/dev/null 2>&1
 }
 
-# In apfpv mode (wfbmode != 1) venc must output udp:// so a discovered
-# ground/phone can live-retarget the stream via a subscribe. venc refuses
-# a live switch *away from* shm:// (it requires a restart), so an apfpv box
-# that boots with shm:// can never be subscribed to without a restart.  The
-# shared /etc/waybeam.json ships shm://local_shm for the wfb build (it feeds
-# wfb-air); when we boot apfpv, rewrite that to a harmless udp default
-# (loopback — no stray RTP on the air until a subscribe sets the real dst).
+# In apfpv mode (wfbmode != 1) venc outputs udp:// so a discovered
+# ground/phone can live-retarget the stream via a subscribe; tune the udp
+# output for that topology.
 ensure_apfpv_udp_output() {
     [ "$(fw_printenv -n wfbmode 2>/dev/null || echo 0)" = "1" ] && return 0
     command -v json_cli >/dev/null 2>&1 || return 0
     [ -f /etc/waybeam.json ] || return 0
-    cur=$(json_cli -g .outgoing.server -i /etc/waybeam.json 2>/dev/null)
-    case "$cur" in
-        shm://*)
-            if json_cli -s .outgoing.server '"udp://127.0.0.1:5600"' \
-                    -i /etc/waybeam.json; then
-                echo "apfpv: venc output $cur -> udp://127.0.0.1:5600 (awaiting subscribe)"
-            fi
-            ;;
-    esac
     # Unconnected UDP for the subscribe topology. A connect()ed socket gets
     # ICMP-poisoned and wedges to 0 bytes (config still looks healthy) when the
     # subscribe target goes unreachable — e.g. the ground/phone's DHCP lease
@@ -139,6 +132,7 @@ start() {
     stage_detect_model
     # waybeam reads /etc/waybeam.json from a fixed path; it has no -c flag.
     "$DAEMON_PATH" > "$LOG_PATH" 2>&1 &
+    echo $! > "$PIDFILE"
     # Confirm the daemon survived the /proc-walk duplicate-instance
     # gate.  If an orphan respawn child is still alive it will reject
     # us with "waybeam already running... exiting" and the bg launch
@@ -150,12 +144,14 @@ start() {
         still_running && { echo "OK"; return 0; }
         i=$((i + 1))
     done
+    rm -f "$PIDFILE"
     echo "FAILED (lost duplicate-instance check or crashed at init — see $LOG_PATH)"
     return 1
 }
 
 stop() {
     echo -n "Stopping $DAEMON: "
+    rm -f "$PIDFILE"
     killall "$DAEMON" "$RESPAWN" "$WATCHDOG" 2>/dev/null
     if wait_exit 30; then
         echo "OK"

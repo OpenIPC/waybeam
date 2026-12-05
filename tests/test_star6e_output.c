@@ -154,8 +154,6 @@ static int test_star6e_output_reset_state(void)
 	CHECK("star6e output reset socket", output.socket_handle == -1);
 	CHECK("star6e output reset transport",
 		output.transport == VENC_OUTPUT_URI_UDP);
-	CHECK("star6e output reset not rtp", !star6e_output_is_rtp(&output));
-	CHECK("star6e output reset not shm", !star6e_output_is_shm(&output));
 	return failures;
 }
 
@@ -166,18 +164,13 @@ static int test_star6e_output_udp_init(void)
 	int failures = 0;
 	int ret;
 
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600",
-		"rtp", 0);
+	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", 0);
 	CHECK("star6e output udp prepare", ret == 0);
-	CHECK("star6e output udp setup is rtp", star6e_output_setup_is_rtp(&setup));
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e output udp init", ret == 0);
 	CHECK("star6e output udp transport",
 		output.transport == VENC_OUTPUT_URI_UDP);
-	CHECK("star6e output udp is rtp", star6e_output_is_rtp(&output));
-	CHECK("star6e output udp is not shm", !star6e_output_is_shm(&output));
 	CHECK("star6e output udp socket", output.socket_handle >= 0);
-	CHECK("star6e output udp ring null", output.ring == NULL);
 	CHECK("star6e output udp port", output_udp_port(&output) == 5600);
 	CHECK("star6e output udp addr",
 		output_udp_addr(&output) == inet_addr("127.0.0.1"));
@@ -192,8 +185,7 @@ static int test_star6e_output_udp_invalid_host_rejected(void)
 	int failures = 0;
 	int ret;
 
-	ret = star6e_output_prepare(&setup, "udp://localhost:5600",
-		"rtp", 0);
+	ret = star6e_output_prepare(&setup, "udp://localhost:5600", 0);
 	CHECK("star6e output invalid host prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e output invalid host init rejected", ret == -1);
@@ -207,8 +199,7 @@ static int test_star6e_output_udp_apply_server(void)
 	int failures = 0;
 	int ret;
 
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600",
-		"rtp", 1);
+	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", 1);
 	CHECK("star6e output udp apply prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e output udp apply init", ret == 0);
@@ -236,7 +227,7 @@ static int test_star6e_output_udp_send_rtp(void)
 	recv_socket = create_udp_receiver(&port);
 	CHECK("star6e output udp rtp receiver", recv_socket >= 0);
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
+	ret = star6e_output_prepare(&setup, uri, 0);
 	CHECK("star6e output udp rtp prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e output udp rtp init", ret == 0);
@@ -254,46 +245,6 @@ static int test_star6e_output_udp_send_rtp(void)
 		memcmp(buf + sizeof(header), payload, sizeof(payload)) == 0);
 	star6e_output_teardown(&output);
 	close(recv_socket);
-	return failures;
-}
-
-static int test_star6e_output_shm_send_rtp(void)
-{
-	char uri[64];
-	char name[48];
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	venc_ring_t *attached = NULL;
-	uint8_t header[12] = { 0x80, 97, 0, 9, 0, 0, 0, 8, 0, 0, 0, 7 };
-	uint8_t payload[5] = { 5, 4, 3, 2, 1 };
-	uint8_t slot_data[32];
-	uint16_t slot_len = 0;
-	int failures = 0;
-	int ret;
-
-	snprintf(name, sizeof(name), "test_star6e_output_send_%ld", (long)getpid());
-	snprintf(uri, sizeof(uri), "shm://%s", name);
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
-	CHECK("star6e output shm send prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e output shm send init", ret == 0);
-	ret = star6e_output_send_rtp_parts(&output, header, sizeof(header), payload,
-		sizeof(payload), NULL, 0);
-	CHECK("star6e output shm send", ret == 0);
-	attached = venc_ring_attach(name);
-	CHECK("star6e output shm attach", attached != NULL);
-	ret = attached ? venc_ring_read(attached, slot_data, sizeof(slot_data),
-		&slot_len) : -1;
-	CHECK("star6e output shm read", ret == 0);
-	CHECK("star6e output shm read slot len",
-		slot_len == (uint16_t)(sizeof(header) + sizeof(payload)));
-	CHECK("star6e output shm read header",
-		memcmp(slot_data, header, sizeof(header)) == 0);
-	CHECK("star6e output shm read payload",
-		memcmp(slot_data + sizeof(header), payload, sizeof(payload)) == 0);
-	if (attached)
-		venc_ring_destroy(attached);
-	star6e_output_teardown(&output);
 	return failures;
 }
 
@@ -371,7 +322,7 @@ static int fec_open(Star6eOutput *output, int fec, int *rx)
 		return -1;
 	(void)setsockopt(*rx, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	if (star6e_output_prepare(&setup, uri, "rtp", 0) != 0)
+	if (star6e_output_prepare(&setup, uri, 0) != 0)
 		return -1;
 	setup.fec = fec;
 	return star6e_output_init(output, &setup);
@@ -574,70 +525,6 @@ static int test_star6e_output_fec_live(void)
 	return failures;
 }
 
-static int test_star6e_output_shm_init(void)
-{
-	char uri[64];
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	int failures = 0;
-	int ret;
-
-	snprintf(uri, sizeof(uri), "shm://test_star6e_output_%ld", (long)getpid());
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
-	CHECK("star6e output shm prepare", ret == 0);
-	CHECK("star6e output shm setup is rtp", star6e_output_setup_is_rtp(&setup));
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e output shm init", ret == 0);
-	CHECK("star6e output shm transport",
-		output.transport == VENC_OUTPUT_URI_SHM);
-	CHECK("star6e output shm is rtp", star6e_output_is_rtp(&output));
-	CHECK("star6e output shm is shm", star6e_output_is_shm(&output));
-	CHECK("star6e output shm socket", output.socket_handle == -1);
-	CHECK("star6e output shm ring", output.ring != NULL);
-	CHECK("star6e output shm no socket destination", output.dst_len == 0);
-	star6e_output_teardown(&output);
-	return failures;
-}
-
-static int test_star6e_output_udp_send_compact(void)
-{
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	uint8_t packet[20] = {
-		0x80, 0xe1, 0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 2,
-		9, 8, 7, 6, 5, 4, 3, 2
-	};
-	uint8_t buf[32];
-	char uri[64];
-	uint16_t port;
-	ssize_t received;
-	int recv_socket;
-	int failures = 0;
-	int ret;
-
-	recv_socket = create_udp_receiver(&port);
-	CHECK("star6e output compact receiver", recv_socket >= 0);
-	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "compact", 0);
-	CHECK("star6e output compact prepare", ret == 0);
-	CHECK("star6e output compact setup not rtp",
-		!star6e_output_setup_is_rtp(&setup));
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e output compact init", ret == 0);
-	CHECK("star6e output compact is not rtp",
-		!star6e_output_is_rtp(&output));
-	ret = star6e_output_send_compact_packet(&output, packet, sizeof(packet), 64);
-	CHECK("star6e output compact send", ret == 0);
-	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("star6e output compact recv size", received == (ssize_t)sizeof(packet));
-	CHECK("star6e output compact recv data",
-		received == (ssize_t)sizeof(packet) &&
-		memcmp(buf, packet, sizeof(packet)) == 0);
-	star6e_output_teardown(&output);
-	close(recv_socket);
-	return failures;
-}
-
 static int test_star6e_output_unix_send_rtp(void)
 {
 	Star6eOutputSetup setup;
@@ -656,7 +543,7 @@ static int test_star6e_output_unix_send_rtp(void)
 	recv_socket = create_unix_receiver(name);
 	CHECK("star6e unix rtp receiver", recv_socket >= 0);
 	snprintf(uri, sizeof(uri), "unix://%s", name);
-	ret = star6e_output_prepare(&setup, uri, "rtp", 1);
+	ret = star6e_output_prepare(&setup, uri, 1);
 	CHECK("star6e unix rtp prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e unix rtp init", ret == 0);
@@ -672,43 +559,6 @@ static int test_star6e_output_unix_send_rtp(void)
 		received == (ssize_t)(sizeof(header) + sizeof(payload)) &&
 		memcmp(buf, header, sizeof(header)) == 0 &&
 		memcmp(buf + sizeof(header), payload, sizeof(payload)) == 0);
-	star6e_output_teardown(&output);
-	close(recv_socket);
-	return failures;
-}
-
-static int test_star6e_output_unix_send_compact(void)
-{
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	uint8_t packet[20] = {
-		0x80, 0xe1, 0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 2,
-		9, 8, 7, 6, 5, 4, 3, 2
-	};
-	uint8_t buf[32];
-	char name[64];
-	char uri[96];
-	ssize_t received;
-	int recv_socket;
-	int failures = 0;
-	int ret;
-
-	snprintf(name, sizeof(name), "test_star6e_unix_compact_%ld", (long)getpid());
-	recv_socket = create_unix_receiver(name);
-	CHECK("star6e unix compact receiver", recv_socket >= 0);
-	snprintf(uri, sizeof(uri), "unix://%s", name);
-	ret = star6e_output_prepare(&setup, uri, "compact", 0);
-	CHECK("star6e unix compact prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e unix compact init", ret == 0);
-	CHECK("star6e unix compact transport", output.transport == VENC_OUTPUT_URI_UNIX);
-	ret = star6e_output_send_compact_packet(&output, packet, sizeof(packet), 64);
-	CHECK("star6e unix compact send", ret == 0);
-	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("star6e unix compact recv size", received == (ssize_t)sizeof(packet));
-	CHECK("star6e unix compact recv data",
-		received == (ssize_t)sizeof(packet) &&
-		memcmp(buf, packet, sizeof(packet)) == 0);
 	star6e_output_teardown(&output);
 	close(recv_socket);
 	return failures;
@@ -732,159 +582,16 @@ static int test_star6e_output_send_frame_rtp_dispatch(void)
 	pack.length = sizeof(data);
 	stream.count = 1;
 	stream.packet = &pack;
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", "rtp", 0);
+	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600", 0);
 	CHECK("star6e output send frame rtp prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e output send frame rtp init", ret == 0);
-	actual = star6e_output_send_frame(&output, &stream, 1400,
-		test_star6e_output_rtp_send_stub, &expected);
+	actual = star6e_output_send_frame(&output, &stream, test_star6e_output_rtp_send_stub, &expected);
 	CHECK("star6e output send frame rtp callback called",
 		g_test_star6e_rtp_send_called == 1);
 	CHECK("star6e output send frame rtp callback args",
 		g_test_star6e_rtp_send_valid == 1);
 	CHECK("star6e output send frame rtp return", actual == expected);
-	star6e_output_teardown(&output);
-	return failures;
-}
-
-static int test_star6e_output_udp_send_compact_frame(void)
-{
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	MI_VENC_Pack_t packs[2];
-	MI_VENC_Stream_t stream = {0};
-	uint8_t data_a[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-	uint8_t data_b[12] = { 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 };
-	uint8_t buf[32];
-	char uri[64];
-	uint16_t port;
-	ssize_t received;
-	size_t total_bytes;
-	int recv_socket;
-	int failures = 0;
-	int ret;
-
-	memset(packs, 0, sizeof(packs));
-	packs[0].data = data_a;
-	packs[0].length = sizeof(data_a);
-	packs[0].packNum = 2;
-	packs[0].packetInfo[0].offset = 1;
-	packs[0].packetInfo[0].length = 3;
-	packs[0].packetInfo[1].offset = 6;
-	packs[0].packetInfo[1].length = 4;
-
-	packs[1].data = data_b;
-	packs[1].length = sizeof(data_b);
-	packs[1].offset = 5;
-
-	stream.count = 2;
-	stream.packet = packs;
-
-	recv_socket = create_udp_receiver(&port);
-	CHECK("star6e output compact frame receiver", recv_socket >= 0);
-	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "compact", 0);
-	CHECK("star6e output compact frame prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e output compact frame init", ret == 0);
-	total_bytes = star6e_output_send_compact_frame(&output, &stream, 64);
-	CHECK("star6e output compact frame bytes", total_bytes == 14);
-
-	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("star6e output compact frame recv 0 size", received == 3);
-	CHECK("star6e output compact frame recv 0 data",
-		received == 3 && memcmp(buf, data_a + 1, 3) == 0);
-
-	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("star6e output compact frame recv 1 size", received == 4);
-	CHECK("star6e output compact frame recv 1 data",
-		received == 4 && memcmp(buf, data_a + 6, 4) == 0);
-
-	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("star6e output compact frame recv 2 size", received == 7);
-	CHECK("star6e output compact frame recv 2 data",
-		received == 7 && memcmp(buf, data_b + 5, 7) == 0);
-
-	star6e_output_teardown(&output);
-	close(recv_socket);
-	return failures;
-}
-
-static int test_star6e_output_send_frame_compact_dispatch(void)
-{
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	MI_VENC_Pack_t pack = {0};
-	MI_VENC_Stream_t stream = {0};
-	uint8_t data[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
-	uint8_t buf[32];
-	char uri[64];
-	uint16_t port;
-	ssize_t received;
-	size_t total_bytes;
-	int recv_socket;
-	int failures = 0;
-	int ret;
-
-	pack.data = data;
-	pack.length = sizeof(data);
-	pack.offset = 4;
-	stream.count = 1;
-	stream.packet = &pack;
-
-	recv_socket = create_udp_receiver(&port);
-	CHECK("star6e output send frame compact receiver", recv_socket >= 0);
-	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "compact", 0);
-	CHECK("star6e output send frame compact prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e output send frame compact init", ret == 0);
-	g_test_star6e_rtp_send_called = 0;
-	g_test_star6e_rtp_send_valid = 0;
-	total_bytes = star6e_output_send_frame(&output, &stream, 64,
-		test_star6e_output_rtp_send_stub, NULL);
-	CHECK("star6e output send frame compact callback skipped",
-		g_test_star6e_rtp_send_called == 0);
-	CHECK("star6e output send frame compact bytes", total_bytes == 8);
-
-	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("star6e output send frame compact recv size", received == 8);
-	CHECK("star6e output send frame compact recv data",
-		received == 8 && memcmp(buf, data + 4, 8) == 0);
-
-	star6e_output_teardown(&output);
-	close(recv_socket);
-	return failures;
-}
-
-static int test_star6e_output_shm_compact_rejected(void)
-{
-	char uri[64];
-	Star6eOutputSetup setup;
-	int failures = 0;
-	int ret;
-
-	snprintf(uri, sizeof(uri), "shm://test_star6e_output_bad_%ld", (long)getpid());
-	ret = star6e_output_prepare(&setup, uri, "compact", 0);
-	CHECK("star6e output shm compact rejected", ret == -1);
-	return failures;
-}
-
-static int test_star6e_output_shm_apply_server_rejected(void)
-{
-	char uri[64];
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	int failures = 0;
-	int ret;
-
-	snprintf(uri, sizeof(uri), "shm://test_star6e_output_apply_%ld", (long)getpid());
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
-	CHECK("star6e output shm apply prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e output shm apply init", ret == 0);
-	ret = star6e_output_apply_server(&output, "udp://127.0.0.1:5602");
-	CHECK("star6e output shm apply rejected", ret == -1);
 	star6e_output_teardown(&output);
 	return failures;
 }
@@ -896,28 +603,13 @@ static int test_star6e_output_empty_server_prepare(void)
 	int failures = 0;
 	int ret;
 
-	ret = star6e_output_prepare(&setup, "", "rtp", 0);
+	ret = star6e_output_prepare(&setup, "", 0);
 	CHECK("star6e output empty prepare", ret == 0);
 	CHECK("star6e output empty prepare has no server", setup.has_server == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e output empty init", ret == 0);
 	CHECK("star6e output empty socket", output.socket_handle == -1);
-	CHECK("star6e output empty ring", output.ring == NULL);
 	star6e_output_teardown(&output);
-	return failures;
-}
-
-static int test_star6e_output_prepare_defaults_to_rtp(void)
-{
-	Star6eOutputSetup setup;
-	int failures = 0;
-	int ret;
-
-	ret = star6e_output_prepare(&setup, "udp://127.0.0.1:5600",
-		"unexpected", 0);
-	CHECK("star6e output default mode prepare", ret == 0);
-	CHECK("star6e output default mode is rtp",
-		star6e_output_setup_is_rtp(&setup));
 	return failures;
 }
 
@@ -951,11 +643,11 @@ static int test_star6e_audio_output_send_rtp(void)
 	recv_socket = create_udp_receiver(&port);
 	CHECK("star6e audio rtp receiver", recv_socket >= 0);
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
+	ret = star6e_output_prepare(&setup, uri, 0);
 	CHECK("star6e audio rtp prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e audio rtp output init", ret == 0);
-	ret = star6e_audio_output_init(&audio_output, &output, 0, 1400);
+	ret = star6e_audio_output_init(&audio_output, &output, 0);
 	CHECK("star6e audio rtp init", ret == 0);
 	CHECK("star6e audio rtp port", star6e_audio_output_port(&audio_output) == port);
 
@@ -989,48 +681,29 @@ static int test_star6e_audio_output_send_rtp(void)
 	CHECK("star6e audio rtp timestamp advance",
 		rtp_state.timestamp == 0x01020304u + 320u);
 
+	/* A retarget in progress (odd transport_gen) drops the frame, but RTP
+	 * time and sequence still advance, so the receiver sees a gap rather
+	 * than later audio shifted against video. */
+	output.transport_gen++;
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload),
+		&rtp_state, 320);
+	CHECK("star6e audio rtp torn target dropped", ret != 0 &&
+		recv(recv_socket, buf, sizeof(buf), MSG_DONTWAIT) < 0);
+	CHECK("star6e audio rtp drop advances seq and timestamp",
+		rtp_state.seq == 0x1236 &&
+		rtp_state.timestamp == 0x01020304u + 640u);
+	output.transport_gen++;
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload),
+		&rtp_state, 320);
+	received = recv(recv_socket, buf, sizeof(buf), 0);
+	CHECK("star6e audio rtp after drop: gap in seq, time kept",
+		ret == 0 && received >= 8 && buf[2] == 0x12 && buf[3] == 0x36 &&
+		buf[4] == 0x01 && buf[5] == 0x02 && buf[6] == 0x05 &&
+		buf[7] == 0x84);
+
 	star6e_audio_output_teardown(&audio_output);
 	star6e_output_teardown(&output);
 	close(recv_socket);
-	return failures;
-}
-
-static int test_star6e_audio_output_shm_dedicated_local_udp(void)
-{
-	char uri[64];
-	Star6eOutputSetup setup;
-	Star6eOutput output;
-	Star6eAudioOutput audio_output;
-	uint8_t payload[2] = { 3, 1 };
-	uint8_t buf[16];
-	uint16_t audio_port;
-	ssize_t received;
-	int recv_socket_audio;
-	int failures = 0;
-	int ret;
-
-	snprintf(uri, sizeof(uri), "shm://test_star6e_audio_shm_%ld", (long)getpid());
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
-	CHECK("star6e audio shm prepare", ret == 0);
-	ret = star6e_output_init(&output, &setup);
-	CHECK("star6e audio shm output init", ret == 0);
-	recv_socket_audio = create_udp_receiver(&audio_port);
-	CHECK("star6e audio shm receiver", recv_socket_audio >= 0);
-	ret = star6e_audio_output_init(&audio_output, &output, audio_port, 16);
-	CHECK("star6e audio shm dedicated init", ret == 0);
-	CHECK("star6e audio shm dedicated port",
-		star6e_audio_output_port(&audio_output) == audio_port);
-	ret = star6e_audio_output_send_compact(&audio_output, payload, sizeof(payload));
-	CHECK("star6e audio shm dedicated send", ret == 0);
-	received = recv(recv_socket_audio, buf, sizeof(buf), 0);
-	CHECK("star6e audio shm dedicated recv size", received == 6);
-	CHECK("star6e audio shm dedicated recv data",
-		received == 6 && buf[0] == 0xAA && buf[1] == 0x01 &&
-		buf[2] == 0x00 && buf[3] == 0x02 &&
-		memcmp(buf + 4, payload, sizeof(payload)) == 0);
-	star6e_audio_output_teardown(&audio_output);
-	star6e_output_teardown(&output);
-	close(recv_socket_audio);
 	return failures;
 }
 
@@ -1039,6 +712,7 @@ static int test_star6e_audio_output_shared_apply_server(void)
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	Star6eAudioOutput audio_output;
+	RtpPacketizerState rtp_state = { .payload_type = 110 };
 	uint8_t payload[3] = { 9, 8, 7 };
 	uint8_t buf[16];
 	char uri_a[64];
@@ -1058,34 +732,32 @@ static int test_star6e_audio_output_shared_apply_server(void)
 	snprintf(uri_a, sizeof(uri_a), "udp://127.0.0.1:%u", port_a);
 	snprintf(uri_b, sizeof(uri_b), "udp://127.0.0.1:%u", port_b);
 
-	ret = star6e_output_prepare(&setup, uri_a, "compact", 0);
+	ret = star6e_output_prepare(&setup, uri_a, 0);
 	CHECK("star6e audio shared prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e audio shared output init", ret == 0);
-	ret = star6e_audio_output_init(&audio_output, &output, 0, 16);
+	ret = star6e_audio_output_init(&audio_output, &output, 0);
 	CHECK("star6e audio shared init", ret == 0);
 
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio shared send a", ret == 0);
 	received = recv(recv_socket_a, buf, sizeof(buf), 0);
-	CHECK("star6e audio shared recv a size", received == 7);
+	CHECK("star6e audio shared recv a size", received == 15);
 	CHECK("star6e audio shared recv a data",
-		received == 7 && buf[0] == 0xAA && buf[1] == 0x01 &&
-		buf[2] == 0x00 && buf[3] == 0x03 &&
-		memcmp(buf + 4, payload, sizeof(payload)) == 0);
+		received == 15 && buf[0] == 0x80 && buf[1] == 110 &&
+		memcmp(buf + 12, payload, sizeof(payload)) == 0);
 
 	ret = star6e_output_apply_server(&output, uri_b);
 	CHECK("star6e audio shared apply server", ret == 0);
 	CHECK("star6e audio shared port update",
 		star6e_audio_output_port(&audio_output) == port_b);
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio shared send b", ret == 0);
 	received = recv(recv_socket_b, buf, sizeof(buf), 0);
-	CHECK("star6e audio shared recv b size", received == 7);
+	CHECK("star6e audio shared recv b size", received == 15);
 	CHECK("star6e audio shared recv b data",
-		received == 7 && buf[0] == 0xAA && buf[1] == 0x01 &&
-		buf[2] == 0x00 && buf[3] == 0x03 &&
-		memcmp(buf + 4, payload, sizeof(payload)) == 0);
+		received == 15 && buf[0] == 0x80 && buf[1] == 110 &&
+		memcmp(buf + 12, payload, sizeof(payload)) == 0);
 
 	star6e_audio_output_teardown(&audio_output);
 	star6e_output_teardown(&output);
@@ -1099,6 +771,7 @@ static int test_star6e_audio_output_shared_switch_udp_to_unix(void)
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	Star6eAudioOutput audio_output;
+	RtpPacketizerState rtp_state = { .payload_type = 110 };
 	uint8_t payload[3] = { 7, 6, 5 };
 	uint8_t buf[16];
 	char udp_uri[64];
@@ -1120,30 +793,29 @@ static int test_star6e_audio_output_shared_switch_udp_to_unix(void)
 	snprintf(udp_uri, sizeof(udp_uri), "udp://127.0.0.1:%u", udp_port);
 	snprintf(unix_uri, sizeof(unix_uri), "unix://%s", unix_name);
 
-	ret = star6e_output_prepare(&setup, udp_uri, "compact", 0);
+	ret = star6e_output_prepare(&setup, udp_uri, 0);
 	CHECK("star6e audio udp->unix prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e audio udp->unix output init", ret == 0);
-	ret = star6e_audio_output_init(&audio_output, &output, 0, 16);
+	ret = star6e_audio_output_init(&audio_output, &output, 0);
 	CHECK("star6e audio udp->unix audio init", ret == 0);
 
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio udp->unix send udp", ret == 0);
 	received = recv(udp_socket, buf, sizeof(buf), 0);
-	CHECK("star6e audio udp->unix recv udp size", received == 7);
+	CHECK("star6e audio udp->unix recv udp size", received == 15);
 
 	ret = star6e_output_apply_server(&output, unix_uri);
 	CHECK("star6e audio udp->unix apply unix", ret == 0);
 	CHECK("star6e audio udp->unix shared port reset",
 		star6e_audio_output_port(&audio_output) == 0);
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio udp->unix send unix", ret == 0);
 	received = recv(unix_socket, buf, sizeof(buf), 0);
-	CHECK("star6e audio udp->unix recv unix size", received == 7);
+	CHECK("star6e audio udp->unix recv unix size", received == 15);
 	CHECK("star6e audio udp->unix recv unix data",
-		received == 7 && buf[0] == 0xAA && buf[1] == 0x01 &&
-		buf[2] == 0x00 && buf[3] == 0x03 &&
-		memcmp(buf + 4, payload, sizeof(payload)) == 0);
+		received == 15 && buf[0] == 0x80 && buf[1] == 110 &&
+		memcmp(buf + 12, payload, sizeof(payload)) == 0);
 
 	star6e_audio_output_teardown(&audio_output);
 	star6e_output_teardown(&output);
@@ -1157,6 +829,7 @@ static int test_star6e_audio_output_dedicated_port(void)
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	Star6eAudioOutput audio_output;
+	RtpPacketizerState rtp_state = { .payload_type = 110 };
 	uint8_t payload[2] = { 4, 2 };
 	uint8_t buf[16];
 	char video_uri_a[64];
@@ -1181,11 +854,11 @@ static int test_star6e_audio_output_dedicated_port(void)
 	snprintf(video_uri_a, sizeof(video_uri_a), "udp://127.0.0.1:%u", video_port_a);
 	snprintf(video_uri_b, sizeof(video_uri_b), "udp://127.0.0.1:%u", video_port_b);
 
-	ret = star6e_output_prepare(&setup, video_uri_a, "compact", 0);
+	ret = star6e_output_prepare(&setup, video_uri_a, 0);
 	CHECK("star6e audio dedicated prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e audio dedicated output init", ret == 0);
-	ret = star6e_audio_output_init(&audio_output, &output, audio_port, 16);
+	ret = star6e_audio_output_init(&audio_output, &output, audio_port);
 	CHECK("star6e audio dedicated init", ret == 0);
 	CHECK("star6e audio dedicated port",
 		star6e_audio_output_port(&audio_output) == audio_port);
@@ -1194,15 +867,14 @@ static int test_star6e_audio_output_dedicated_port(void)
 	CHECK("star6e audio dedicated apply server", ret == 0);
 	CHECK("star6e audio dedicated port stable",
 		star6e_audio_output_port(&audio_output) == audio_port);
-	ret = star6e_audio_output_send_compact(&audio_output, payload, sizeof(payload));
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio dedicated send", ret == 0);
 
 	received = recv(recv_socket_audio, buf, sizeof(buf), 0);
-	CHECK("star6e audio dedicated recv size", received == 6);
+	CHECK("star6e audio dedicated recv size", received == 14);
 	CHECK("star6e audio dedicated recv data",
-		received == 6 && buf[0] == 0xAA && buf[1] == 0x01 &&
-		buf[2] == 0x00 && buf[3] == 0x02 &&
-		memcmp(buf + 4, payload, sizeof(payload)) == 0);
+		received == 14 && buf[0] == 0x80 && buf[1] == 110 &&
+		memcmp(buf + 12, payload, sizeof(payload)) == 0);
 
 	star6e_audio_output_teardown(&audio_output);
 	star6e_output_teardown(&output);
@@ -1217,6 +889,7 @@ static int test_star6e_audio_output_unix_dedicated_local_udp(void)
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	Star6eAudioOutput audio_output;
+	RtpPacketizerState rtp_state = { .payload_type = 110 };
 	uint8_t payload[2] = { 4, 2 };
 	uint8_t buf[16];
 	char unix_name_a[64];
@@ -1244,30 +917,29 @@ static int test_star6e_audio_output_unix_dedicated_local_udp(void)
 	snprintf(unix_uri_a, sizeof(unix_uri_a), "unix://%s", unix_name_a);
 	snprintf(unix_uri_b, sizeof(unix_uri_b), "unix://%s", unix_name_b);
 
-	ret = star6e_output_prepare(&setup, unix_uri_a, "compact", 0);
+	ret = star6e_output_prepare(&setup, unix_uri_a, 0);
 	CHECK("star6e audio unix dedicated prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e audio unix dedicated output init", ret == 0);
-	ret = star6e_audio_output_init(&audio_output, &output, audio_port, 16);
+	ret = star6e_audio_output_init(&audio_output, &output, audio_port);
 	CHECK("star6e audio unix dedicated init", ret == 0);
 	CHECK("star6e audio unix dedicated port",
 		star6e_audio_output_port(&audio_output) == audio_port);
 
-	ret = star6e_audio_output_send_compact(&audio_output, payload, sizeof(payload));
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio unix dedicated send a", ret == 0);
 	received = recv(recv_socket_audio, buf, sizeof(buf), 0);
-	CHECK("star6e audio unix dedicated recv a size", received == 6);
+	CHECK("star6e audio unix dedicated recv a size", received == 14);
 	CHECK("star6e audio unix dedicated recv a data",
-		received == 6 && buf[0] == 0xAA && buf[1] == 0x01 &&
-		buf[2] == 0x00 && buf[3] == 0x02 &&
-		memcmp(buf + 4, payload, sizeof(payload)) == 0);
+		received == 14 && buf[0] == 0x80 && buf[1] == 110 &&
+		memcmp(buf + 12, payload, sizeof(payload)) == 0);
 
 	ret = star6e_output_apply_server(&output, unix_uri_b);
 	CHECK("star6e audio unix dedicated apply b", ret == 0);
-	ret = star6e_audio_output_send_compact(&audio_output, payload, sizeof(payload));
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("star6e audio unix dedicated send b", ret == 0);
 	received = recv(recv_socket_audio, buf, sizeof(buf), 0);
-	CHECK("star6e audio unix dedicated recv b size", received == 6);
+	CHECK("star6e audio unix dedicated recv b size", received == 14);
 
 	star6e_audio_output_teardown(&audio_output);
 	star6e_output_teardown(&output);
@@ -1295,11 +967,11 @@ static int test_star6e_audio_output_shared_teardown_keeps_video_socket(void)
 	recv_socket = create_udp_receiver(&port);
 	CHECK("star6e audio shared teardown receiver", recv_socket >= 0);
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
-	ret = star6e_output_prepare(&setup, uri, "rtp", 0);
+	ret = star6e_output_prepare(&setup, uri, 0);
 	CHECK("star6e audio shared teardown prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e audio shared teardown output init", ret == 0);
-	ret = star6e_audio_output_init(&audio_output, &output, 0, 1400);
+	ret = star6e_audio_output_init(&audio_output, &output, 0);
 	CHECK("star6e audio shared teardown init", ret == 0);
 
 	star6e_audio_output_teardown(&audio_output);
@@ -1320,6 +992,7 @@ static int test_audio_target_cache_gen_tracks_transport(void)
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	Star6eAudioOutput audio_output;
+	RtpPacketizerState rtp_state = { .payload_type = 110 };
 	uint8_t payload[2] = { 0xAB, 0xCD };
 	uint8_t buf[16];
 	char uri_a[64];
@@ -1340,21 +1013,21 @@ static int test_audio_target_cache_gen_tracks_transport(void)
 	snprintf(uri_a, sizeof(uri_a), "udp://127.0.0.1:%u", port_a);
 	snprintf(uri_b, sizeof(uri_b), "udp://127.0.0.1:%u", port_b);
 
-	ret = star6e_output_prepare(&setup, uri_a, "compact", 0);
+	ret = star6e_output_prepare(&setup, uri_a, 0);
 	CHECK("cache gen prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("cache gen output init", ret == 0);
 	gen_after_init = output.transport_gen;
 	CHECK("cache gen init > 0", gen_after_init > 0);
 
-	ret = star6e_audio_output_init(&audio_output, &output, 0, 16);
+	ret = star6e_audio_output_init(&audio_output, &output, 0);
 	CHECK("cache gen audio init", ret == 0);
 	CHECK("cache starts invalid", audio_output.cache_valid == 0);
 
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("cache gen send a", ret == 0);
 	received = recv(recv_a, buf, sizeof(buf), 0);
-	CHECK("cache gen recv a", received == 6);
+	CHECK("cache gen recv a", received == 14);
 	CHECK("cache now valid", audio_output.cache_valid == 1);
 	CHECK("cached gen matches", audio_output.cached_gen == gen_after_init);
 
@@ -1362,10 +1035,10 @@ static int test_audio_target_cache_gen_tracks_transport(void)
 	CHECK("cache gen apply server", ret == 0);
 	CHECK("gen incremented", output.transport_gen == gen_after_init + 2);
 
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("cache gen send b", ret == 0);
 	received = recv(recv_b, buf, sizeof(buf), 0);
-	CHECK("cache gen recv b", received == 6);
+	CHECK("cache gen recv b", received == 14);
 	CHECK("cached gen updated", audio_output.cached_gen == gen_after_init + 2);
 
 	star6e_audio_output_teardown(&audio_output);
@@ -1380,6 +1053,7 @@ static int test_audio_target_cache_hit_stable(void)
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	Star6eAudioOutput audio_output;
+	RtpPacketizerState rtp_state = { .payload_type = 110 };
 	uint8_t payload[2] = { 0x11, 0x22 };
 	uint8_t buf[16];
 	char uri[64];
@@ -1394,26 +1068,26 @@ static int test_audio_target_cache_hit_stable(void)
 	CHECK("cache hit receiver", recv_socket >= 0);
 	snprintf(uri, sizeof(uri), "udp://127.0.0.1:%u", port);
 
-	ret = star6e_output_prepare(&setup, uri, "compact", 0);
+	ret = star6e_output_prepare(&setup, uri, 0);
 	CHECK("cache hit prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("cache hit output init", ret == 0);
 	gen_after_init = output.transport_gen;
 
-	ret = star6e_audio_output_init(&audio_output, &output, 0, 16);
+	ret = star6e_audio_output_init(&audio_output, &output, 0);
 	CHECK("cache hit audio init", ret == 0);
 
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("cache hit send 1", ret == 0);
 	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("cache hit recv 1", received == 6);
+	CHECK("cache hit recv 1", received == 14);
 	CHECK("cache valid after send 1", audio_output.cache_valid == 1);
 	CHECK("cached gen after send 1", audio_output.cached_gen == gen_after_init);
 
-	ret = star6e_audio_output_send(&audio_output, payload, sizeof(payload), NULL, 0);
+	ret = star6e_audio_output_send_rtp(&audio_output, payload, sizeof(payload), &rtp_state, 0);
 	CHECK("cache hit send 2", ret == 0);
 	received = recv(recv_socket, buf, sizeof(buf), 0);
-	CHECK("cache hit recv 2", received == 6);
+	CHECK("cache hit recv 2", received == 14);
 	CHECK("gen unchanged", output.transport_gen == gen_after_init);
 	CHECK("cache still valid", audio_output.cache_valid == 1);
 
@@ -1423,93 +1097,54 @@ static int test_audio_target_cache_hit_stable(void)
 	return failures;
 }
 
-/* Drive a SHM ring to a target fill % by writing directly via the ring
- * helper, then call star6e_output_observe_pressure and assert the
- * hysteresis state machine.  Skip-on-pressure was rolled back (broke
- * H.265 reference chains); the observation API is telemetry-only now. */
-static void fill_ring_to_pct(venc_ring_t *ring, uint8_t target_pct)
-{
-	uint64_t w = __atomic_load_n(&ring->hdr->write_idx, __ATOMIC_RELAXED);
-	uint64_t rd = __atomic_load_n(&ring->hdr->read_idx, __ATOMIC_RELAXED);
-	uint32_t want = (uint32_t)((uint64_t)ring->hdr->slot_count *
-		target_pct / 100u);
-	uint32_t cur_used = (uint32_t)(w - rd);
-	uint8_t pkt[16] = { 0 };
-
-	while (cur_used < want) {
-		if (venc_ring_write3(ring, pkt, sizeof(pkt), NULL, 0, NULL, 0) != 0)
-			break;
-		cur_used++;
-	}
-}
-
-static void drain_ring_to_pct(venc_ring_t *ring, uint8_t target_pct)
-{
-	uint64_t w = __atomic_load_n(&ring->hdr->write_idx, __ATOMIC_RELAXED);
-	uint64_t rd = __atomic_load_n(&ring->hdr->read_idx, __ATOMIC_RELAXED);
-	uint32_t want = (uint32_t)((uint64_t)ring->hdr->slot_count *
-		target_pct / 100u);
-	uint32_t cur_used = (uint32_t)(w - rd);
-
-	while (cur_used > want) {
-		__atomic_store_n(&ring->hdr->read_idx, rd + 1, __ATOMIC_RELEASE);
-		rd++;
-		cur_used--;
-	}
-}
-
+/* venc_observe_pressure is telemetry-only: a 75/50 hysteresis flag plus a
+ * "frames observed in pressure" counter.  Skip-on-pressure was rolled back
+ * (broke H.265 reference chains), so nothing here directs a skip. */
 static int test_star6e_output_backpressure_hysteresis(void)
 {
-	char uri[64];
 	Star6eOutputSetup setup;
-	Star6eOutput output;
+	int in_pressure = 0;
+	uint32_t drops = 0;
 	int failures = 0;
-	uint32_t base_drops;
 
-	snprintf(uri, sizeof(uri), "shm://test_star6e_bp_%ld", (long)getpid());
-	CHECK("bp prepare",
-		star6e_output_prepare(&setup, uri, "rtp", 0) == 0);
-	CHECK("bp init", star6e_output_init(&output, &setup) == 0);
+	/* NULL outputs are ignored, not dereferenced. */
+	venc_observe_pressure(90, NULL, &drops);
+	venc_observe_pressure(90, &in_pressure, NULL);
+	CHECK("bp null args ignored", in_pressure == 0 && drops == 0);
 
-	/* Empty ring — must not enter pressure. */
-	star6e_output_observe_pressure(&output);
-	CHECK("bp empty in_pressure", output.in_pressure == 0);
-	CHECK("bp empty drops", output.pressure_drops == 0);
-	CHECK("bp empty cached fill", output.last_fill_pct == 0);
+	/* Empty / below high water (74%) — no pressure, nothing counted. */
+	venc_observe_pressure(0, &in_pressure, &drops);
+	CHECK("bp empty in_pressure", in_pressure == 0);
+	venc_observe_pressure(74, &in_pressure, &drops);
+	CHECK("bp 74pct in_pressure", in_pressure == 0);
+	CHECK("bp 74pct drops unchanged", drops == 0);
 
-	/* Fill below high water (74%) — still no pressure. */
-	fill_ring_to_pct(output.ring, 74);
-	star6e_output_observe_pressure(&output);
-	CHECK("bp 74pct in_pressure", output.in_pressure == 0);
-	CHECK("bp 74pct drops unchanged", output.pressure_drops == 0);
+	/* At high water (75%) — enter pressure, counter ticks. */
+	venc_observe_pressure(VENC_PRESSURE_HIGH_WATER_PCT, &in_pressure, &drops);
+	CHECK("bp 75pct in_pressure", in_pressure == 1);
+	CHECK("bp 75pct drop counted", drops == 1);
 
-	/* Fill at high water (75%) — enter pressure, drops counter ticks. */
-	fill_ring_to_pct(output.ring, 75);
-	star6e_output_observe_pressure(&output);
-	CHECK("bp 75pct in_pressure", output.in_pressure == 1);
-	base_drops = output.pressure_drops;
-	CHECK("bp 75pct drop counted", base_drops == 1);
-	CHECK("bp 75pct cached fill", output.last_fill_pct >= 75);
+	/* Between low and high — must STAY in pressure (hysteresis). */
+	venc_observe_pressure(60, &in_pressure, &drops);
+	CHECK("bp 60pct still in_pressure", in_pressure == 1);
+	CHECK("bp 60pct drop incremented", drops == 2);
 
-	/* Drain to between low and high — must STAY in pressure (hysteresis). */
-	drain_ring_to_pct(output.ring, 60);
-	star6e_output_observe_pressure(&output);
-	CHECK("bp 60pct still in_pressure", output.in_pressure == 1);
-	CHECK("bp 60pct drop incremented", output.pressure_drops == base_drops + 1);
+	/* At low water (50%) — must STAY in pressure (strict <). */
+	venc_observe_pressure(VENC_PRESSURE_LOW_WATER_PCT, &in_pressure, &drops);
+	CHECK("bp 50pct still in_pressure", in_pressure == 1);
+	CHECK("bp 50pct drop incremented", drops == 3);
 
-	/* Drain at low water (50%) — must STAY in pressure (strict <). */
-	drain_ring_to_pct(output.ring, 50);
-	star6e_output_observe_pressure(&output);
-	CHECK("bp 50pct still in_pressure", output.in_pressure == 1);
+	/* Below low water (49%) — exit pressure; that frame is not counted. */
+	venc_observe_pressure(49, &in_pressure, &drops);
+	CHECK("bp 49pct in_pressure cleared", in_pressure == 0);
+	CHECK("bp 49pct drops unchanged", drops == 3);
 
-	/* Drain below low water (49%) — exit pressure. */
-	drain_ring_to_pct(output.ring, 49);
-	star6e_output_observe_pressure(&output);
-	CHECK("bp 49pct in_pressure cleared", output.in_pressure == 0);
+	/* Re-entry needs high water again, not just low water. */
+	venc_observe_pressure(74, &in_pressure, &drops);
+	CHECK("bp 74pct after exit still clear", in_pressure == 0);
 
-	/* Non-SHM output (UDP) — observation runs but stays at 0% fill (no
-	 * receiver to back the kernel send queue up). */
-	star6e_output_teardown(&output);
+	/* UDP output — observation runs but stays at 0% fill (no receiver
+	 * to back the kernel send queue up). */
 	{
 		uint16_t port = 0;
 		int recv_fd = create_udp_receiver(&port);
@@ -1519,10 +1154,26 @@ static int test_star6e_output_backpressure_hysteresis(void)
 		CHECK("bp udp recv socket", recv_fd >= 0);
 		snprintf(udp_uri, sizeof(udp_uri), "udp://127.0.0.1:%u", port);
 		CHECK("bp udp prepare",
-			star6e_output_prepare(&setup, udp_uri, "rtp", 0) == 0);
+			star6e_output_prepare(&setup, udp_uri, 0) == 0);
 		CHECK("bp udp init", star6e_output_init(&udp_out, &setup) == 0);
 		star6e_output_observe_pressure(&udp_out);
-		CHECK("bp udp in_pressure", udp_out.in_pressure == 0);
+		CHECK("bp udp in_pressure", udp_out.pressure.in_pressure == 0);
+		{
+			RtpSidecarTransportInfo ti;
+
+			udp_out.pressure.last_fill_pct = 42;
+			udp_out.pressure.last_full_drops = 7;
+			udp_out.pressure.last_writes = 9;
+			CHECK("bp trailer from the cache",
+				venc_pressure_transport_info(&udp_out.pressure,
+					NULL, udp_out.transport,
+					udp_out.socket_handle, &ti) == &ti &&
+				ti.fill_pct == 42 && ti.transport_drops == 7 &&
+				ti.packets_sent == 9);
+			CHECK("bp no fill source, no trailer",
+				venc_pressure_transport_info(&udp_out.pressure,
+					NULL, udp_out.transport, -1, &ti) == NULL);
+		}
 		star6e_output_teardown(&udp_out);
 		if (recv_fd >= 0)
 			close(recv_fd);
@@ -1581,7 +1232,7 @@ static int test_output_socket_dontwait_calibrates_a_blocking_socket(void)
  * sender's SIOCOUTQ rises until SO_SNDBUF caps it.  We send raw bytes
  * directly through output->socket_handle so the test doesn't depend on
  * the higher-level RTP send path; the hysteresis state machine itself
- * is already covered by the SHM test.  This test specifically validates
+ * is already covered by the venc_observe_pressure unit test.  This test specifically validates
  * the UNIX-fill plumbing and the observe_pressure transport switch. */
 static int test_star6e_output_unix_backpressure(void)
 {
@@ -1599,14 +1250,14 @@ static int test_star6e_output_unix_backpressure(void)
 
 	snprintf(uri, sizeof(uri), "unix://%s", abstract_name);
 	CHECK("unix bp prepare",
-		star6e_output_prepare(&setup, uri, "rtp", 0) == 0);
+		star6e_output_prepare(&setup, uri, 0) == 0);
 	CHECK("unix bp init", star6e_output_init(&output, &setup) == 0);
 	CHECK("unix bp transport",
 		output.transport == VENC_OUTPUT_URI_UNIX);
 
 	/* Empty queue — must not enter pressure. */
 	star6e_output_observe_pressure(&output);
-	CHECK("unix bp empty in_pressure", output.in_pressure == 0);
+	CHECK("unix bp empty in_pressure", output.pressure.in_pressure == 0);
 
 	/* Stuff the queue with MTU-sized RTP payloads — the size that
 	 * actually ships — until the kernel refuses.  A saturated queue must
@@ -1654,10 +1305,10 @@ static int test_star6e_output_unix_backpressure(void)
 			fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT);
 
 		star6e_output_observe_pressure(&output);
-		CHECK("unix bp entered pressure", output.in_pressure == 1);
-		CHECK("unix bp drop counted", output.pressure_drops > 0);
+		CHECK("unix bp entered pressure", output.pressure.in_pressure == 1);
+		CHECK("unix bp drop counted", output.pressure.pressure_drops > 0);
 		CHECK("unix bp cached fill",
-			output.last_fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT);
+			output.pressure.last_fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT);
 	}
 
 	/* Draining the receiver must release the pressure flag — proves the
@@ -1675,7 +1326,59 @@ static int test_star6e_output_unix_backpressure(void)
 		CHECK("unix bp drained below low water",
 			fill_pct < VENC_PRESSURE_LOW_WATER_PCT);
 		star6e_output_observe_pressure(&output);
-		CHECK("unix bp left pressure", output.in_pressure == 0);
+		CHECK("unix bp left pressure", output.pressure.in_pressure == 0);
+	}
+
+	star6e_output_teardown(&output);
+	if (recv_fd >= 0)
+		close(recv_fd);
+	return failures;
+}
+
+/* Wrapper-level cache: star6e_output_observe_pressure() must take the
+ * unix:// fill source and mirror the socket lifetime counters into the
+ * last_* fields the sidecar trailer and /api/v1/transport/status read.
+ * Without a fill source it must clear in_pressure and leave the cache. */
+static int test_star6e_output_observe_pressure_caches(void)
+{
+	char abstract_name[64];
+	char uri[80];
+	Star6eOutputSetup setup;
+	Star6eOutput output;
+	int recv_fd;
+	int failures = 0;
+
+	snprintf(abstract_name, sizeof(abstract_name),
+		"test_unix_cache_%ld", (long)getpid());
+	recv_fd = create_unix_receiver(abstract_name);
+	CHECK("cache recv socket", recv_fd >= 0);
+	snprintf(uri, sizeof(uri), "unix://%s", abstract_name);
+	CHECK("cache prepare",
+		star6e_output_prepare(&setup, uri, 0) == 0);
+	CHECK("cache init", star6e_output_init(&output, &setup) == 0);
+
+	output.socket_writes = 7;
+	output.socket_drops = 3;
+	output.pressure.last_oversize_drops = 99;
+	star6e_output_observe_pressure(&output);
+	CHECK("cache empty fill", output.pressure.last_fill_pct == 0);
+	CHECK("cache writes", output.pressure.last_writes == 7);
+	CHECK("cache full drops", output.pressure.last_full_drops == 3);
+	CHECK("cache no oversize on unix", output.pressure.last_oversize_drops == 0);
+	CHECK("cache no pressure", output.pressure.in_pressure == 0 &&
+		output.pressure.pressure_drops == 0);
+
+	/* No fill source: the flag clears, the cache is left as it was. */
+	{
+		int fd = output.socket_handle;
+
+		output.socket_handle = -1;
+		output.pressure.in_pressure = 1;
+		output.socket_writes = 8;
+		star6e_output_observe_pressure(&output);
+		CHECK("cache no source clears pressure", output.pressure.in_pressure == 0);
+		CHECK("cache no source keeps cache", output.pressure.last_writes == 7);
+		output.socket_handle = fd;
 	}
 
 	star6e_output_teardown(&output);
@@ -1718,7 +1421,7 @@ static int test_star6e_output_unix_flush_is_bounded(void)
 
 	snprintf(uri, sizeof(uri), "unix://%s", abstract_name);
 	CHECK("unix bound prepare",
-		star6e_output_prepare(&setup, uri, "rtp", 0) == 0);
+		star6e_output_prepare(&setup, uri, 0) == 0);
 	CHECK("unix bound init", star6e_output_init(&output, &setup) == 0);
 	{
 		struct timeval timeout = {0};
@@ -1810,7 +1513,7 @@ static int test_star6e_output_unix_stall_mode_resumes_without_drops(void)
 
 	snprintf(uri, sizeof(uri), "unix://%s", abstract_name);
 	CHECK("unix stall prepare",
-		star6e_output_prepare(&setup, uri, "rtp", 0) == 0);
+		star6e_output_prepare(&setup, uri, 0) == 0);
 	setup.allow_unix_encoder_stall = 1;
 	CHECK("unix stall init", star6e_output_init(&output, &setup) == 0);
 	{
@@ -1875,57 +1578,82 @@ static int test_star6e_output_unix_stall_mode_resumes_without_drops(void)
 
 /* Regression guard for the v0.9.2 rollback: post-encode frame-skip
  * was removed because it broke the H.264/H.265 reference chain.  This
- * test fills a SHM ring above high_water, observes pressure to assert
- * the flag flips, then writes a packet via star6e_output_send_rtp_parts
- * and confirms the packet actually lands in the ring (i.e. the producer
+ * test saturates a unix:// peer queue, observes pressure to assert the
+ * flag flips, then writes a packet via star6e_output_send_rtp_parts
+ * and confirms the packet actually reaches the peer (i.e. the producer
  * NEVER bails out on the basis of in_pressure).  If a future change
  * re-introduces a skip-on-pressure shortcut anywhere in the send path,
  * this assertion fails immediately. */
 static int test_star6e_output_always_sends_under_pressure(void)
 {
-	char uri[64];
+	char name[64];
+	char uri[80];
 	Star6eOutputSetup setup;
 	Star6eOutput output;
 	int failures = 0;
-	uint64_t writes_before;
-	uint64_t writes_after;
+	int recv_fd;
+	int flags;
+	uint32_t writes_before;
+	uint8_t sink[2048];
+	ssize_t n, last_len = -1;
+	uint8_t last[32];
 	const uint8_t hdr[12] = { 0x80, 0x97, 0x00, 0x00 };
 	const uint8_t pay[8] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22 };
 
-	snprintf(uri, sizeof(uri), "shm://test_star6e_always_send_%ld",
+	snprintf(name, sizeof(name), "test_star6e_always_send_%ld",
 		(long)getpid());
+	recv_fd = create_unix_receiver(name);
+	CHECK("always-send recv socket", recv_fd >= 0);
+	snprintf(uri, sizeof(uri), "unix://%s", name);
 	CHECK("always-send prepare",
-		star6e_output_prepare(&setup, uri, "rtp", 0) == 0);
+		star6e_output_prepare(&setup, uri, 0) == 0);
 	CHECK("always-send init", star6e_output_init(&output, &setup) == 0);
 
-	/* Drive the ring above high water so observe_pressure asserts. */
-	fill_ring_to_pct(output.ring, 80);
+	/* Saturate the peer queue so observe_pressure asserts. */
+	memset(sink, 'X', 1400);
+	flags = fcntl(output.socket_handle, F_GETFL, 0);
+	(void)fcntl(output.socket_handle, F_SETFL, flags | O_NONBLOCK);
+	for (int i = 0; i < 4096; i++) {
+		if (sendto(output.socket_handle, sink, 1400, 0,
+		    (const struct sockaddr *)&output.dst, output.dst_len) <= 0)
+			break;
+	}
+	(void)fcntl(output.socket_handle, F_SETFL, flags);
+	output_socket_note_saturation(output.socket_handle, &output.send_queue);
 	star6e_output_observe_pressure(&output);
-	CHECK("always-send pressure asserted",
-		output.in_pressure == 1);
-	CHECK("always-send drop counted",
-		output.pressure_drops > 0);
+	CHECK("always-send pressure asserted", output.pressure.in_pressure == 1);
+	CHECK("always-send drop counted", output.pressure.pressure_drops > 0);
 
-	/* Drain enough room for one slot but stay above low_water so the
-	 * flag remains set when we send. */
-	drain_ring_to_pct(output.ring, 70);
-	CHECK("always-send still in pressure",
-		output.in_pressure == 1);
+	/* Free a few datagrams of room; the cached flag stays set. */
+	for (int i = 0; i < 4; i++)
+		(void)recv(recv_fd, sink, sizeof(sink), MSG_DONTWAIT);
+	CHECK("always-send still in pressure", output.pressure.in_pressure == 1);
 
-	/* Snapshot ring writes counter, send a packet, confirm it landed.
-	 * If a regression made the producer skip while in pressure,
-	 * writes_after would equal writes_before. */
-	writes_before = output.ring->stats.writes;
+	/* Send while in pressure and confirm it went out.  If a regression
+	 * made the producer skip while in pressure, the write counter would
+	 * not move and the peer would never see the packet. */
+	writes_before = __atomic_load_n(&output.socket_writes, __ATOMIC_RELAXED);
 	CHECK("always-send rtp send rc",
 		star6e_output_send_rtp_parts(&output,
 			hdr, sizeof(hdr),
 			pay, sizeof(pay),
 			NULL, 0) == 0);
-	writes_after = output.ring->stats.writes;
-	CHECK("always-send ring write happened",
-		writes_after == writes_before + 1);
+	CHECK("always-send socket write happened",
+		__atomic_load_n(&output.socket_writes, __ATOMIC_RELAXED) ==
+			writes_before + 1);
+	while ((n = recv(recv_fd, sink, sizeof(sink), MSG_DONTWAIT)) > 0) {
+		last_len = n;
+		if ((size_t)n <= sizeof(last))
+			memcpy(last, sink, (size_t)n);
+	}
+	CHECK("always-send packet reached the peer",
+		last_len == (ssize_t)(sizeof(hdr) + sizeof(pay)) &&
+		memcmp(last, hdr, sizeof(hdr)) == 0 &&
+		memcmp(last + sizeof(hdr), pay, sizeof(pay)) == 0);
 
 	star6e_output_teardown(&output);
+	if (recv_fd >= 0)
+		close(recv_fd);
 	return failures;
 }
 
@@ -1979,17 +1707,16 @@ static int test_star6e_output_frame_ring_full_drop_is_inert(void)
 	int i;
 
 	CHECK("ring drop prepare", star6e_output_prepare(&setup,
-		"frame-shm://test_full_drop", "compact", 0) == 0);
+		"frame-shm://test_full_drop", 0) == 0);
 	CHECK("ring drop init", star6e_output_init(&output, &setup) == 0);
 	test_ring_fill_p_frame(&pack, &stream, data, sizeof(data));
 
 	for (i = 0; i < 8; ++i) {  /* fill all 8 slots */
 		CHECK("ring drop fill slot",
-			star6e_output_send_frame(&output, &stream, 0,
-				NULL, NULL) > 0);
+			star6e_output_send_frame(&output, &stream, NULL, NULL) > 0);
 	}
 	CHECK("ring drop 9th drops",
-		star6e_output_send_frame(&output, &stream, 0, NULL, NULL) == 0);
+		star6e_output_send_frame(&output, &stream, NULL, NULL) == 0);
 	CHECK("ring drop counted",
 		output.frame_ring->stats.full_drops == 1);
 
@@ -1997,8 +1724,7 @@ static int test_star6e_output_frame_ring_full_drop_is_inert(void)
 	 * pacing state, because nothing is being paced. */
 	for (i = 0; i < 5; ++i)
 		CHECK("ring drop still drops",
-			star6e_output_send_frame(&output, &stream, 0,
-				NULL, NULL) == 0);
+			star6e_output_send_frame(&output, &stream, NULL, NULL) == 0);
 	CHECK("ring drop all counted",
 		output.frame_ring->stats.full_drops == 6);
 	CHECK("ring drop nothing extra written",
@@ -2022,7 +1748,7 @@ static int test_star6e_output_frame_ring_truncation_abort(void)
 	unsigned int k;
 
 	CHECK("ring trunc prepare", star6e_output_prepare(&setup,
-		"frame-shm://test_trunc_abort", "compact", 0) == 0);
+		"frame-shm://test_trunc_abort", 0) == 0);
 	CHECK("ring trunc init", star6e_output_init(&output, &setup) == 0);
 
 	memset(&pack, 0, sizeof(pack));
@@ -2038,7 +1764,7 @@ static int test_star6e_output_frame_ring_truncation_abort(void)
 	stream.count = 1;
 	stream.packet = &pack;
 
-	sent = star6e_output_send_frame(&output, &stream, 0, NULL, NULL);
+	sent = star6e_output_send_frame(&output, &stream, NULL, NULL);
 	CHECK("ring trunc aborted", sent == 0);
 	CHECK("ring trunc warned once", output.trunc_warned == 1);
 	CHECK("ring trunc nothing committed",
@@ -2055,7 +1781,7 @@ static int test_star6e_output_frame_ring_truncation_abort(void)
 	/* The abort must leave the ring writable. */
 	test_ring_fill_p_frame(&pack, &stream, data, 8);
 	CHECK("ring trunc ring still usable",
-		star6e_output_send_frame(&output, &stream, 0, NULL, NULL) > 0);
+		star6e_output_send_frame(&output, &stream, NULL, NULL) > 0);
 
 	star6e_output_teardown(&output);
 	return failures;
@@ -2444,7 +2170,7 @@ static int test_star6e_output_inert_start_keeps_policy(void)
 
 	/* A hostname: prepare accepts it, init cannot resolve it. */
 	CHECK("inert_prepare",
-		star6e_output_prepare(&setup, "udp://localhost:5600", "rtp", 0) == 0);
+		star6e_output_prepare(&setup, "udp://localhost:5600", 0) == 0);
 	setup.requested_connected_udp = 1;
 	setup.allow_unix_encoder_stall = 1;
 
@@ -2482,21 +2208,11 @@ int test_star6e_output(void)
 	failures += test_star6e_output_udp_send_rtp();
 	failures += test_star6e_output_fec();
 	failures += test_star6e_output_fec_live();
-	failures += test_star6e_output_udp_send_compact();
 	failures += test_star6e_output_unix_send_rtp();
-	failures += test_star6e_output_unix_send_compact();
 	failures += test_star6e_output_send_frame_rtp_dispatch();
-	failures += test_star6e_output_udp_send_compact_frame();
-	failures += test_star6e_output_send_frame_compact_dispatch();
-	failures += test_star6e_output_shm_init();
-	failures += test_star6e_output_shm_send_rtp();
-	failures += test_star6e_output_shm_compact_rejected();
-	failures += test_star6e_output_shm_apply_server_rejected();
 	failures += test_star6e_output_empty_server_prepare();
-	failures += test_star6e_output_prepare_defaults_to_rtp();
 	failures += test_star6e_audio_output_reset_state();
 	failures += test_star6e_audio_output_send_rtp();
-	failures += test_star6e_audio_output_shm_dedicated_local_udp();
 	failures += test_star6e_audio_output_shared_apply_server();
 	failures += test_star6e_audio_output_shared_switch_udp_to_unix();
 	failures += test_star6e_audio_output_dedicated_port();
@@ -2506,6 +2222,7 @@ int test_star6e_output(void)
 	failures += test_audio_target_cache_hit_stable();
 	failures += test_star6e_output_backpressure_hysteresis();
 	failures += test_star6e_output_unix_backpressure();
+	failures += test_star6e_output_observe_pressure_caches();
 	failures += test_output_socket_dontwait_calibrates_a_blocking_socket();
 	failures += test_star6e_output_unix_flush_is_bounded();
 	failures += test_star6e_output_unix_stall_mode_resumes_without_drops();

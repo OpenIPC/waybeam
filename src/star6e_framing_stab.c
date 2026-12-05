@@ -3,7 +3,6 @@
 #include "star6e_pipeline.h"
 #include "framing_kalman.h"
 #include "framing_stab_accuracy.h"
-#include "imu_ring.h"
 
 #include <dlfcn.h>
 #include <math.h>
@@ -15,7 +14,6 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/time.h>
-#include <time.h>
 #include <unistd.h>
 
 /* ── Image stabilization framing module — "stab" preset (Star6E) ──────────
@@ -1033,53 +1031,10 @@ static int star6e_stab_fill_queue_blit(StabSysBufHandle_t *handle_inout,
 }
 
 
-/* Read the gyro samples captured during the frame interval [t0, t1] from the
- * shared IMU ring (CLOCK_MONOTONIC domain).  Returns the sample count and,
- * when non-zero, the mean angular rate (rad/s) on each axis.  This is the
- * frame-aligned data a gyro estimator integrates.  Returns 0 with zeroed
- * means when the IMU is disabled or no samples fell in the window — the
- * stabilizer then runs optical-only. */
-static uint32_t star6e_stab_gyro_window(struct timespec t0, struct timespec t1,
-	float *mean_gx, float *mean_gy, float *mean_gz)
-{
-	ImuRingSample s[64];
-	uint32_t n, i;
-	double sx = 0.0, sy = 0.0, sz = 0.0;
-
-	*mean_gx = 0.0f;
-	*mean_gy = 0.0f;
-	*mean_gz = 0.0f;
-	{
-		ImuRing *ring = star6e_pipeline_imu_ring();
-		if (!ring)
-			return 0;
-		n = imu_ring_read_range(ring, t0, t1, s,
-			(uint32_t)(sizeof(s) / sizeof(s[0])));
-	}
-	for (i = 0; i < n; i++) {
-		sx += s[i].gyro_x;
-		sy += s[i].gyro_y;
-		sz += s[i].gyro_z;
-	}
-	if (n > 0) {
-		*mean_gx = (float)(sx / n);
-		*mean_gy = (float)(sy / n);
-		*mean_gz = (float)(sz / n);
-	}
-	return n;
-}
-
 /* Per-frame motion estimate.  On success returns 0 and fills out_dx/out_dy
  * with the measured inter-frame shift (signed pixels, source-frame domain;
  * pan/recenter applied by the caller); non-zero on detector failure.
- *
- * IMU-gyro fusion seam: today the estimate is purely optical
- * (MI_IVE_Shift_Detector).  To add gyro-assisted stabilization, read the
- * frame-aligned angular rates via star6e_stab_gyro_window(prev_ts, curr_ts,
- * ...), integrate yaw/pitch over the interval into a pixel shift using the
- * lens focal length (focal_px = (src_w/2) / tan(hfov/2)), and fuse it with
- * the optical shift here (e.g. a complementary filter: gyro for fast jitter,
- * optical to cancel gyro drift).  Nothing else in the pipeline changes. */
+ * The estimate is purely optical (MI_IVE_Shift_Detector). */
 static int star6e_stab_estimate_shift(StabIveImage_t *prev_img,
 	StabIveImage_t *curr_img, StabIveImage_t *dx, StabIveImage_t *dy,
 	int *out_dx, int *out_dy)
@@ -1141,8 +1096,6 @@ static void *star6e_stab_thread_main(void *arg)
 	int loop_n = 0;            /* drained frames since have_prev; gates detect */
 	StabIveImage_t dx;
 	StabIveImage_t dy;
-	struct timespec prev_ts;
-	struct timespec curr_ts;
 	/* Fill-mode: independent Y copies for IVE so the port0 buffer can be
 	 * handed to the blit thread immediately (and released back to VPE by the
 	 * blit thread) without affecting next frame's IVE input.  Two-slot ring,
@@ -1152,7 +1105,6 @@ static void *star6e_stab_thread_main(void *arg)
 	int sw_idx = 0;
 
 	(void)arg;
-	memset(&prev_ts, 0, sizeof(prev_ts));
 	memset(&prev_img, 0, sizeof(prev_img));
 	memset(&dx, 0, sizeof(dx));
 	memset(&dy, 0, sizeof(dy));
@@ -1195,10 +1147,6 @@ static void *star6e_stab_thread_main(void *arg)
 		StabIveImage_t curr_img;
 		int meas_dx = 0;
 		int meas_dy = 0;
-		float gyro_x = 0.0f;
-		float gyro_y = 0.0f;
-		float gyro_z = 0.0f;
-		uint32_t gyro_n;
 
 		memset(&curr_buf, 0, sizeof(curr_buf));
 
@@ -1257,8 +1205,6 @@ static void *star6e_stab_thread_main(void *arg)
 			curr_img.azu16Stride[0]  = sw_detect[sw_idx].azu16Stride[0];
 		}
 
-		clock_gettime(CLOCK_MONOTONIC, &curr_ts);
-
 		if (!have_prev) {
 			/* HW mode: VENC is hardware-fed from port0; the detector tap
 			 * (port1) only seeds the reference frame here.  Fill mode: hand
@@ -1276,7 +1222,6 @@ static void *star6e_stab_thread_main(void *arg)
 			}
 			prev_handle = curr_handle;   /* 0 if ownership transferred */
 			prev_img = curr_img;
-			prev_ts = curr_ts;
 			if (g_stab_fill_mode && sw_detect_ok)
 				sw_idx ^= 1;
 			have_prev = 1;
@@ -1291,11 +1236,6 @@ static void *star6e_stab_thread_main(void *arg)
 		 * sensor fps. */
 		loop_n++;
 		if ((loop_n % STAB_DETECT_EVERY) == 0) {
-			/* Gyro samples for this interval (frame-aligned, optical-only
-			 * today — see star6e_stab_estimate_shift for the fusion seam). */
-			gyro_n = star6e_stab_gyro_window(prev_ts, curr_ts,
-				&gyro_x, &gyro_y, &gyro_z);
-
 			ret = star6e_stab_estimate_shift(&prev_img, &curr_img, &dx, &dy,
 				&meas_dx, &meas_dy);
 
@@ -1331,13 +1271,11 @@ static void *star6e_stab_thread_main(void *arg)
 				if ((dbg_frame % 120) == 0)
 					fprintf(stderr, "[waybeam] stab tick %d: meas=(%d,%d) "
 						"acc=(%d,%d) max=(%d,%d) pan=(%d,%d) "
-						"kalman(q=%.4f,r=%.2f) paused=%d "
-						"gyro_n=%u gyro=(%.3f,%.3f,%.3f)\n",
+						"kalman(q=%.4f,r=%.2f) paused=%d\n",
 						dbg_frame, meas_dx, meas_dy,
 						acc_x, acc_y, max_x, max_y,
 						g_stab_pan_x_mil, g_stab_pan_y_mil,
-						g_stab_kalman.q, g_stab_kalman.r, g_stab_paused,
-						gyro_n, gyro_x, gyro_y, gyro_z);
+						g_stab_kalman.q, g_stab_kalman.r, g_stab_paused);
 			} else {
 				if ((dbg_frame++ % 120) == 0)
 					fprintf(stderr, "[waybeam] stab Shift_Detector "
@@ -1367,7 +1305,6 @@ static void *star6e_stab_thread_main(void *arg)
 				g_stab_sys_out_put_buf(prev_handle);
 			prev_handle = curr_handle;   /* 0 if the blit thread owns it */
 			prev_img = curr_img;
-			prev_ts = curr_ts;
 			if (g_stab_fill_mode && sw_detect_ok)
 				sw_idx ^= 1;
 		} else {

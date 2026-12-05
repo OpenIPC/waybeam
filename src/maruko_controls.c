@@ -1271,7 +1271,7 @@ static int compute_horizontal_roi(uint32_t width, uint32_t height,
 {
 	PipelineRoiBand band;
 
-	if (!roi || pipeline_common_roi_band(width, height, center_frac, qp,
+	if (!roi || pipeline_common_roi_region(width, height, center_frac, qp,
 	    steps, index, &band) != 0)
 		return -1;
 
@@ -1292,13 +1292,14 @@ static int maruko_apply_roi_qp(int qp)
 	uint32_t height = g_ctx.frame_height;
 	int ok = 1;
 	int programmed = 0;
+	int regions;
 	uint16_t steps;
 	float center_frac;
 
 	if (width == 0 || height == 0)
 		return -1;
 
-	for (int i = 0; i < PIPELINE_ROI_MAX_STEPS; i++) {
+	for (int i = 0; i < PIPELINE_ROI_MAX_REGIONS; i++) {
 		MI_VENC_RoiCfg_t roi = {0};
 		MI_S32 cret;
 
@@ -1340,7 +1341,8 @@ static int maruko_apply_roi_qp(int qp)
 	if (center_frac < 0.1f) center_frac = 0.1f;
 	if (center_frac > 0.9f) center_frac = 0.9f;
 
-	for (int i = 0; i < steps; i++) {
+	regions = pipeline_common_roi_region_count(qp, steps);
+	for (int i = 0; i < regions; i++) {
 		MI_VENC_RoiCfg_t roi = {0};
 		MI_S32 ret;
 
@@ -1370,8 +1372,10 @@ static int maruko_apply_roi_qp(int qp)
 	}
 
 	if (ok) {
-		printf("> ROI horizontal: %ux%u, %u steps, center=%.0f%%, qp=%+d\n",
-			width, height, steps, center_frac * 100.0f, qp);
+		printf("> ROI horizontal: %ux%u, %u steps, center=%.0f%%, "
+			"qp=%+d (centre %+d, edges %+d)\n",
+			width, height, steps, center_frac * 100.0f, qp,
+			qp < 0 ? 0 : qp, qp < 0 ? -qp : 0);
 	}
 
 	return ok ? 0 : -1;
@@ -1452,13 +1456,11 @@ static int maruko_apply_max_payload_size(uint16_t size)
 		return -1;
 
 	/* Validation enforces [VENC_OUTPUT_PAYLOAD_MIN_BYTES,
-	 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES] and the SHM ring is sized to
-	 * the ceiling at startup, so any value reaching here fits every
-	 * transport. Plain uint16_t stores are atomic on ARM; the encoder
-	 * thread re-reads cfg->rtp_payload_size / cfg->max_frame_size once
-	 * per frame. */
+	 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES], so any value reaching here
+	 * fits every transport. Plain uint16_t stores are atomic on ARM;
+	 * the encoder thread re-reads cfg->rtp_payload_size once per
+	 * frame. */
 	g_ctx.backend_cfg->rtp_payload_size = size;
-	g_ctx.backend_cfg->max_frame_size = size;
 
 	/* stderr (unbuffered) so the live trace lands in the log even when
 	 * stdout is buffered or captured by the audio filter. */
@@ -1470,14 +1472,11 @@ static const char *maruko_output_transport_name(const MarukoOutput *o)
 {
 	if (!o)
 		return "none";
-	if (o->ring)
-		return "shm";
 	if (o->frame_ring)
 		return "frame-shm";
 	switch (o->transport) {
 	case VENC_OUTPUT_URI_UDP:       return "udp";
 	case VENC_OUTPUT_URI_UNIX:      return "unix";
-	case VENC_OUTPUT_URI_SHM:       return "shm";
 	case VENC_OUTPUT_URI_FRAME_SHM: return "frame-shm";
 	default:                        return "none";
 	}
@@ -1495,50 +1494,20 @@ static char *maruko_query_transport_status(void)
 		return NULL;
 	transport = maruko_output_transport_name(&backend->output);
 
-	pressure_drops = __atomic_load_n(&backend->output.pressure_drops,
+	pressure_drops = __atomic_load_n(&backend->output.pressure.pressure_drops,
 		__ATOMIC_RELAXED);
 
-	if (backend->output.ring) {
-		venc_ring_fill_t fill;
-		int in_pressure;
-		if (venc_ring_get_fill(backend->output.ring, &fill) != 0)
-			return NULL;
-		/* See star6e_controls equivalent: HTTP `inPressure` is a
-		 * point-in-time snapshot derived from the freshly-queried
-		 * fill_pct; the cached hysteresis flag would go stale after
-		 * a probe disconnects. */
-		in_pressure = fill.fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT;
-		pos = snprintf(buf, sizeof(buf),
-			"{\"ok\":true,\"data\":{"
-			"\"active\":true,"
-			"\"transport\":\"%s\","
-			"\"fillPct\":%u,"
-			"\"inPressure\":%s,"
-			"\"transportDrops\":%u,"
-			"\"pressureDrops\":%u,"
-			"\"packetsSent\":%llu,"
-			"\"oversizeDrops\":%llu,"
-			"\"slotCount\":%u,"
-			"\"usedSlots\":%u,"
-			"\"badAuDrops\":%llu}}",
-			transport,
-			(unsigned)fill.fill_pct,
-			in_pressure ? "true" : "false",
-			(unsigned)fill.full_drops,
-			(unsigned)pressure_drops,
-			(unsigned long long)fill.writes,
-			(unsigned long long)fill.oversize_drops,
-			(unsigned)fill.slot_count,
-			(unsigned)fill.used_slots,
-			(unsigned long long)__atomic_load_n(
-				&backend->output.bad_au_drops, __ATOMIC_RELAXED));
-	} else if (backend->output.frame_ring) {
+	if (backend->output.frame_ring) {
 		venc_frame_ring_fill_t fill;
 		char gate_json[FRAME_GATE_STATUS_JSON_CAP];
 		int in_pressure;
 		if (venc_frame_ring_get_fill(backend->output.frame_ring,
 		    &fill) != 0)
 			return NULL;
+		/* See star6e_controls equivalent: HTTP `inPressure` is a
+		 * point-in-time snapshot derived from the freshly-queried
+		 * fill_pct; the cached hysteresis flag would go stale after
+		 * a probe disconnects. */
 		in_pressure = fill.fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT;
 		frame_gate_status_json(&backend->frame_gate, wb_monotonic_us(),
 			gate_json, sizeof(gate_json));
@@ -1801,7 +1770,7 @@ void maruko_controls_bind(MarukoBackendContext *backend, VencConfig *vcfg)
 	 * ONLY if the output actually came up; see the Star6E twin for why
 	 * seeding over a failed bring-up would remove the retry route. */
 	if (g_ctx.vcfg &&
-	    (backend->output.ring || backend->output.frame_ring ||
+	    (backend->output.frame_ring ||
 	     backend->output.socket_handle >= 0))
 		snprintf(g_ctx.applied_server,
 			sizeof(g_ctx.applied_server), "%s",

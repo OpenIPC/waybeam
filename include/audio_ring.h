@@ -4,7 +4,6 @@
 /*
  * SPSC mutex-based ring buffer for PCM audio frames.
  * Bridges audio capture thread → main recording loop.
- * Follows imu_ring.h pattern.
  */
 
 #include <stdint.h>
