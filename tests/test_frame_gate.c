@@ -56,6 +56,7 @@ static void *race_reader(void *arg)
 	(void)arg;
 	while (!__atomic_load_n(&race_done, __ATOMIC_ACQUIRE)) {
 		uint64_t now = __atomic_load_n(&race_now, __ATOMIC_ACQUIRE);
+		uint64_t after;
 		const char *p;
 		unsigned long long closed_ms;
 
@@ -67,8 +68,10 @@ static void *race_reader(void *arg)
 			continue;
 		}
 		closed_ms = strtoull(p + 15, NULL, 10);
-		/* A racing reopen may count the last interval twice, never more. */
-		if (closed_ms * MS > now - RACE_EPOCH_US + 50 * MS)
+		/* Bound against the writer's clock AFTER the read: a preempted
+		 * reader sees intervals newer than any `now` loaded before it. */
+		after = __atomic_load_n(&race_now, __ATOMIC_ACQUIRE);
+		if (closed_ms * MS > after - RACE_EPOCH_US + 50 * MS)
 			race_bad++;
 	}
 	return NULL;

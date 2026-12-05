@@ -10,7 +10,6 @@
   },
   "isp": {
     "sensorBin": "",
-    "aeEngine": "sdk",
     "aeFps": 15,
     "gainMax": 0,
     "gainMin": 0,
@@ -31,8 +30,6 @@
     "bitrate": 8192,
     "gopSize": 1.0,
     "qpDelta": -12,
-    "sceneThreshold": 0,
-    "sceneHoldoff": 2,
     "sliceCount": 1,
     "lowLatency": false,
     "frameGateCloseSlots": 0,
@@ -46,7 +43,6 @@
   "outgoing": {
     "enabled": false,
     "server": "",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "connectedUdp": true,
     "audioPort": 5601,
@@ -72,15 +68,6 @@
     "codec": "opus",
     "volume": 80,
     "mute": false
-  },
-  "imu": {
-    "enabled": false,
-    "i2cDevice": "/dev/i2c-1",
-    "i2cAddr": "0x68",
-    "sampleRateHz": 200,
-    "gyroRangeDps": 1000,
-    "calFile": "/etc/imu.cal",
-    "calSamples": 400
   },
   "record": {
     "enabled": false,
@@ -116,15 +103,5 @@
   },
   "debug": {
     "showOsd": false
-  },
-  "attitude": {
-    "enabled": false,
-    "mountDeg": 0,
-    "invertRoll": false,
-    "invertPitch": false,
-    "axisFwd": "+x",
-    "axisDown": "+z",
-    "trimRollDeg": 0.0,
-    "trimPitchDeg": 0.0
   }
 }

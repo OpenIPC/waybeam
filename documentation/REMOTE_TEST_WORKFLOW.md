@@ -137,9 +137,8 @@ re-runs the deployed binary without rebuilding or transferring anything.
 
 ## Transport Validation Notes
 
-- `-m compact` sends raw UDP payload chunks (not RTP packetized).
-- `-m rtp` sends proper RTP packetization and should be used for RTP receivers.
-- For receiver-side validation, ensure decode pipeline matches selected transport.
+- Video is always RTP-packetized (the raw `compact` mode was removed in
+  0.96.3); ensure the receiver's decode pipeline expects RTP H.265.
 
 ## Transfer Note
 
