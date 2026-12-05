@@ -1,5 +1,28 @@
 # History
 
+## [0.96.10] - 2026-12-05
+
+The Star6E and Maruko init script writes the pidfile the CV610 one does.
+
+- **Why:** a supervisor that restarts a waybeam that died (for example
+  after an API respawn whose successor crashes; the respawn child execs and
+  nothing watches the new process) must tell a crash from an operator's
+  `stop`. The CV610 script has given that signal since its first version:
+  `/var/run/waybeam.pid`, written by `start` and removed by `stop`. The
+  Star6E/Maruko script wrote none, so there a stopped and a crashed
+  waybeam looked the same.
+- `init.d/S95waybeam`: `start` writes `/var/run/waybeam.pid` with the
+  launched PID; a failed start removes it, and so does `stop`, first.
+- `init.d/S95waybeam.cv610`: `stop` now removes the pidfile first too, not
+  only after every waybeam process has exited. A stop that timed out (venc
+  still in teardown) is still a stop: with the file left, a supervisor
+  would start venc again once the teardown ends, for example in the middle
+  of a pre-flash stop.
+- It is a marker only. An API respawn gives waybeam a new PID, so the file
+  names the original launch; `stop` still signals by process name and
+  never by the pidfile (CRASH_LOG.md, the CV610 audio entry).
+- No daemon change.
+
 ## [0.96.9] - 2026-12-04
 
 Post-removal cleanups; one validation change.
