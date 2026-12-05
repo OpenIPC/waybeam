@@ -17,7 +17,7 @@ several places (see "Surprises vs docs" below).
 | HTTP API callbacks | `star6e_controls.c:1130-1149` vs `maruko_controls.c:1042-1061` — identical except `apply_mute=NULL` on Maruko |
 | Codec / rate control | `star6e_pipeline.c:521-552`, `maruko_pipeline.c:638-776` — H.264/H.265 + CBR/VBR/AVBR both sides |
 | Sensor unlock (IMX415/IMX335 cold-boot latch) | `maruko_pipeline.c:930-933` |
-| Scene detector + IDR insert | `maruko_runtime.c:27-28`, sidecar telemetry wired (`maruko_pipeline.c:1295,1489`) |
+| Scene detector + IDR insert | removed from both backends in 0.96.4 |
 | RTP sidecar / transport telemetry | `query_transport_status` bound on both |
 | IQ system (AE/AWB tuning) | `maruko_iq.c` (736 lines) ≈ `star6e_iq.c` (800 lines) parity |
 | Frame-lost overshoot protection | shared `pipeline_common_frame_lost_threshold()` |
@@ -142,6 +142,8 @@ Recipe cross-referenced with `waybeam-hub/src/rgn_backend_maruko.c`,
 which had already verified the same pattern against the same kernel/lib.
 
 ### Phase 3 — IMU / BMI270 wiring (DONE, v0.9.13 — Maruko ordering caveat)
+
+> The IMU was removed from all backends in 0.96.8; kept as a record.
 
 **Re-probe outcome (2026-05-02, after sensor module swap on
 192.168.2.12):** BMI270 detected at `0x68` on `/dev/i2c-1` (chip ID
@@ -298,11 +300,11 @@ machine + TS mux verbatim; only the per-backend NAL extraction differs.
 
 ### Phase 7 — Dual VENC probe + port (DONE; dual-stream live, dual-record awaits Phase 6)
 
-**Probe (PR #85, env-gated, kept long-term):**
+**Probe (PR #85, env-gated; removed in 0.96.0 with the other bench probes):**
 - [x] All three SDK stages returned 0 (`CreateChn` / `SetInputSourceConfig` /
   `StartRecvPic`) for chn 1 on dev 0 after chn 0 was bound.  Probe code
-  in `maruko_start_venc()` lives behind `MARUKO_DUAL_VENC_PROBE=1` so
-  a future SDK refresh can be re-checked with one env var.
+  in `maruko_start_venc()` lived behind `MARUKO_DUAL_VENC_PROBE=1`; the
+  dual-VENC port below supersedes it.
 
 **Port (branch `feature/maruko-dual-venc-port`):**
 - [x] `MarukoDualVenc` lifecycle (alloc / create chn 1 / bind / drain

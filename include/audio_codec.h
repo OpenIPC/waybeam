@@ -13,6 +13,8 @@
  * against this so the codec table stays in one place.
  */
 
+#include "rtp_packetizer.h"
+
 #include <stdint.h>
 #include <stddef.h>
 
@@ -36,6 +38,19 @@ int audio_codec_parse_name(const char *name);
  *  AUDIO_CODEC_TYPE_G711A or AUDIO_CODEC_TYPE_G711U. */
 size_t audio_codec_encode_g711(const int16_t *pcm, size_t num_samples,
 	uint8_t *out, int codec_type);
+
+/** Byte-swap little-endian S16 PCM into network order (RFC 3551 L16).
+ *  Converts min(len, out_cap) rounded down to whole samples; returns the
+ *  number of bytes written to `out`. */
+size_t audio_codec_l16_to_be(const uint8_t *pcm, size_t len, uint8_t *out,
+	size_t out_cap);
+
+/** Seed RTP seq/timestamp/SSRC from rand(), pick the payload type for
+ *  codec/rate (static RFC 3551 PT at its native rate, dynamic otherwise)
+ *  and set *ticks_per_frame to the RTP clock advance per 20 ms frame
+ *  (Opus runs a 48 kHz nominal clock, RFC 7587 §4.2). */
+void audio_codec_rtp_setup(RtpPacketizerState *rtp, int codec, uint32_t rate,
+	uint32_t *ticks_per_frame);
 
 /* Opus support */
 

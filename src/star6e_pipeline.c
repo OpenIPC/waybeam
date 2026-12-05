@@ -2,7 +2,6 @@
 #include "star6e_framing.h"
 #include "star6e_ipu_yolo.h"
 #include "star6e_vpe_ports.h"
-#include "star6e_luma_tap.h"
 #include "star6e_awb.h"
 #include "star6e_framing_host.h"
 #if HAVE_FRAMING_STAB
@@ -12,7 +11,6 @@
 #include "codec_config.h"
 #include "codec_types.h"
 #include "debug_osd.h"
-#include "imu_ring.h"
 #include "star6e_controls.h"
 #include "star6e_cus3a.h"
 #include "file_util.h"
@@ -146,15 +144,11 @@ void star6e_pipeline_detect_stop(Star6ePipelineState *state)
 
 static void star6e_pipeline_reset(Star6ePipelineState *state)
 {
-	struct Star6eLumaTap *luma_tap;
-
 	if (!state)
 		return;
 
-	luma_tap = state->luma_tap;
 	star6e_video_reset(&state->video);
 	memset(state, 0, sizeof(*state));
-	state->luma_tap = luma_tap;
 	star6e_output_reset(&state->output);
 }
 
@@ -733,19 +727,6 @@ static void star6e_pipeline_stop_vpe(void)
 	MI_VPE_StopChannel(0);
 	MI_VPE_DestroyChannel(0);
 }
-
-
-/* ── Gyro motion source (IMU-assisted stabilization seam) ────────────────
- * The BMI270 driver (imu_bmi270.c) already runs frame-synced; when
- * imu.enabled it pushes timestamped 6-axis samples here via
- * star6e_pipeline_imu_push().  Today motion is estimated optically with
- * MI_IVE_Shift_Detector; this ring makes CLOCK_MONOTONIC-stamped gyro data
- * available frame-aligned so a gyro/optical fusion can drop into
- * star6e_stab_estimate_shift() without new plumbing.  Populated whenever the
- * IMU is enabled (also useful for telemetry/sidecar logging), independent of
- * whether stabilization is active. */
-static ImuRing g_imu_ring;
-static volatile int g_imu_ring_ready;
 
 
 /* Compute the effective output dim for digital zoom.
@@ -1852,7 +1833,6 @@ static int prepare_pipeline_config(Star6ePipelineState *state,
 		return -1;
 	}
 	if (star6e_output_prepare(&pconf->output_setup, vcfg->outgoing.server,
-	    vcfg->outgoing.stream_mode,
 	    vcfg->outgoing.connected_udp) != 0)
 		return -1;
 	pconf->output_setup.allow_unix_encoder_stall =
@@ -2014,37 +1994,6 @@ static int select_and_configure_sensor(Star6ePipelineState *state,
 	}
 
 	return 0;
-}
-
-/* IMU push callback: route frame-synced 6-axis samples into the shared
- * gyro ring (g_imu_ring).  The ring is the single home for IMU data —
- * the stabilization motion estimator reads it (see
- * star6e_stab_estimate_shift), and telemetry/sidecar consumers can read the
- * same ring.  Cheap (mutex + copy); a no-op until the ring is initialized in
- * the IMU bring-up block. */
-static void star6e_pipeline_imu_push(void *ctx, const ImuSample *sample)
-{
-	(void)ctx;
-	if (!g_imu_ring_ready || !sample)
-		return;
-	ImuRingSample rs = {
-		.ts      = sample->ts,
-		.gyro_x  = sample->gyro_x,
-		.gyro_y  = sample->gyro_y,
-		.gyro_z  = sample->gyro_z,
-		.accel_x = sample->accel_x,
-		.accel_y = sample->accel_y,
-		.accel_z = sample->accel_z,
-	};
-	imu_ring_push(&g_imu_ring, &rs);
-}
-
-/* Framing-module host service: the pipeline-owned IMU ring, or NULL until
- * imu.enabled init has run.  Read-only consumers (a framing module's motion
- * estimator, telemetry) use this. */
-ImuRing *star6e_pipeline_imu_ring(void)
-{
-	return g_imu_ring_ready ? &g_imu_ring : NULL;
 }
 
 /* Tracks whether CUS3A has been enabled in this MI_SYS lifetime.  Cleared
@@ -2250,20 +2199,6 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 	if (vcfg->detect.enabled)
 		(void)star6e_pipeline_detect_start(state, vcfg);
 
-	/* Arm the overlay-free luma tap on VPE port1.  This does NOT open the
-	 * port: an always-on tap costs ~186 MB/s of SCL write bandwidth at
-	 * 1080p60 and holds port1 against stab/detect for the whole run, all for
-	 * nothing when no scan is in progress.  The port is claimed and enabled
-	 * only for the duration of a scan window, and never per request. */
-	if (!state->luma_tap)
-		state->luma_tap = star6e_luma_tap_create();
-	if (!state->luma_tap) {
-		fprintf(stderr, "[luma-tap] context allocation failed\n");
-	} else {
-		star6e_luma_tap_configure(state->luma_tap, vcfg,
-			state->image_width, state->image_height);
-	}
-
 	/* Bring up the JPEG snapshot subsystem on the same VPE source port the
 	 * main channel just bound to.  Failure is non-fatal — /api/v1/snapshot.jpg
 	 * just serves 503 if init fails.  Config from venc.json snapshot.*
@@ -2326,8 +2261,7 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 			"set outgoing.server over the API to recover\n");
 	}
 
-	star6e_video_init(&state->video, vcfg, pconf->sensor_framerate,
-		&state->output);
+	star6e_video_init(&state->video, vcfg, pconf->sensor_framerate);
 
 	/* Resolve isp.sensorBin: configured path takes precedence; if empty
 	 * or unreadable, fall back to /etc/sensors/<sensor>.bin keyed off
@@ -2393,37 +2327,7 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 
 	star6e_pipeline_set_hw_clocks(pconf->oc_level, vcfg->system.verbose);
 
-	if (star6e_output_is_shm(&state->output) &&
-	    vcfg->outgoing.audio_port == 0) {
-		printf("[audio] Disabled in SHM mode (audioPort=0 has no socket to share)\n");
-	} else {
-		star6e_audio_init(&state->audio, vcfg, &state->output);
-	}
-
-	/* IMU */
-	if (vcfg->imu.enabled) {
-		if (!g_imu_ring_ready) {
-			imu_ring_init(&g_imu_ring);
-			g_imu_ring_ready = 1;
-		}
-		ImuConfig imu_cfg = {
-			.i2c_device = vcfg->imu.i2c_device,
-			.i2c_addr = vcfg->imu.i2c_addr,
-			.sample_rate_hz = vcfg->imu.sample_rate_hz,
-			.gyro_range_dps = vcfg->imu.gyro_range_dps,
-			.cal_file = vcfg->imu.cal_file,
-			.cal_samples = vcfg->imu.cal_samples,
-			.push_fn = star6e_pipeline_imu_push,
-			.push_ctx = state,
-			.use_thread = 0,
-		};
-		state->imu = imu_init(&imu_cfg);
-		if (state->imu) {
-			imu_start(state->imu);
-		} else {
-			fprintf(stderr, "WARNING: IMU init failed, continuing without IMU\n");
-		}
-	}
+	star6e_audio_init(&state->audio, vcfg, &state->output);
 
 	/* Debug OSD.  Canvas dim is the encoded frame dim; on Star6E RGN attaches
 	 * at the VPE port output (post-SCL crop), so the canvas is 1:1 with the
@@ -2540,15 +2444,6 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	 * StopRecvPic (thread still draining ch1) → signal thread
 	 * to stop → join thread. */
 
-	/* Stop + destroy IMU.  The push callback is now a stub (EIS was
-	 * removed; see HISTORY 0.8.0) so order vs other teardown steps
-	 * doesn't matter, but keeping the stop-then-destroy split lets a
-	 * future telemetry consumer slot in without rework. */
-	if (state->imu) {
-		imu_stop(state->imu);
-		imu_destroy(state->imu);
-		state->imu = NULL;
-	}
 	if (state->debug_osd) {
 		debug_osd_destroy(state->debug_osd);
 		state->debug_osd = NULL;
@@ -2586,10 +2481,6 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	 * Detect and framing are mutually exclusive, so at most one of these
 	 * two blocks does work. */
 	star6e_ipu_yolo_stop(state);
-
-	/* Stop the port1 luma tap: parks + joins its reader before DisablePort,
-	 * same MMU-safety rule as the detect tap.  Idempotent. */
-	star6e_luma_tap_stop(state->luma_tap);
 
 	/* Stop the stabilization detector thread: park the detector, disable the
 	 * tiny port1 tap, and join the thread; port0 stays a normal VPE→VENC bind

@@ -148,8 +148,8 @@ static struct { // LINEAR
      * 298 MPix/s > ~274 MPix/s ceiling -> FIFO-FULL -> ~26fps; (b) PER-FRAME TIME
      * — 1600x900@144 (1.44MP, ~6.96ms) misses the 6.94ms frame budget by ~1% ->
      * ISP Skip-IQ + stall (NOT reclaimable by disabling 3A — the fixed ~1.7ms is
-     * vendor ISP pixel processing, not 3A; verified with WAYBEAM_NO_3A). Both
-     * walls are at the ISP *input*, so an output/SCL downscale rescues neither;
+     * vendor ISP pixel processing, not 3A; verified with 3A frozen via
+     * CUS3A_SetRunMode(OFF)). Both walls are at the ISP *input*, so an output/SCL downscale rescues neither;
      * the readout window itself must shrink. 1536x864 (1.33MP) sits under both
      * and runs 144.0/143.4 fps (SCL/VENC) with 0 drop / 0 FIFO / 0 Skip-IQ.
      *
