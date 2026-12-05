@@ -259,6 +259,9 @@ typedef struct {
 	 * descriptors are still live and a new recording must not reuse them. */
 	int rec_reap_pending;
 	PipelineRateWatch rate_watch;
+	/* start_qp of the last P frame: written by the producer thread, read by
+	 * cv610_seed_idr_start_qp() on the httpd thread.  0 = none yet. */
+	uint32_t last_p_qp;
 } Cv610RunnerContext;
 
 /* Backend selection and the vendor MPP graph are process-singleton. The
@@ -518,10 +521,40 @@ static int cv610_apply_max_payload_size(uint16_t size)
 	return 0;
 }
 
+/* An IDR request resets the CBR rate control, and with first_frame_start_qp
+ * at the SDK's -1 the encoder picks the next P-frame's QP itself.  After a
+ * bitrate raise that QP is far too low: at 1080p100 (preset racing) the
+ * first P-frame came out at 26-138 kB, QP 25-30, against ~9 kB, and left
+ * the encoder one to two frames behind its input.  Restarting the rate
+ * control from the last P-frame's QP resumes it where it was.  The IDR
+ * itself is not touched: intra refresh starts it at its fixed request_i_qp.
+ *
+ * httpd thread only: this and cv610_apply_qp_bounds() both read-modify-write
+ * the rc param.  cv610_record_force_idr() runs elsewhere and does not seed. */
+static void cv610_seed_idr_start_qp(void)
+{
+	Cv610RunnerContext *ctx = g_cv610_runner;
+	ot_venc_rc_param param;
+	uint32_t qp;
+
+	if (!ctx)
+		return;
+	qp = __atomic_load_n(&ctx->last_p_qp, __ATOMIC_RELAXED);
+	if (qp == 0 || ss_mpi_venc_get_rc_param(CV610_VENC_CHN, &param) != TD_SUCCESS)
+		return;
+	if (qp < param.h265_cbr_param.min_i_qp)
+		qp = param.h265_cbr_param.min_i_qp;
+	if (qp > param.h265_cbr_param.max_i_qp)
+		qp = param.h265_cbr_param.max_i_qp;
+	param.first_frame_start_qp = (td_s32)qp;
+	(void)ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &param);
+}
+
 static int cv610_request_idr(void)
 {
 	if (!idr_rate_limit_allow(CV610_VENC_CHN))
 		return 0;
+	cv610_seed_idr_start_qp();
 	return ss_mpi_venc_request_idr(CV610_VENC_CHN, TD_TRUE) == TD_SUCCESS
 		? 0 : -1;
 }
@@ -3117,6 +3150,9 @@ static int cv610_run(void *opaque)
 			 * frames since the subscription, not since the IDR. */
 			rtp_sidecar_enc_info_fill(&enc, &ctx->frames_since_idr,
 				(uint32_t)frame_len, is_idr);
+			if (!is_idr && stream.h265_info.start_qp)
+				__atomic_store_n(&ctx->last_p_qp,
+					stream.h265_info.start_qp, __ATOMIC_RELAXED);
 			if (!ctx->slice_census_done &&
 			    ctx->requested_slice_count > 1) {
 				uint32_t vcl_nals = cv610_frame_vcl_nal_count(frame,
