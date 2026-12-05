@@ -18,13 +18,14 @@ CV610: an IDR request restarts the rate control from the last P-frame's QP.
   `start_qp`; `cv610_request_idr()` writes it, clamped to the rc param's
   I-frame QP range (the SDK requires it), into `first_frame_start_qp` before
   `ss_mpi_venc_request_idr()`. The IDR itself keeps its intra-refresh
-  `request_i_qp`. The recorder's forced IDR does not seed (it runs on
-  another thread, and `cv610_apply_qp_bounds()` read-modify-writes the same
-  rc param on the httpd thread).
-- The seed stays in the rc param until the next IDR request replaces it.
-  A rate-control reset that is not an IDR request (the recorder's forced
-  IDR, possibly a bitrate change) starts from that last seed, not from the
-  SDK's own guess. That is untested either way.
+  `request_i_qp`. The recorder's forced IDR (producer thread) seeds too, so
+  no IDR restarts from a seed left by an earlier request at another
+  bitrate; a mutex serializes the seed with `cv610_apply_qp_bounds()`,
+  which read-modify-writes the same rc param.
+- The seed stays in the rc param until the next IDR request replaces it. A
+  rate-control reset that is not an IDR request (possibly a bitrate change)
+  starts from that last seed, not from the SDK's own guess; that case is
+  untested either way.
 - From henkwiedig/waybeam_venc `712e2f3` (its seed half; the encoder-backlog
   drain in that commit is not taken).
 - No API or config change.
