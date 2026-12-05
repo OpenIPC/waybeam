@@ -25,7 +25,6 @@
 typedef struct {
 	int             socket_handle;       /* -1 when uninitialised */
 	uint16_t        port_override;       /* 0 → share video target */
-	uint16_t        max_payload_size;
 	struct sockaddr_storage fallback_dst;
 	socklen_t       fallback_dst_len;
 	const MarukoOutput *video_output;    /* borrowed; never freed here */
@@ -60,6 +59,23 @@ typedef struct {
 	int             stream_disabled;     /* audio_port < 0: record only, no send */
 	AudioCodecOpus  opus;
 } MarukoAudioState;
+
+/** Initialize audio output.  port_override=0 shares the active video
+ *  destination (udp:// or unix://); port_override!=0 uses dedicated UDP
+ *  audio, following the video host for udp:// and 127.0.0.1 otherwise. */
+int maruko_audio_output_init(MarukoAudioOutput *ao,
+	const MarukoOutput *video, uint16_t port_override);
+
+/** Return the dedicated audio port, or the shared udp:// video port. */
+uint16_t maruko_audio_output_port(const MarukoAudioOutput *ao);
+
+/** Send one encoded audio frame as one RTP packet, then advance the RTP
+ *  timestamp by frame_ticks.  Same framing on every transport. */
+int maruko_audio_output_send_rtp(MarukoAudioOutput *ao, const uint8_t *data,
+	size_t len, RtpPacketizerState *rtp, uint32_t frame_ticks);
+
+/** Release the dedicated audio socket, if any. */
+void maruko_audio_output_teardown(MarukoAudioOutput *ao);
 
 /** Initialize audio capture, encoder and RTP/UDP output thread.
  *  Returns 0 on success or when audio is disabled by config; never returns

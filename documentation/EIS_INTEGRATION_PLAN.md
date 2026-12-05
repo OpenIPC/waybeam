@@ -6,7 +6,7 @@
 > shipped maintenance surface). This document is retained for the
 > Phase C LDC-warp design notes, which remain valid and would be the
 > starting point for any future stabilization work. The IMU module
-> (Phase A) is also retained, compiled but disabled by default.
+> (Phase A) was removed in 0.96.8.
 
 ## Investigation Findings
 

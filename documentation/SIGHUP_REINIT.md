@@ -49,7 +49,7 @@ star6e_runtime_handle_reinit()
 
 star6e_runner_run() returns ──► backend_execute returns to main()
   3. backend_ops->teardown(ctx)  ── normal clean shutdown:
-       cus3a stop, pipeline_stop, recorder/audio/IMU teardown,
+       cus3a stop, pipeline_stop, recorder/audio teardown,
        MI_SYS_Exit, VPE SCL preset, mi_deinit, watchdog fork
   4. main() checks star6e_runtime_respawn_pending()  ── true
   5. star6e_runtime_respawn_after_exit():

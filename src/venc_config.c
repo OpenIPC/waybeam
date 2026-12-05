@@ -90,10 +90,8 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->sensor.unlock_value = 0x80;
 	cfg->sensor.unlock_dir = 0;
 
-	/* isp.  ae_engine is "sdk"-only (the SDK firmware/bin AE drives
-	 * convergence; a supervisory thread enforces limits beside it). */
+	/* isp */
 	cfg->isp.sensor_bin[0] = '\0';
-	safe_strcpy(cfg->isp.ae_engine, sizeof(cfg->isp.ae_engine), "sdk");
 	cfg->isp.ae_fps = 15;
 	cfg->isp.awb_fps = 15;
 	safe_strcpy(cfg->isp.awb_mode, sizeof(cfg->isp.awb_mode), "auto");
@@ -124,7 +122,6 @@ void venc_config_defaults(VencConfig *cfg)
 	/* outgoing */
 	cfg->outgoing.enabled = false;
 	cfg->outgoing.server[0] = '\0';
-	safe_strcpy(cfg->outgoing.stream_mode, sizeof(cfg->outgoing.stream_mode), "rtp");
 	cfg->outgoing.max_payload_size = 1400;
 	cfg->outgoing.fec = false;
 	cfg->outgoing.connected_udp = true;
@@ -154,15 +151,6 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->outgoing.audio_port = 5601;
 	cfg->outgoing.sidecar_port = 5602;
 
-	/* imu */
-	cfg->imu.enabled = false;
-	safe_strcpy(cfg->imu.i2c_device, sizeof(cfg->imu.i2c_device), "/dev/i2c-1");
-	cfg->imu.i2c_addr = 0x68;
-	cfg->imu.sample_rate_hz = 200;
-	cfg->imu.gyro_range_dps = 1000;
-	safe_strcpy(cfg->imu.cal_file, sizeof(cfg->imu.cal_file), "/etc/imu.cal");
-	cfg->imu.cal_samples = 400;
-
 	/* record */
 	cfg->record.enabled = false;
 	safe_strcpy(cfg->record.dir, sizeof(cfg->record.dir), RECORDER_DEFAULT_DIR);
@@ -174,10 +162,6 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->record.fps = 0;
 	cfg->record.gop_size = 0;
 	cfg->record.server[0] = '\0';
-
-	/* scene detection (video0) */
-	cfg->video0.scene_threshold = 0;   /* 0 = off */
-	cfg->video0.scene_holdoff = 2;
 
 	/* H.265 multi-slice split (video0, all encoder backends) — 1 = off */
 	cfg->video0.slice_count = 1;
@@ -241,18 +225,6 @@ void venc_config_defaults(VencConfig *cfg)
 	/* debug */
 	cfg->debug.show_osd = false;
 
-	/* attitude (sidecar trailer export; requires imu.enabled) */
-	cfg->attitude.enabled      = false;
-	cfg->attitude.mount_deg    = 0;
-	cfg->attitude.invert_roll  = false;
-	cfg->attitude.invert_pitch = false;
-	safe_strcpy(cfg->attitude.axis_fwd,
-		sizeof(cfg->attitude.axis_fwd), "+x");
-	safe_strcpy(cfg->attitude.axis_down,
-		sizeof(cfg->attitude.axis_down), "+z");
-	cfg->attitude.trim_roll_deg  = 0.0f;
-	cfg->attitude.trim_pitch_deg = 0.0f;
-
 	/* detect (IPU NPU object detection; Star6E + Maruko) */
 	cfg->detect.enabled = false;
 	safe_strcpy(cfg->detect.plugin, sizeof(cfg->detect.plugin),
@@ -266,12 +238,6 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->detect.net_width        = 640;
 	cfg->detect.net_height       = 352;
 	cfg->detect.model_id         = 0;      /* VisDrone-10 */
-
-	/* qr (overlay-free luma tap on VPE port1; Star6E) */
-	cfg->qr.tap_enabled = false;
-	cfg->qr.tap_width   = 0;   /* 0 -> inherit main stream */
-	cfg->qr.tap_height  = 0;
-	cfg->qr.window_ms   = 15000;
 }
 
 /* ── Load from JSON file ─────────────────────────────────────────────── */
@@ -325,42 +291,13 @@ static void load_sensor(const cJSON *root, VencConfigSensor *s)
 	 * silently ignored on read so existing configs migrate cleanly. */
 }
 
-/* ae_engine validation.  "sdk" is the only supported value: the SDK
- * firmware/bin AE drives convergence, with a supervisory limit enforcer beside
- * it (Star6E) or the paced-native 3A (Maruko).  The historical "custom"
- * userspace governor was retired (Maruko 0.22.0, Star6E 0.47.0) and the
- * "custom" value removed entirely.
- *
- * Returns 0 for "sdk" (or empty → "sdk"), -1 otherwise (caller warns and
- * falls back to "sdk", so old configs carrying "custom" still load). */
-static int apply_ae_engine(const char *name, VencConfigIsp *s)
-{
-	const char *want = (!name || !*name) ? "sdk" : name;
-	if (strcmp(want, "sdk") == 0) {
-		safe_strcpy(s->ae_engine, sizeof(s->ae_engine), "sdk");
-		return 0;
-	}
-	return -1;
-}
-
 static void load_isp(const cJSON *root, VencConfigIsp *s)
 {
 	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "isp");
 	if (!obj) return;
 	safe_strcpy(s->sensor_bin, sizeof(s->sensor_bin),
 		json_get_string(obj, "sensorBin", s->sensor_bin));
-	/* ae_engine is "sdk"-only.  Retired `legacyAe` / `aeMode` / the "custom"
-	 * value are dropped on load — existing configs migrate to "sdk". */
-	{
-		const char *engine = json_get_string(obj, "aeEngine",
-			s->ae_engine);
-		if (apply_ae_engine(engine, s) != 0) {
-			fprintf(stderr, "[config] WARNING: unsupported isp.aeEngine "
-				"'%s' (only 'sdk' is supported) — using sdk\n",
-				engine);
-			(void)apply_ae_engine("sdk", s);
-		}
-	}
+	/* Retired `legacyAe` / `aeMode` / `aeEngine` keys are ignored on load. */
 	s->ae_fps = (uint32_t)json_get_int(obj, "aeFps", (int)s->ae_fps);
 	s->awb_fps = (uint32_t)json_get_int(obj, "awbFps", (int)s->awb_fps);
 	s->gain_max = (uint32_t)json_get_int(obj, "gainMax", (int)s->gain_max);
@@ -661,11 +598,6 @@ static void load_video0(const cJSON *root, VencConfigVideo *v)
 	if (v->qp_delta > 12) v->qp_delta = 12;
 	v->min_qp = (uint32_t)json_get_int(obj, "minQp", (int)v->min_qp);
 	v->max_qp = (uint32_t)json_get_int(obj, "maxQp", (int)v->max_qp);
-	v->scene_threshold = (uint16_t)json_get_int(obj, "sceneThreshold",
-		(int)v->scene_threshold);
-	v->scene_holdoff = (uint8_t)json_get_int(obj, "sceneHoldoff",
-		(int)v->scene_holdoff);
-	if (v->scene_holdoff < 1 && v->scene_threshold > 0) v->scene_holdoff = 1;
 	{
 		/* Clamp in signed space: a negative value must floor to 1
 		 * (single slice), not wrap through uint32 to the maximum. */
@@ -805,8 +737,6 @@ static void load_outgoing(const cJSON *root, VencConfigOutgoing *s)
 	s->enabled = json_get_bool(obj, "enabled", s->enabled);
 	safe_strcpy(s->server, sizeof(s->server),
 		json_get_string(obj, "server", s->server));
-	safe_strcpy(s->stream_mode, sizeof(s->stream_mode),
-		json_get_string(obj, "streamMode", s->stream_mode));
 	s->max_payload_size = (uint16_t)json_get_int(obj, "maxPayloadSize",
 		(int)s->max_payload_size);
 	s->fec = json_get_bool(obj, "fec", s->fec);
@@ -849,26 +779,6 @@ static void load_audio(const cJSON *root, VencConfigAudio *a)
 	if (a->volume < 0) a->volume = 0;
 	if (a->volume > 100) a->volume = 100;
 	a->mute = json_get_bool(obj, "mute", a->mute);
-}
-
-static void load_imu(const cJSON *root, VencConfigImu *s)
-{
-	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "imu");
-	if (!obj) return;
-	s->enabled = json_get_bool(obj, "enabled", s->enabled);
-	safe_strcpy(s->i2c_device, sizeof(s->i2c_device),
-		json_get_string(obj, "i2cDevice", s->i2c_device));
-	const char *addr_str = json_get_string(obj, "i2cAddr", NULL);
-	if (addr_str)
-		s->i2c_addr = (uint8_t)strtoul(addr_str, NULL, 0);
-	s->sample_rate_hz = json_get_int(obj, "sampleRateHz", s->sample_rate_hz);
-	if (s->sample_rate_hz < 25) s->sample_rate_hz = 25;
-	if (s->sample_rate_hz > 1600) s->sample_rate_hz = 1600;
-	s->gyro_range_dps = json_get_int(obj, "gyroRangeDps", s->gyro_range_dps);
-	safe_strcpy(s->cal_file, sizeof(s->cal_file),
-		json_get_string(obj, "calFile", s->cal_file));
-	s->cal_samples = json_get_int(obj, "calSamples", s->cal_samples);
-	if (s->cal_samples < 10) s->cal_samples = 10;
 }
 
 static void load_record(const cJSON *root, VencConfigRecord *s)
@@ -966,7 +876,6 @@ int venc_config_load(const char *path, VencConfig *cfg)
 	load_discovery(root, &cfg->discovery);
 	load_fpv(root, &cfg->fpv);
 	load_audio(root, &cfg->audio);
-	load_imu(root, &cfg->imu);
 	load_record(root, &cfg->record);
 	load_snapshot(root, &cfg->snapshot);
 	{
@@ -974,34 +883,6 @@ int venc_config_load(const char *path, VencConfig *cfg)
 		if (obj)
 			cfg->debug.show_osd = json_get_bool(obj, "showOsd",
 				cfg->debug.show_osd);
-	}
-	{
-		const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root,
-			"attitude");
-		if (obj) {
-			cfg->attitude.enabled = json_get_bool(obj, "enabled",
-				cfg->attitude.enabled);
-			cfg->attitude.mount_deg = json_get_int(obj, "mountDeg",
-				cfg->attitude.mount_deg);
-			cfg->attitude.invert_roll = json_get_bool(obj,
-				"invertRoll", cfg->attitude.invert_roll);
-			cfg->attitude.invert_pitch = json_get_bool(obj,
-				"invertPitch", cfg->attitude.invert_pitch);
-			safe_strcpy(cfg->attitude.axis_fwd,
-				sizeof(cfg->attitude.axis_fwd),
-				json_get_string(obj, "axisFwd",
-					cfg->attitude.axis_fwd));
-			safe_strcpy(cfg->attitude.axis_down,
-				sizeof(cfg->attitude.axis_down),
-				json_get_string(obj, "axisDown",
-					cfg->attitude.axis_down));
-			cfg->attitude.trim_roll_deg = (float)json_get_double(
-				obj, "trimRollDeg",
-				cfg->attitude.trim_roll_deg);
-			cfg->attitude.trim_pitch_deg = (float)json_get_double(
-				obj, "trimPitchDeg",
-				cfg->attitude.trim_pitch_deg);
-		}
 	}
 	{
 		const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root,
@@ -1035,19 +916,6 @@ int venc_config_load(const char *path, VencConfig *cfg)
 				"netHeight", (int)cfg->detect.net_height);
 			cfg->detect.model_id = (uint32_t)json_get_int(obj,
 				"modelId", (int)cfg->detect.model_id);
-		}
-	}
-	{
-		const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "qr");
-		if (obj) {
-			cfg->qr.tap_enabled = json_get_bool(obj, "tapEnabled",
-				cfg->qr.tap_enabled);
-			cfg->qr.tap_width = (uint32_t)json_get_int(obj,
-				"tapWidth", (int)cfg->qr.tap_width);
-			cfg->qr.tap_height = (uint32_t)json_get_int(obj,
-				"tapHeight", (int)cfg->qr.tap_height);
-			cfg->qr.window_ms = (uint32_t)json_get_int(obj,
-				"windowMs", (int)cfg->qr.window_ms);
 		}
 	}
 
@@ -1138,17 +1006,6 @@ int venc_config_parse_output_uri(const char *uri, VencOutputUri *out)
 		return 0;
 	}
 
-	if (strncmp(p, "shm://", 6) == 0) {
-		out->type = VENC_OUTPUT_URI_SHM;
-		p += 6;
-		if (!p[0]) {
-			fprintf(stderr, "[venc_config] ERROR: shm:// URI missing name\n");
-			return -1;
-		}
-		safe_strcpy(out->endpoint, sizeof(out->endpoint), p);
-		return 0;
-	}
-
 	if (strncmp(p, "frame-shm://", 12) == 0) {
 		out->type = VENC_OUTPUT_URI_FRAME_SHM;
 		p += 12;
@@ -1161,7 +1018,7 @@ int venc_config_parse_output_uri(const char *uri, VencOutputUri *out)
 	}
 
 	fprintf(stderr, "[venc_config] ERROR: unsupported URI scheme in '%s' "
-		"(expected udp://, unix://, shm://, or frame-shm://)\n", uri);
+		"(expected udp://, unix://, or frame-shm://)\n", uri);
 	return -1;
 }
 
@@ -1413,7 +1270,6 @@ static void render_isp(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "isp");
 	pp_field_string(p, 2, "sensorBin",  cfg->isp.sensor_bin,  0);
-	pp_field_string(p, 2, "aeEngine",   cfg->isp.ae_engine,   0);
 	pp_field_uint(p,   2, "aeFps",      cfg->isp.ae_fps,      0);
 	pp_field_uint(p,   2, "awbFps",     cfg->isp.awb_fps,     0);
 	pp_field_uint(p,   2, "gainMax",    cfg->isp.gain_max,    0);
@@ -1454,8 +1310,6 @@ static void render_video0(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_field_int(p,    2, "qpDelta",        cfg->video0.qp_delta,        0);
 	pp_field_uint(p,   2, "minQp",          cfg->video0.min_qp,          0);
 	pp_field_uint(p,   2, "maxQp",          cfg->video0.max_qp,          0);
-	pp_field_uint(p,   2, "sceneThreshold", cfg->video0.scene_threshold, 0);
-	pp_field_uint(p,   2, "sceneHoldoff",   cfg->video0.scene_holdoff,   0);
 	pp_field_uint(p,   2, "sliceCount",     cfg->video0.slice_count,     0);
 	pp_field_bool(p,   2, "lowLatency",     cfg->video0.low_latency,     0);
 	pp_field_uint(p,   2, "frameGateCloseSlots",
@@ -1479,7 +1333,6 @@ static void render_outgoing(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_section_open(p, 1, "outgoing");
 	pp_field_bool(p,   2, "enabled",         cfg->outgoing.enabled,           0);
 	pp_field_string(p, 2, "server",          cfg->outgoing.server,            0);
-	pp_field_string(p, 2, "streamMode",      cfg->outgoing.stream_mode,       0);
 	pp_field_uint(p,   2, "maxPayloadSize",  cfg->outgoing.max_payload_size,  0);
 	pp_field_bool(p,   2, "fec",             cfg->outgoing.fec,               0);
 	pp_field_bool(p,   2, "connectedUdp",    cfg->outgoing.connected_udp,     0);
@@ -1523,22 +1376,6 @@ static void render_audio(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_section_close(p, 1, is_last);
 }
 
-static void render_imu(PrettyBuf *p, const VencConfig *cfg, int is_last)
-{
-	char addr_buf[8];
-	snprintf(addr_buf, sizeof(addr_buf), "0x%02x", cfg->imu.i2c_addr);
-
-	pp_section_open(p, 1, "imu");
-	pp_field_bool(p,   2, "enabled",      cfg->imu.enabled,         0);
-	pp_field_string(p, 2, "i2cDevice",    cfg->imu.i2c_device,      0);
-	pp_field_string(p, 2, "i2cAddr",      addr_buf,                 0);
-	pp_field_int(p,    2, "sampleRateHz", cfg->imu.sample_rate_hz,  0);
-	pp_field_int(p,    2, "gyroRangeDps", cfg->imu.gyro_range_dps,  0);
-	pp_field_string(p, 2, "calFile",      cfg->imu.cal_file,        0);
-	pp_field_int(p,    2, "calSamples",   cfg->imu.cal_samples,     1);
-	pp_section_close(p, 1, is_last);
-}
-
 static void render_record(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "record");
@@ -1573,22 +1410,6 @@ static void render_debug(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_section_close(p, 1, is_last);
 }
 
-static void render_attitude(PrettyBuf *p, const VencConfig *cfg, int is_last)
-{
-	pp_section_open(p, 1, "attitude");
-	pp_field_bool(p, 2, "enabled",     cfg->attitude.enabled,      0);
-	pp_field_int(p,  2, "mountDeg",    cfg->attitude.mount_deg,    0);
-	pp_field_bool(p, 2, "invertRoll",  cfg->attitude.invert_roll,  0);
-	pp_field_bool(p, 2, "invertPitch", cfg->attitude.invert_pitch, 0);
-	pp_field_string(p, 2, "axisFwd",   cfg->attitude.axis_fwd,     0);
-	pp_field_string(p, 2, "axisDown",  cfg->attitude.axis_down,    0);
-	pp_field_double(p, 2, "trimRollDeg",
-		cfg->attitude.trim_roll_deg,  0);
-	pp_field_double(p, 2, "trimPitchDeg",
-		cfg->attitude.trim_pitch_deg, 1);
-	pp_section_close(p, 1, is_last);
-}
-
 static void render_detect(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "detect");
@@ -1603,16 +1424,6 @@ static void render_detect(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_field_int(p,    2, "netHeight",    (int)cfg->detect.net_height, 0);
 	pp_field_int(p,    2, "modelId",      (int)cfg->detect.model_id,   0);
 	pp_field_bool(p,   2, "osd",          cfg->detect.osd,           1);
-	pp_section_close(p, 1, is_last);
-}
-
-static void render_qr(PrettyBuf *p, const VencConfig *cfg, int is_last)
-{
-	pp_section_open(p, 1, "qr");
-	pp_field_bool(p, 2, "tapEnabled", cfg->qr.tap_enabled,       0);
-	pp_field_int(p,  2, "tapWidth",   (int)cfg->qr.tap_width,    0);
-	pp_field_int(p,  2, "tapHeight",  (int)cfg->qr.tap_height,   0);
-	pp_field_int(p,  2, "windowMs",   (int)cfg->qr.window_ms,    1);
 	pp_section_close(p, 1, is_last);
 }
 
@@ -1633,13 +1444,10 @@ static char *config_render_pretty(const VencConfig *cfg)
 	render_discovery(&p, cfg, 0);
 	render_fpv(&p,      cfg, 0);
 	render_audio(&p,    cfg, 0);
-	render_imu(&p,      cfg, 0);
 	render_record(&p,   cfg, 0);
 	render_snapshot(&p, cfg, 0);
 	render_debug(&p,    cfg, 0);
-	render_attitude(&p, cfg, 0);
-	render_detect(&p,   cfg, 0);
-	render_qr(&p,       cfg, 1);
+	render_detect(&p,   cfg, 1);
 	pp_str(&p, "}");
 
 	if (p.oom) {
@@ -1676,7 +1484,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	cJSON *isp = cJSON_AddObjectToObject(root, "isp");
 	if (isp) {
 		cJSON_AddStringToObject(isp, "sensorBin", cfg->isp.sensor_bin);
-		cJSON_AddStringToObject(isp, "aeEngine", cfg->isp.ae_engine);
 		cJSON_AddNumberToObject(isp, "aeFps", cfg->isp.ae_fps);
 		cJSON_AddNumberToObject(isp, "awbFps", cfg->isp.awb_fps);
 		cJSON_AddNumberToObject(isp, "gainMax", cfg->isp.gain_max);
@@ -1716,8 +1523,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 		cJSON_AddNumberToObject(vid, "qpDelta", cfg->video0.qp_delta);
 		cJSON_AddNumberToObject(vid, "minQp", cfg->video0.min_qp);
 		cJSON_AddNumberToObject(vid, "maxQp", cfg->video0.max_qp);
-		cJSON_AddNumberToObject(vid, "sceneThreshold", cfg->video0.scene_threshold);
-		cJSON_AddNumberToObject(vid, "sceneHoldoff", cfg->video0.scene_holdoff);
 		cJSON_AddNumberToObject(vid, "sliceCount", cfg->video0.slice_count);
 		cJSON_AddBoolToObject(vid, "lowLatency", cfg->video0.low_latency);
 		cJSON_AddNumberToObject(vid, "frameGateCloseSlots",
@@ -1746,7 +1551,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	if (out) {
 		cJSON_AddBoolToObject(out, "enabled", cfg->outgoing.enabled);
 		cJSON_AddStringToObject(out, "server", cfg->outgoing.server);
-		cJSON_AddStringToObject(out, "streamMode", cfg->outgoing.stream_mode);
 		cJSON_AddNumberToObject(out, "maxPayloadSize", cfg->outgoing.max_payload_size);
 		cJSON_AddBoolToObject(out, "fec", cfg->outgoing.fec);
 		cJSON_AddBoolToObject(out, "connectedUdp", cfg->outgoing.connected_udp);
@@ -1786,20 +1590,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 		cJSON_AddBoolToObject(aud, "mute", cfg->audio.mute);
 	}
 
-	/* imu */
-	cJSON *imu = cJSON_AddObjectToObject(root, "imu");
-	if (imu) {
-		cJSON_AddBoolToObject(imu, "enabled", cfg->imu.enabled);
-		cJSON_AddStringToObject(imu, "i2cDevice", cfg->imu.i2c_device);
-		char addr_buf[8];
-		snprintf(addr_buf, sizeof(addr_buf), "0x%02x", cfg->imu.i2c_addr);
-		cJSON_AddStringToObject(imu, "i2cAddr", addr_buf);
-		cJSON_AddNumberToObject(imu, "sampleRateHz", cfg->imu.sample_rate_hz);
-		cJSON_AddNumberToObject(imu, "gyroRangeDps", cfg->imu.gyro_range_dps);
-		cJSON_AddStringToObject(imu, "calFile", cfg->imu.cal_file);
-		cJSON_AddNumberToObject(imu, "calSamples", cfg->imu.cal_samples);
-	}
-
 	/* record */
 	cJSON *rec = cJSON_AddObjectToObject(root, "record");
 	if (rec) {
@@ -1830,26 +1620,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	if (dbg)
 		cJSON_AddBoolToObject(dbg, "showOsd", cfg->debug.show_osd);
 
-	/* attitude */
-	cJSON *att = cJSON_AddObjectToObject(root, "attitude");
-	if (att) {
-		cJSON_AddBoolToObject(att, "enabled", cfg->attitude.enabled);
-		cJSON_AddNumberToObject(att, "mountDeg",
-			cfg->attitude.mount_deg);
-		cJSON_AddBoolToObject(att, "invertRoll",
-			cfg->attitude.invert_roll);
-		cJSON_AddBoolToObject(att, "invertPitch",
-			cfg->attitude.invert_pitch);
-		cJSON_AddStringToObject(att, "axisFwd",
-			cfg->attitude.axis_fwd);
-		cJSON_AddStringToObject(att, "axisDown",
-			cfg->attitude.axis_down);
-		cJSON_AddNumberToObject(att, "trimRollDeg",
-			cfg->attitude.trim_roll_deg);
-		cJSON_AddNumberToObject(att, "trimPitchDeg",
-			cfg->attitude.trim_pitch_deg);
-	}
-
 	cJSON *det = cJSON_AddObjectToObject(root, "detect");
 	if (det) {
 		cJSON_AddBoolToObject(det, "enabled", cfg->detect.enabled);
@@ -1868,14 +1638,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 		cJSON_AddNumberToObject(det, "netHeight",
 			cfg->detect.net_height);
 		cJSON_AddNumberToObject(det, "modelId", cfg->detect.model_id);
-	}
-
-	cJSON *qr = cJSON_AddObjectToObject(root, "qr");
-	if (qr) {
-		cJSON_AddBoolToObject(qr, "tapEnabled", cfg->qr.tap_enabled);
-		cJSON_AddNumberToObject(qr, "tapWidth", cfg->qr.tap_width);
-		cJSON_AddNumberToObject(qr, "tapHeight", cfg->qr.tap_height);
-		cJSON_AddNumberToObject(qr, "windowMs", cfg->qr.window_ms);
 	}
 
 	return root;
