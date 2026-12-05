@@ -2,6 +2,8 @@
 
 #include "h26x_util.h"
 
+#include <string.h>
+
 static void apply_stats(HevcRtpStats *stats, const RtpPacketizerResult *result)
 {
 	if (!stats || !result || result->packet_count == 0)
@@ -83,6 +85,72 @@ void hevc_rtp_param_sets_sent(H26xParamSets *params, uint8_t type)
 {
 	if (params && type >= 32 && type <= 34)
 		params->inband |= (uint8_t)(1u << (type - 32));
+}
+
+int hevc_rtp_ap_add(HevcRtpAp *ap, const uint8_t *nal, size_t nal_len,
+	size_t max_payload)
+{
+	size_t cap, at;
+	uint8_t f, layer, tid;
+
+	if (!ap || !nal || nal_len < 2)
+		return 0;
+	cap = max_payload < sizeof(ap->buf) ? max_payload : sizeof(ap->buf);
+	at = ap->count ? ap->len : 2;
+	if (at + 2 + nal_len > cap)
+		return 0;
+
+	/* The AP header: F set if any NAL's is, the lowest LayerId and the
+	 * lowest TID of the NALs it carries (RFC 7798 4.4.2). */
+	f = nal[0] & 0x80;
+	layer = (uint8_t)(((nal[0] & 0x01) << 5) | (nal[1] >> 3));
+	tid = nal[1] & 0x07;
+	if (ap->count) {
+		uint8_t ap_layer = (uint8_t)(((ap->buf[0] & 0x01) << 5) |
+			(ap->buf[1] >> 3));
+
+		f |= ap->buf[0] & 0x80;
+		if (ap_layer < layer)
+			layer = ap_layer;
+		if ((ap->buf[1] & 0x07) < tid)
+			tid = ap->buf[1] & 0x07;
+	}
+	ap->buf[0] = (uint8_t)(f | (48 << 1) | (layer >> 5));
+	ap->buf[1] = (uint8_t)(((layer & 0x1F) << 3) | tid);
+
+	ap->buf[at] = (uint8_t)(nal_len >> 8);
+	ap->buf[at + 1] = (uint8_t)nal_len;
+	memcpy(ap->buf + at + 2, nal, nal_len);
+	ap->len = at + 2 + nal_len;
+	ap->count++;
+	return 1;
+}
+
+size_t hevc_rtp_ap_send(HevcRtpAp *ap, RtpPacketizerState *rtp,
+	RtpPacketizerWriteFn write_cb, void *opaque, size_t max_payload,
+	HevcRtpStats *stats)
+{
+	size_t len;
+	unsigned count;
+
+	if (!ap || ap->count == 0)
+		return 0;
+	len = ap->len;
+	count = ap->count;
+	ap->len = 0;
+	ap->count = 0;
+	if (count == 1)  /* buf: AP header, NAL size, then the NAL */
+		return hevc_rtp_send_nal(ap->buf + 4, len - 4, rtp, write_cb,
+			opaque, 0, max_payload, stats);
+	if (rtp_packetizer_send_packet(rtp, write_cb, opaque, ap->buf, len,
+		NULL, 0, 0) != 0)
+		return 0;
+	if (stats) {
+		stats->total_nals += count;
+		stats->rtp_packets++;
+		stats->rtp_payload_bytes += (uint32_t)len;
+	}
+	return len;
 }
 
 size_t hevc_rtp_send_annexb(const uint8_t *data, size_t len,
