@@ -10,7 +10,6 @@
 #include "star6e_ipu_yolo.h"
 #include "star6e_iq.h"
 #include "star6e_output.h"
-#include "star6e_runtime.h"
 #include "star6e_vpe_ports.h"
 #include "timing.h"
 #include "venc_api.h"
@@ -1521,7 +1520,8 @@ static int apply_output_enabled(bool on)
 		 * sets.  Firing the un-coalescible IDR on it turned an
 		 * unchanged re-POST into an ungated keyframe at the caller's
 		 * request rate, and a forced IDR re-arms the spacing anchor,
-		 * starving the scene detector for the duration.
+		 * starving every other IDR request (e.g. malformed-AU
+		 * recovery) for the duration.
 		 *
 		 * The guard belongs HERE, not above the branch: the disable
 		 * arm has side effects beyond the flag — it captures
@@ -1620,22 +1620,14 @@ static int apply_max_payload_size(uint16_t size)
 		return -1;
 
 	/* Validation enforces [VENC_OUTPUT_PAYLOAD_MIN_BYTES,
-	 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES] and the SHM ring is sized to
-	 * the ceiling at startup, so any value reaching here fits every
-	 * transport. Plain uint16_t stores are atomic on ARM; readers
-	 * (encoder thread, audio compact thread) re-read once per frame.
+	 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES], so any value reaching here
+	 * fits every transport. Plain uint16_t stores are atomic on ARM;
+	 * the encoder thread re-reads once per frame.
 	 * The next frame uses the new value; in-flight fragmentation for
 	 * the current frame keeps the old. */
 	ps->video.rtp_payload_size = size;
-	ps->video.max_frame_size = size;
-	if (ps->dual) {
+	if (ps->dual)
 		ps->dual->video.rtp_payload_size = size;
-		ps->dual->video.max_frame_size = size;
-	}
-	/* Audio compact-mode chunking reads this on every audio frame
-	 * (star6e_audio_output_send_compact). RTP audio doesn't fragment so
-	 * the field is unused there, but we keep both modes in sync. */
-	ps->audio.output.max_payload_size = size;
 
 	/* Use stderr (unbuffered, bypasses the audio stdout filter pipe in
 	 * star6e_audio.c) so the live-apply trace lands in the log even
@@ -1695,14 +1687,11 @@ static const char *output_transport_name(const Star6eOutput *o)
 {
 	if (!o)
 		return "none";
-	if (o->ring)
-		return "shm";
 	if (o->frame_ring)
 		return "frame-shm";
 	switch (o->transport) {
 	case VENC_OUTPUT_URI_UDP:       return "udp";
 	case VENC_OUTPUT_URI_UNIX:      return "unix";
-	case VENC_OUTPUT_URI_SHM:       return "shm";
 	case VENC_OUTPUT_URI_FRAME_SHM: return "frame-shm";
 	default:                        return "none";
 	}
@@ -1723,13 +1712,14 @@ static char *query_transport_status(void)
 	/* `pressure_drops` accumulates while a sidecar probe is subscribed
 	 * (the only time observation runs).  Off-thread RELAXED load —
 	 * naturally aligned, no ordering needed for telemetry. */
-	pressure_drops = __atomic_load_n(&ps->output.pressure_drops,
+	pressure_drops = __atomic_load_n(&ps->output.pressure.pressure_drops,
 		__ATOMIC_RELAXED);
 
-	if (ps->output.ring) {
-		venc_ring_fill_t fill;
+	if (ps->output.frame_ring) {
+		venc_frame_ring_fill_t fill;
+		char gate_json[FRAME_GATE_STATUS_JSON_CAP];
 		int in_pressure;
-		if (venc_ring_get_fill(ps->output.ring, &fill) != 0)
+		if (venc_frame_ring_get_fill(ps->output.frame_ring, &fill) != 0)
 			return NULL;
 		/* HTTP `inPressure` is a point-in-time snapshot derived
 		 * from the live fill_pct queried for this response — NOT
@@ -1739,37 +1729,6 @@ static char *query_transport_status(void)
 		 * "true" against an empty ring.  The trailer keeps the
 		 * hysteresis flag for adaptive consumers; HTTP wants
 		 * "is the ring full right now?". */
-		in_pressure = fill.fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT;
-		pos = snprintf(buf, sizeof(buf),
-			"{\"ok\":true,\"data\":{"
-			"\"active\":true,"
-			"\"transport\":\"%s\","
-			"\"fillPct\":%u,"
-			"\"inPressure\":%s,"
-			"\"transportDrops\":%u,"
-			"\"pressureDrops\":%u,"
-			"\"packetsSent\":%llu,"
-			"\"oversizeDrops\":%llu,"
-			"\"slotCount\":%u,"
-			"\"usedSlots\":%u,"
-			"\"badAuDrops\":%llu}}",
-			transport,
-			(unsigned)fill.fill_pct,
-			in_pressure ? "true" : "false",
-			(unsigned)fill.full_drops,
-			(unsigned)pressure_drops,
-			(unsigned long long)fill.writes,
-			(unsigned long long)fill.oversize_drops,
-			(unsigned)fill.slot_count,
-			(unsigned)fill.used_slots,
-			(unsigned long long)__atomic_load_n(
-				&ps->output.bad_au_drops, __ATOMIC_RELAXED));
-	} else if (ps->output.frame_ring) {
-		venc_frame_ring_fill_t fill;
-		char gate_json[FRAME_GATE_STATUS_JSON_CAP];
-		int in_pressure;
-		if (venc_frame_ring_get_fill(ps->output.frame_ring, &fill) != 0)
-			return NULL;
 		in_pressure = fill.fill_pct >= VENC_PRESSURE_HIGH_WATER_PCT;
 		frame_gate_status_json(&ps->frame_gate, wb_monotonic_us(),
 			gate_json, sizeof(gate_json));
@@ -1879,11 +1838,6 @@ static int apply_isp_bin(const char *path)
 		g_star6e_control_ctx.pipeline->sensor.fps ?
 		g_star6e_control_ctx.pipeline->sensor.fps :
 		g_star6e_control_ctx.sensor_fps);
-}
-
-static char *query_attitude(void)
-{
-	return star6e_attitude_query();
 }
 
 /* Detector live model swap.  The swap itself (VPE port1 recreate + plugin
@@ -1996,14 +1950,6 @@ void star6e_controls_service_detect_reload(void)
 	pthread_mutex_unlock(&g_detect_reload.lock);
 }
 
-static int attitude_calibrate_level(float *roll_deg, float *pitch_deg)
-{
-	if (!g_star6e_control_ctx.vcfg)
-		return -1;
-	return star6e_attitude_calibrate_level(g_star6e_control_ctx.vcfg,
-		roll_deg, pitch_deg);
-}
-
 static const VencApplyCallbacks g_star6e_apply_callbacks = {
 	.apply_bitrate = apply_bitrate,
 	.apply_qp_bounds = apply_qp_bounds,
@@ -2036,8 +1982,6 @@ static const VencApplyCallbacks g_star6e_apply_callbacks = {
 	.apply_isp_bin = apply_isp_bin,
 	.apply_snapshot_quality = venc_jpeg_set_quality,
 	.apply_pause_stab = apply_pause_stab,
-	.query_attitude = query_attitude,
-	.attitude_calibrate_level = attitude_calibrate_level,
 	.apply_detect_reload = apply_detect_reload,
 };
 
@@ -2069,7 +2013,7 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg)
 	 * remove the one route back: re-POSTing the destination to retry
 	 * output_socket_configure().  Left empty, the guard falls through and
 	 * the retry happens. */
-	if (pipeline->output.ring || pipeline->output.frame_ring ||
+	if (pipeline->output.frame_ring ||
 	    pipeline->output.socket_handle >= 0)
 		snprintf(g_star6e_control_ctx.applied_server,
 			sizeof(g_star6e_control_ctx.applied_server), "%s",

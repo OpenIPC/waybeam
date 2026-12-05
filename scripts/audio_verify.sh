@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # audio_verify.sh — Receive and verify audio from venc UDP output
 #
-# Supports both RTP mode (PT 110) and compact mode (0xAA header).
+# Every backend sends audio as RTP (PT 110 for PCM by default), on a dedicated
+# audioPort or shared with udp:// or unix:// video.
 # Uses GStreamer or ffmpeg depending on what's available.
 #
 # Usage:
@@ -12,7 +13,6 @@
 #   --codec CODEC      Audio codec: pcm, g711a, g711u, g726 (default: pcm)
 #   --rate RATE        Sample rate in Hz (default: 16000)
 #   --channels CH      Channel count: 1 or 2 (default: 1)
-#   --mode MODE        Stream mode: rtp or compact (default: rtp)
 #   --duration SEC     Recording duration in seconds (default: 5)
 #   --output FILE      Output file (default: /tmp/venc_audio_test.wav)
 #   --play             Play audio through speakers instead of saving
@@ -36,7 +36,6 @@ PORT=5600
 CODEC=pcm
 RATE=16000
 CHANNELS=1
-MODE=rtp
 DURATION=5
 OUTPUT=/tmp/venc_audio_test.wav
 PLAY=0
@@ -49,7 +48,6 @@ while [[ $# -gt 0 ]]; do
 		--codec)     CODEC="$2"; shift 2 ;;
 		--rate)      RATE="$2"; shift 2 ;;
 		--channels)  CHANNELS="$2"; shift 2 ;;
-		--mode)      MODE="$2"; shift 2 ;;
 		--duration)  DURATION="$2"; shift 2 ;;
 		--output)    OUTPUT="$2"; shift 2 ;;
 		--play)      PLAY=1; shift ;;
@@ -86,7 +84,6 @@ echo "  Port:     $PORT"
 echo "  Codec:    $CODEC"
 echo "  Rate:     $RATE Hz"
 echo "  Channels: $CHANNELS"
-echo "  Mode:     $MODE"
 echo "  Duration: ${DURATION}s"
 echo "  Tool:     $TOOL"
 if [[ $PLAY -eq 1 ]]; then
@@ -100,7 +97,7 @@ echo ""
 
 if [[ $DUMP -eq 1 ]]; then
 	echo "Listening for UDP packets on port $PORT (${DURATION}s)..."
-	echo "Tip: First byte 0x80 = RTP, 0xAA = compact audio, other = compact video"
+	echo "Tip: First byte 0x80 = RTP"
 	echo ""
 	if has_socat; then
 		timeout "$DURATION" socat -x UDP-LISTEN:"$PORT",reuseaddr /dev/null 2>&1 || true
@@ -164,74 +161,6 @@ case "$CODEC" in
 		;;
 esac
 
-# ── Compact mode receiver (custom, not supported by standard tools) ──
-
-if [[ "$MODE" == "compact" ]]; then
-	echo "Compact mode: capturing raw UDP packets and stripping 4-byte header..."
-	RAW_FILE="/tmp/venc_audio_raw_$$.bin"
-
-	if has_socat; then
-		# Capture raw UDP data, then strip headers offline
-		timeout "$DURATION" socat -u UDP-LISTEN:"$PORT",reuseaddr STDOUT 2>/dev/null > "$RAW_FILE" || true
-	else
-		echo "ERROR: Compact mode requires socat for raw UDP capture"
-		echo "  apt install socat"
-		exit 1
-	fi
-
-	RAW_SIZE=$(stat -c%s "$RAW_FILE" 2>/dev/null || echo 0)
-	if [[ "$RAW_SIZE" -eq 0 ]]; then
-		echo "WARNING: No data received. Check that:"
-		echo "  - venc is running with audio.enabled=true"
-		echo "  - outgoing.streamMode is 'compact'"
-		echo "  - Destination IP points to this machine, port $PORT"
-		rm -f "$RAW_FILE"
-		exit 1
-	fi
-
-	# Strip 4-byte compact headers (0xAA 0x01 len_hi len_lo) using python
-	STRIPPED="/tmp/venc_audio_stripped_$$.bin"
-	python3 -c "
-import sys
-data = open('$RAW_FILE', 'rb').read()
-out = bytearray()
-i = 0
-frames = 0
-while i < len(data) - 4:
-    if data[i] == 0xAA and data[i+1] == 0x01:
-        plen = (data[i+2] << 8) | data[i+3]
-        if i + 4 + plen <= len(data):
-            out.extend(data[i+4:i+4+plen])
-            i += 4 + plen
-            frames += 1
-            continue
-    i += 1
-open('$STRIPPED', 'wb').write(out)
-print(f'Extracted {frames} audio frames, {len(out)} bytes')
-" 2>&1
-
-	# Convert raw audio to WAV
-	if has_ffmpeg; then
-		ACODEC="pcm_s16le"
-		case "$CODEC" in
-			g711a) ACODEC="alaw" ;;
-			g711u) ACODEC="mulaw" ;;
-			g726)  ACODEC="g726" ;;
-		esac
-		ffmpeg -y -f "$ACODEC" -ar "$RATE" -ac "$CHANNELS" \
-			-i "$STRIPPED" "$OUTPUT" 2>/dev/null
-		echo "Saved to: $OUTPUT"
-		echo "Play with: ffplay $OUTPUT"
-	else
-		cp "$STRIPPED" "${OUTPUT%.wav}.raw"
-		echo "Saved raw audio to: ${OUTPUT%.wav}.raw"
-		echo "Convert manually: ffmpeg -f s16le -ar $RATE -ac $CHANNELS -i ${OUTPUT%.wav}.raw $OUTPUT"
-	fi
-
-	rm -f "$RAW_FILE" "$STRIPPED"
-	exit 0
-fi
-
 # ── RTP mode — GStreamer pipeline ────────────────────────────────────
 
 if [[ "$TOOL" == "gstreamer" ]]; then
@@ -270,7 +199,6 @@ if [[ "$TOOL" == "gstreamer" ]]; then
 				echo ""
 				echo "WARNING: Output file is very small ($SIZE bytes)."
 				echo "  - Is venc running with audio.enabled=true?"
-				echo "  - Is outgoing.streamMode set to 'rtp'?"
 				echo "  - Is the destination IP correct?"
 			fi
 		else

@@ -83,13 +83,14 @@ only 13%. **The ISP, not the encoder, is the CPU story.**
 - **IMU** (`imu_bmi270.c`): default is FIFO mode with **no polling thread** —
   drained once per frame (2 I2C transactions). Avoids the known 1600 Hz
   I2C death-spiral. Only the *fallback* path (FIFO init failed) spins at ODR.
-- **Scene detector** (`scene_detector.c`): integer EMA over encoded byte
-  counts, no pixel/histogram work. Negligible.
 - **Verbose log + CPU sample**: gated to ~1 Hz / 500 ms. Negligible.
 
 ## Recommendations (prioritised)
 
 ### 1. Enable the AE throttle at high fps — **measured 60.0% → 49.9%**
+> Superseded: the throttle was retired in 0.22.0 (Maruko now runs paced
+> native 3A) and the `isp.aeEngine` key was removed in 0.96.1.
+
 The throttle (`isp.aeEngine = custom`, default `sdk`) swaps the SDK's
 per-frame AE algorithm for a stub and runs the AE control law in a fixed
 ~15 Hz supervisory thread instead (`src/maruko_cus3a.c`, dispatch

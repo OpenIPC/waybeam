@@ -3,17 +3,14 @@
 This document describes the 3A (AE/AWB) processing strategy in the standalone
 `venc` encoder.
 
-## Supervisory AE Thread (opt-in via `isp.aeEngine: "custom"`)
+## Supervisory AE Thread
 
-The unified `isp.aeEngine` selector chooses between SDK-managed AE and
-userspace cus3a:
-
-| `aeEngine` | Star6E                          | Maruko                                |
-|------------|---------------------------------|----------------------------------------|
-| `"sdk"` (default) | ISP firmware AE drives the sensor (no supervisory thread) | NATIVE AE algo runs inside `3A_Proc_0` at sensor rate |
-| `"custom"` | Lightweight supervisory thread enforces gain/shutter caps; ISP's internal AE still drives convergence | No-op AE adaptor replaces NATIVE algo + supervisory `SetAeParam` thread at `aeFps` Hz (~24% CPU saving at 120fps) |
-
-Enable userspace AE by setting `"aeEngine": "custom"` in the config.
+There is one AE path per backend: the SDK firmware/bin AE drives
+convergence, and a supervisory thread beside it enforces the gain/shutter
+limits at `aeFps` Hz. On Maruko the vendor AE+AWB is additionally paced at
+sensor fps/3 after convergence. The historical `isp.aeEngine` selector
+(`"custom"` userspace AE) was retired in 0.22.0 (Maruko) / 0.47.0 (Star6E)
+and the key removed in 0.96.1; a stray `aeEngine` in a config is ignored.
 
 ### How It Works
 
@@ -47,18 +44,16 @@ All settings are in the `isp` section of `/etc/waybeam.json`:
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `aeEngine` | `"sdk"` | Set `"custom"` to use the supervisory AE thread |
-| `aeFps` | `15` | Monitoring rate in Hz (used when `aeEngine="custom"`) |
+| `aeFps` | `15` | Supervisory thread rate in Hz (0 = thread off) |
 | `gainMax` | `0` | Max sensor gain cap (0 = use ISP bin default) |
 
 Shutter cap is auto-derived from sensor FPS (`1000000 / fps`) and can be
 overridden at runtime via the `isp.exposure` API control.
 
-Example — enable supervisory AE with gain cap:
+Example — supervisory AE with gain cap:
 ```json
 {
   "isp": {
-    "aeEngine": "custom",
     "aeFps": 15,
     "gainMax": 10000
   }
@@ -103,17 +98,12 @@ NORMAL state is the only thing that actually drives the sensor.
 `MI_ISP_AE_SetExposureLimit()` is the only working API for influencing exposure
 — it modifies the bounds the ISP's internal AE operates within.
 
-## SDK AE Mode (default)
-
-The default mode (`aeEngine="sdk"`) uses the ISP's internal auto-exposure:
+## SDK AE handoff (Star6E)
 
 1. CUS3A is enabled (1,1,1) at startup
 2. After 1 second, CUS3A is disabled (0,0,0) — the "handoff"
 3. The ISP's internal AE continues running autonomously
 4. AWB runs via the ISP's internal callbacks at frame rate
-
-In this mode the supervisory thread is not started and has zero overhead.
-Set `"aeEngine": "custom"` to switch to the supervisory thread.
 
 ## Maruko Backend
 
@@ -122,10 +112,10 @@ it for frame processing at >=60fps (without it, the ISP FIFO stalls).
 
 > **Correction (2026-07):** the sentence that used to follow — "The
 > supervisory thread is Star6E-only; Maruko uses the ISP's internal AE/AWB at
-> all times" — is **wrong**. With `isp.aeEngine=custom` Maruko DOES run a
-> supervisory thread that drives AE in userspace (a hand-rolled 15 Hz loop in
-> `src/maruko_cus3a.c`); only in `sdk`/native mode does the SDK's per-frame
-> AE run untouched. That custom path is the CPU-saving "throttle" measured in
+> all times" — was **wrong** at the time. With the since-removed
+> `isp.aeEngine=custom` Maruko DID run a
+> supervisory thread that drove AE in userspace (a hand-rolled 15 Hz loop in
+> `src/maruko_cus3a.c`). That custom path was the CPU-saving "throttle" measured in
 > `MARUKO_CPU_PROFILE.md`, and its quality defects (colour shift + AE steps)
 > and fixes are in `MARUKO_AE_IMPROVEMENT_BRAINSTORM.md`.
 
