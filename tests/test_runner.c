@@ -51,6 +51,7 @@ extern int test_star6e_vpe_ports(void);
 extern int test_maruko_scl_ports(void);
 extern int test_qr_scan(void);
 extern int test_cv610_pq_bin_load(void);
+extern int test_audio_out(void);
 
 int main(void)
 {
@@ -187,6 +188,9 @@ int main(void)
 
 	printf("\n--- test_cv610_pq_bin_load ---\n");
 	failures += test_cv610_pq_bin_load();
+
+	printf("\n--- test_audio_out ---\n");
+	failures += test_audio_out();
 
 	failures += test_qr_scan();
 

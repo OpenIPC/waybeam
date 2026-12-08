@@ -174,6 +174,16 @@ Audio remains a separate RTP/UDP side channel: UDP video uses the configured
 remote host, while local `unix://` or `frame-shm://` video sends audio to the
 co-located Waybeam Link listener on `127.0.0.1:<audioPort>`.
 
+Speaker playback is a third, independent switch: `CV610_AUDIO_OUT=1` in
+`/etc/waybeam-cv610.conf` makes the loader provide `open_aio`, `open_ao` and
+`open_acodec`, and `audio.speaker=true` starts the playback path
+(`/api/v1/audio/play`, WAV clips and tones; `src/audio_out.c` with the SDK
+calls in `src/cv610_audio_out.c`). It works with capture on or off.
+`audio.speakerGpio` names the amplifier enable pin and
+`audio.speakerGpioInverted` its polarity; -1 means the board has no such pin.
+Design, measurements and what is still unverified:
+`documentation/AUDIO_OUT_PLAN.md`.
+
 ## Sensor selection
 
 The sensor is a userspace plugin the daemon `dlopen`s, so which part a craft

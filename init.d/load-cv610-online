@@ -72,6 +72,9 @@ SENSOR_PROFILE=${CV610_SENSOR_PROFILE:-imx662}
 # Analog microphone on the inner ACODEC. Off by default so the hardware-verified
 # video-only module set stays the default boot path.
 AUDIO=${CV610_AUDIO:-0}
+# Speaker playback (audio.speaker). Separate from CV610_AUDIO and off by default
+# for the same reason: the boot path of a craft that does not ask stays as it is.
+AUDIO_OUT=${CV610_AUDIO_OUT:-0}
 loaded=""
 
 # Checked before anything is unloaded or loaded, so a refused start or restart
@@ -175,7 +178,8 @@ start_modules()
 	# re-inits the graph against the modules already up, the way star6e and
 	# maruko have always worked. Only a *partial* set is dirty.
 	if is_loaded open_user && is_loaded open_base; then
-		if [ "$AUDIO" = "1" ] && ! is_loaded open_acodec; then
+		if { [ "$AUDIO" = "1" ] && ! is_loaded open_acodec; } ||
+			{ [ "$AUDIO_OUT" = "1" ] && ! is_loaded open_ao; }; then
 			# Reboot, not a reload. Swapping the module set means unloading,
 			# and a boot that has already seen a hard kill cannot load them
 			# back -- the craft ends up with no modules at all. A reboot
@@ -240,12 +244,18 @@ start_modules()
 	# strength of the module name is the guess this file warns against
 	# above, and it would have named a device that can never be held.
 
-	# AI capture only: open_ao/open_adec are playback-side and stay out.
-	# open_acodec drives the analog front end and must come after open_aio.
-	if [ "$AUDIO" = "1" ]; then
+	# open_ai/open_aenc are the capture side, open_ao the playback side (WAV
+	# and tones need no open_adec). Both sides need open_aio first and
+	# open_acodec, which drives the analog front end, last.
+	if [ "$AUDIO" = "1" ] || [ "$AUDIO_OUT" = "1" ]; then
 		load_stock open_aio || return 1
-		load_stock open_ai || return 1
-		load_stock open_aenc || return 1
+		if [ "$AUDIO" = "1" ]; then
+			load_stock open_ai || return 1
+			load_stock open_aenc || return 1
+		fi
+		if [ "$AUDIO_OUT" = "1" ]; then
+			load_stock open_ao || return 1
+		fi
 		load_stock open_acodec || return 1
 	fi
 
@@ -269,7 +279,7 @@ stop_modules()
 		return 1
 	fi
 	modules="open_user open_mipi_rx open_sensor_i2c \
-		open_acodec open_aenc open_ai open_aio \
+		open_acodec open_ao open_aenc open_ai open_aio \
 		open_jpege open_h265e open_venc open_rc open_chnl open_isp open_vi \
 		open_vpss open_vgs open_vpp open_rgn open_sys open_vca open_vb \
 		open_pm_stub open_base open_mmz open_osal open_sys_config"

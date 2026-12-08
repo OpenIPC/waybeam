@@ -1,11 +1,12 @@
 # Speaker playback (audio out)
 
-Status: **plan, not implemented.** No code exists yet. The design below was
-checked against the source at `63317c0`; everything under "Measured on the
-camera first" is still open and decides a few lines each.
+Status: **implemented and device-tested without a speaker or microphone
+attached.** Everything the SDK and the kernel report was measured on a
+Hi3516CV610 + IMX335 camera; nothing has been judged by ear yet. The open items
+are listed under "Still to verify".
 
-First target is the CV610 (TipoMan H5SVX board). The design is meant to be
-reused unchanged for Star6E and Star6C later.
+First target is the CV610. The design is meant to be reused unchanged for
+Star6E and Star6C.
 
 ## Goal
 
@@ -18,196 +19,185 @@ nothing for a build or a boot that does not turn it on.
 ## Design goals
 
 1. **Small footprint in existing files.** Two calls in the runtime, four config
-   keys, the Makefile lists and the module loader. No new handler code in
-   `venc_api.c`, no new `VencApplyCallbacks` slots.
+   keys, the Makefile lists and the module loader. No handler code in
+   `venc_api.c`, no new `VencApplyCallbacks` slots, no change to
+   `cv610_audio.c`.
 2. **One SoC-neutral module, one small file per SoC.** Everything that is not an
    SDK call is written once.
-3. **Few new files, no speculative code.** Three source files and one test.
+3. **Few new files.** Three source files and one test.
 
 ## Shape
 
-The same arrangement the snapshot path already uses: `src/venc_jpeg.c` is
-neutral and calls `venc_jpeg_backend_*` hooks that `cv610_jpeg.c`,
-`star6e_jpeg.c` and `maruko_jpeg.c` each implement. The hooks are resolved at
-link time; there is no function-pointer table.
+The same arrangement the snapshot path uses: `src/venc_jpeg.c` is neutral and
+calls `venc_jpeg_backend_*` hooks that each SoC file implements. The hooks are
+resolved at link time; there is no function-pointer table.
 
-| New file | Holds | Rough size |
+| File | Holds | Lines |
 |---|---|---|
-| `include/audio_out.h` | public start/stop, and the three hooks a SoC implements | 60 lines |
-| `src/audio_out.c` | WAV header reader, tone generator, playback thread, amplifier pin, HTTP routes | 350 lines |
-| `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 120 lines |
-| `tests/test_audio_out.c` | host test with fake hooks | 150 lines |
+| `include/audio_out.h` | public calls, and the three hooks a SoC implements | 82 |
+| `src/audio_out.c` | WAV header reader, tone generator, playback thread, amplifier pin, routes | 432 |
+| `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 134 |
+| `tests/test_audio_out.c` | host test with fake hooks | 241 |
 
 The hooks (all PCM is mono, 16-bit, native endian):
 
 ```c
 /* Implemented once per SoC, in src/<soc>_audio_out.c. */
-int  audio_out_hw_open(uint32_t sample_rate, int volume_pct); /* -1: rate not supported */
-int  audio_out_hw_write(const int16_t *pcm, size_t samples);  /* blocks until queued */
-void audio_out_hw_close(int drain);                           /* drain=0 on stop/replace */
+int  audio_out_hw_open(void *hw_ctx, uint32_t sample_rate, int volume_pct);
+int  audio_out_hw_write(void *hw_ctx, const int16_t *pcm, size_t samples);
+void audio_out_hw_close(void *hw_ctx, int drain);  /* drain=0 on stop/replace */
 ```
 
-The neutral module always writes 20 ms chunks (`sample_rate / 50` samples; the
-last one is padded with silence), so a SoC file never has to re-frame.
+- `hw_ctx` is whatever the runtime passes to `audio_out_start()`; the neutral
+  code only carries it. CV610 passes its capture state and uses it as a flag
+  (see "Who owns the audio module").
+- `open` returns -1 for a sample rate the device does not take, so each SoC
+  decides which rates it plays.
+- The neutral module always writes 20 ms chunks (`sample_rate / 50` samples,
+  the last one padded with silence), so a SoC file never re-frames.
 
-### Adding another SoC later
+### Adding another SoC
 
-One new file with the three hooks on that SDK (`MI_AO_*` for Star6E/Star6C,
-whose `libmi_ao.so` is already vendored for Maruko), one Makefile line, the two
-start/stop calls in that runtime, and the config keys added to that backend's
-supported list. `audio_out.c`, the routes and the config keys do not change.
+One new file with the three hooks on that SDK (`MI_AO_*` for Star6E and
+Star6C), one Makefile line, the start and stop calls in that runtime, and the
+`audio.speaker*` keys removed from that backend's unsupported rule in
+`venc_api_field_supported_for_backend()`. `audio_out.c`, the routes and the
+config keys do not change.
 
 ## Changes to existing files
 
-This is the whole list.
-
-- **`src/cv610_runtime.c`**: `audio_out_start(&ctx->config)` right after
-  `cv610_audio_start()` in `cv610_init()`, which is before
+- **`src/cv610_runtime.c`**: `audio_out_start(&ctx->config, ctx->audio)` right
+  after `cv610_audio_start()` in `cv610_init()`, which is before
   `venc_httpd_start()`; `audio_out_stop()` right before `cv610_audio_stop()` in
   `cv610_teardown()`, which is after `venc_httpd_pause()`. One pointer field in
-  the context. The stop must come first because `cv610_audio_stop()` calls
-  `ss_mpi_audio_exit()`.
-- **Config**: four keys in the existing `audio` section, all restart-only
-  (`MUT_RESTART`), so there is no live-apply plumbing:
+  the context.
+- **Config**: four keys in the existing `audio` section, all restart-only:
 
   | JSON key | Default | Meaning |
   |---|---|---|
   | `audio.speaker` | `false` | turn the output path on |
-  | `audio.speakerVolume` | `80` | 0..100, default for requests that give no volume |
+  | `audio.speakerVolume` | `80` | 0..100, used when a request gives no volume |
   | `audio.speakerGpio` | `-1` | amplifier enable pin; -1 = no pin |
   | `audio.speakerGpioInverted` | `true` | true = the pin is active low |
 
-  About four lines each in `include/venc_config.h` (`VencConfigAudio`),
-  `src/venc_config.c` (`venc_config_defaults`, `load_audio`, `render_audio`,
-  `config_to_cjson`), `src/venc_api.c` (`g_fields`, `g_field_aliases`, the CV610
-  `supported[]` list, a range check) and the three `config/waybeam.default*.json`
-  files, whose layout the tests compare byte for byte. `FIELD_UI` entries keep
-  `web/dashboard.html` untouched.
-- **`Makefile`**: `src/audio_out.c` and `src/cv610_audio_out.c` in `CV610_SRC`;
-  the test and `src/audio_out.c` in the host test lists.
-- **`init.d/load-cv610-online`**: the loader says today "AI capture only:
-  open_ao/open_adec are playback-side and stay out" and loads neither. Add
-  `open_ao` behind a new `CV610_AUDIO_OUT=1` switch (default 0, so the
-  hardware-verified module set of every existing boot is unchanged), add it to
-  the unload list in `stop_modules`, and extend the "modules are up but were
-  loaded without audio; reboot" check to it. `open_adec` is not needed for WAV.
-  `config/waybeam-cv610-platform.conf` gets the commented switch.
-- **Docs, in the code PR**: `documentation/HTTP_API_CONTRACT.md` with
-  `VENC_CONTRACT_VERSION`, the README audio section, `docs/CV610_BACKEND.md`,
-  `VERSION` and `HISTORY.md`.
-
-`src/cv610_audio.c` is not changed unless measurements 1 or 3 below require it.
+  Touched: `VencConfigAudio`, `venc_config_defaults`, `load_audio`,
+  `render_audio`, `config_to_cjson`, the field and alias tables, the CV610
+  supported list, one range check, and the three `config/waybeam.default*.json`
+  files.
+- **`Makefile`**: the two sources in `CV610_SRC`; the test and `audio_out.c` in
+  the host test lists.
+- **`init.d/load-cv610-online`, `init.d/S95waybeam.cv610`,
+  `config/waybeam-cv610-platform.conf`**: `CV610_AUDIO_OUT=1` loads `open_ao`
+  with `open_aio` and `open_acodec`. Default 0. `open_adec` is not needed for
+  WAV. **Not hardware-tested** (see below).
+- **Docs**: `HTTP_API_CONTRACT.md` (contract 0.39.0), README,
+  `docs/CV610_BACKEND.md`, `VERSION`, `HISTORY.md`.
 
 ## Behaviour
 
-### HTTP routes
+### Routes
 
 Registered by `audio_out.c` itself, the way `venc_recordings.c` registers its
-own. All `GET`, like the rest of the API. The module state is passed as the
-route context, so no new global is needed.
+own, with the module state as the route context. All `GET`.
 
 | Route | Does |
 |---|---|
 | `/api/v1/audio/play?file=<path>` | play a WAV file |
 | `/api/v1/audio/play?tone=<hz>&ms=<n>` | play a sine tone |
 | `/api/v1/audio/stop` | stop the current clip |
-| `/api/v1/audio/playback` | state: playing, source, position, clips played, last error |
+| `/api/v1/audio/playback` | state: playing, source, position, clips, last error |
 
-`play` takes an optional `&volume=0..100`. All three answer `501` when
-`audio.speaker` is false.
+`play` takes an optional `&volume=0..100`. With `audio.speaker` false the
+routes are not registered and answer `404`.
 
 Playback state has its own route and is not folded into
-`/api/v1/audio/status`: that reply is built per backend inside the runtime file,
-so extending it would add main-code changes now and again for each later SoC.
+`/api/v1/audio/status`: that reply is built per backend inside the runtime file.
+
+`audio_out_play()` and `audio_out_cancel()` are the same two operations as
+plain C calls, for code inside waybeam that wants to make a sound.
 
 ### Rules
 
-- **One clip at a time; a new request replaces the current one.** The newest
-  announcement is the one heard, and it needs no queue.
-- **Handlers never block.** A handler checks its arguments, hands the request to
-  the playback thread and returns. All HTTP handlers share one thread, so a
-  handler that waited for a clip would stall the whole API.
-- **Files are streamed**, 20 ms at a time. 48 kHz mono 16-bit is about 96 KB per
-  second, so nothing is loaded whole.
+- **One clip at a time; a new request replaces the current one.**
+- **Handlers never block.** A handler checks its arguments (for a file: the WAV
+  header, so a bad file is refused in the reply), hands the clip to the
+  playback thread and returns.
+- **Files are streamed**, 20 ms at a time.
 - **The output device is opened per clip** and closed once the clip has drained.
-  An idle camera has no open output device.
-- **Amplifier pin**: switched to its active level before the first sample and
-  back a short time after the last one, so the speaker does not hiss when idle.
-  Driven through `/sys/class/gpio`, which is the same on every SoC.
-- **Volume** goes through the SDK's output volume call
-  (`ss_mpi_ao_set_volume`), not `/dev/acodec`, so playback never touches the
-  codec settings the microphone side owns.
-- **Accepted input**: mono 16-bit PCM WAV at 48 kHz. Anything else gets a clear
-  error. The `open` hook already carries the sample rate, so a SoC file can
-  accept more rates later (on CV610: `ss_mpi_ao_enable_resample`) without a
-  change to the neutral code. To make a clip on a PC:
+- **Amplifier pin**: `/sys/class/gpio`, switched to its active level before the
+  first sample and back after the last. The direction is written as `high` or
+  `low`, which sets direction and level in one step, so the pin never passes
+  through the active level.
+- **Volume** goes through `ss_mpi_ao_set_volume` (100 = 0 dB, 50 = -20 dB), not
+  `/dev/acodec`, so playback never touches the codec settings the microphone
+  side owns.
+- **Accepted input**: mono 16-bit PCM WAV. CV610 plays 48 kHz only; another
+  rate is reported in `error` by `/api/v1/audio/playback`. To make a clip:
   `ffmpeg -i voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice.wav`
 - **Works with capture off.** `audio.speaker` and `audio.enabled` are
   independent.
-- **Playback thread stack** is set explicitly, as `venc_rec_writer.c` does:
-  musl gives a new thread only 128 KB.
 
-### Out of scope for the first version
+### Out of scope
 
-Compressed clips (MP3, AAC, Opus), a clip queue, uploading clips over HTTP (the
-request body limit is 8 KB), and muting or ducking the microphone while a clip
-plays.
+Compressed clips, a clip queue, uploading clips over HTTP (the request body
+limit is 8 KB), the SDK resampler, and muting the microphone during a clip.
 
-## What is known about the CV610 side
+## Who owns the audio module (CV610)
 
-- The SDK headers the build already includes declare the whole output API
-  (`ss_mpi_audio.h`: `ss_mpi_ao_set_pub_attr`, `_enable`, `_enable_chn`,
-  `_send_frame`, `_query_chn_status`, `_set_volume`, `_enable_resample` and the
-  matching disable calls), and `libss_mpi_audio` is already linked. No new
-  header or library.
-- The capture side sets `clk_share = 1` on the AI device, which the SDK header
-  describes as "AI and AO clock is inseparate, AI use AO's clock". The output
-  device therefore gets the same attributes: device 0, 48 kHz, 16-bit, mono,
-  I2S master, inner codec.
-- The usual SDK order: set the public attributes, enable the device, enable the
-  channel, send frames, wait for the channel to drain, disable the channel,
-  disable the device.
-- Amplifier enable on this board: GPIO 12 (GPIO1_4), active low, driven high at
-  boot. This comes from the stock firmware's config (`speak_gpio = 12,0,0,1`)
-  and has not been confirmed by ear.
+`ss_mpi_audio_init()` / `ss_mpi_audio_exit()` are per process and cover capture
+and output together, and `cv610_audio_stop()` calls the exit. So the output file
+must not call either while capture runs. `hw_ctx` tells it which case it is in:
 
-## Measured on the camera first
+- **Capture running** (`hw_ctx` non-NULL): the output file calls neither. It
+  uses the module capture initialised, and capture's `cv610_audio_preclean()`
+  has already cleared whatever a killed predecessor left.
+- **Capture off** (`hw_ctx` NULL): each clip calls `ss_mpi_audio_init()` before
+  it opens the device and `ss_mpi_audio_exit()` after it closes it. If the
+  device answers `OT_ERR_AO_NOT_PERM`, a predecessor was killed in the middle
+  of a clip; the output file then runs the same exit/init pair the capture
+  pre-clean uses and tries again.
 
-None of these can be settled from the source.
+## Measured on the camera
 
-1. **Module init ownership.** Does a second `ss_mpi_audio_init()` in the same
-   process succeed, and with capture off, must the output side call
-   `ss_mpi_audio_exit()` itself? The capture code notes that a skipped exit
-   leaks a `/dev` descriptor across the respawn. Fallback if the two sides
-   cannot each call the pair: a small shared init/exit counter in
-   `cv610_audio.c`.
-2. **Does enabling output disturb capture?** The microphone RTP stream must keep
-   running, without a gap, while a clip starts, plays and ends.
-3. **Claim left by a killed process.** `cv610_audio_preclean()` exists because a
-   venc killed with SIGKILL leaves the AI device claimed. If the AO device is
-   left claimed the same way: one `ss_mpi_ao_disable` line beside the existing
-   `ss_mpi_ai_disable` there, and the same exit/init pair in the output file
-   when capture is off.
-4. **Codec setup with capture off.** Capture does the codec soft reset and sets
-   the 48 kHz sample rate. Does output alone need either?
-5. **Amplifier pin.** Is `/sys/class/gpio` present on this kernel, and is GPIO 12
-   low the audible "on" state?
-6. **Feedback.** Is the speaker loud enough to be heard in the microphone
-   stream?
+Hi3516CV610 + IMX335, MPP V1.0.2.0 B051, modules loaded by the OpenIPC stock
+script, 1080p30, microphone RTP to a PC over Wi-Fi. No speaker, no microphone.
 
-## Test steps
+| Question | Result |
+|---|---|
+| Does the output path run? | Yes. `/proc/umap/ao`: device 0, inner codec, I2S master, 48 kHz, 960 points, frame time 19.96..20.03 ms, `buf_empty_cnt` 0. Clip position tracks real time. |
+| Does it disturb capture? | No, at packet level. 16 open/close cycles in 20 s: 1001 packets, 0 lost, worst spacing 37 ms (39 ms with no playback). A 4 s file and a replace/stop sequence: 0 lost. |
+| Second `ss_mpi_audio_init()` needed with capture on? | No. The output device opens on the module capture initialised. |
+| Capture off | `ss_mpi_ao_set_pub_attr` = `0xa0168018` (`OT_ERR_AO_NOT_READY`) until this process calls `ss_mpi_audio_init()`. With the per-clip init/exit: three clips in a row play. |
+| `kill -9` mid-clip, capture on | `/proc/umap/ao` still shows the channel enabled. The next start plays: the capture pre-clean's exit/init pair clears the AO claim; no `ss_mpi_ao_disable` line was needed there. |
+| `kill -9` mid-clip, capture off | The next clip was refused: `ss_mpi_ao_set_pub_attr` = `0xa016800d` (`OT_ERR_AO_NOT_PERM`), on every later start too. With the exit/init pair in the output file the first clip after the restart plays, twice in a row. No kernel warning from the AO side. |
+| Amplifier pin | `/sys/class/gpio` is present. GPIO 12 reads 1 idle, 0 for the length of the clip, 1 after. After a hard kill it stays 0 until the next start parks it. |
+| Bad requests | Missing file, stereo file, a non-WAV file, tone 5 Hz, volume 200, no arguments: `400`. 16 kHz file: accepted, then `error` in the playback state. |
 
-0. `lsmod` on the camera: `open_ao` is loaded with `CV610_AUDIO_OUT=1`, and
-   `/dev/ao` exists.
-1. Amplifier on by hand, then a 1 kHz tone for one second. This proves the
-   output path before any file handling matters.
-2. A 48 kHz mono speech WAV from the SD card.
-3. The microphone RTP stream keeps running during playback.
-4. The amplifier pin is back at its idle level after the clip ends.
-5. A second play request during a clip replaces it; `stop` ends it.
-6. Playback with `audio.enabled` false.
-7. `kill -9` during a clip, restart, play again.
+Seen on the way, not caused by this change: after a `kill -9` with capture on,
+the existing capture pre-clean and the later teardown each log a kernel warning
+in `open_aenc` (`aenc_notify`: "Trying to vfree() bad address").
 
-Host tests (`make test`): WAV header parsing (good file, wrong rate, stereo,
-8-bit, truncated header, data chunk after extra chunks), the tone generator, and
-the replace and stop paths against fake hooks.
+## Still to verify
+
+1. **By ear:** that sound comes out, the level, and pops or hiss around a clip.
+   The amplifier is switched on 30 ms before the first sample and off after the
+   device closes; both may need tuning.
+2. **Amplifier polarity.** GPIO 12 active low comes from the stock firmware's
+   config (`speak_gpio = 12,0,0,1`), not from a test.
+3. **Feedback** from the speaker into the microphone stream.
+4. **Codec state on a fresh boot with capture off.** Capture does the codec
+   soft reset and sets the 48 kHz sample rate. In every capture-off test above
+   capture had already run once since boot, so the codec was configured. The
+   output file does not touch `/dev/acodec`.
+5. **The loader change.** The test camera loads its modules with the OpenIPC
+   stock script, which already loads `open_ao`. `CV610_AUDIO_OUT=1` in
+   `load-cv610-online` has only passed a shell syntax check.
+
+## Tests
+
+Host (`make test`): WAV header parsing (good file with an extra chunk before
+the data, 16 kHz, stereo, 8-bit, compressed, not RIFF, truncated, file position
+after the header), the tone generator, and the playback thread against fake
+hooks: sample counts for a tone and a file, replace, stop, a device that does
+not open, stopping in the middle of a clip, and the per-backend support of the
+config keys.

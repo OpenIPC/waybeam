@@ -638,6 +638,10 @@ static const FieldDesc g_fields[] = {
 	FIELD(audio, codec,        FT_STRING, MUT_RESTART),
 	FIELD(audio, volume,       FT_INT,    MUT_RESTART),
 	FIELD(audio, mute,         FT_BOOL,   MUT_LIVE),
+	FIELD(audio, speaker,      FT_BOOL,   MUT_RESTART),
+	FIELD(audio, speaker_volume, FT_INT,  MUT_RESTART),
+	FIELD(audio, speaker_gpio, FT_INT,    MUT_RESTART),
+	FIELD(audio, speaker_gpio_inverted, FT_BOOL, MUT_RESTART),
 
 	FIELD(fpv, roi_enabled,  FT_BOOL,   MUT_LIVE),
 	FIELD(fpv, roi_qp,       FT_INT,    MUT_LIVE),
@@ -796,6 +800,9 @@ static const FieldAlias g_field_aliases[] = {
 	{ "isp.keepAspect", "isp.keep_aspect" },
 	{ "isp.shutterRule180", "isp.shutter_rule_180" },
 	{ "audio.sampleRate", "audio.sample_rate" },
+	{ "audio.speakerVolume", "audio.speaker_volume" },
+	{ "audio.speakerGpio", "audio.speaker_gpio" },
+	{ "audio.speakerGpioInverted", "audio.speaker_gpio_inverted" },
 	{ "imu.i2cDevice", "imu.i2c_device" },
 	{ "imu.i2cAddr", "imu.i2c_addr" },
 	{ "imu.sampleRateHz", "imu.sample_rate_hz" },
@@ -1062,6 +1069,9 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 			 * mutability widening here. */
 			"outgoing.sidecar_port",
 			"audio.enabled", "audio.mute",
+			/* Speaker playback, read once by audio_out_start(). */
+			"audio.speaker", "audio.speaker_volume",
+			"audio.speaker_gpio", "audio.speaker_gpio_inverted",
 			/* Snapshot: the JPEG channel is a second bind target on
 			 * the main stream's VPSS output, so it inherits that
 			 * geometry.  snapshot.width/height are deliberately NOT
@@ -1126,6 +1136,10 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 	 * video0.min_qp/max_qp left this list when maruko_apply_qp_bounds()
 	 * landed; Maruko is the same MI VENC RC as Star6E, so the bounds are
 	 * the same u32MinQp/u32MaxQp write. */
+	/* Speaker playback (src/audio_out.c) has a CV610 output file only. */
+	if (backend_name && strcmp(backend_name, "cv610") != 0 &&
+	    strncmp(canonical_key, "audio.speaker", 13) == 0)
+		return 0;
 	if (backend_name && strcmp(backend_name, "maruko") == 0 &&
 	    strncmp(canonical_key, "qr.", 3) == 0)
 		return 0;
@@ -1302,6 +1316,10 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		if (strcmp(cfg->isp.awb_mode, "auto") != 0 &&
 		    strcmp(cfg->isp.awb_mode, "ct_manual") != 0)
 			return "awb_mode must be 'auto' or 'ct_manual'";
+	}
+	if (strcmp(key, "audio.speaker_volume") == 0) {
+		if (cfg->audio.speaker_volume < 0 || cfg->audio.speaker_volume > 100)
+			return "audio.speaker_volume must be in range [0, 100]";
 	}
 	if (strcmp(key, "isp.ae_engine") == 0) {
 		if (strcmp(cfg->isp.ae_engine, "sdk") != 0)

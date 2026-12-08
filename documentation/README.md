@@ -15,8 +15,9 @@ This folder is the canonical place for waybeam_venc project documentation.
   - Approved phased plan and device gates for CV610 resilience, ref prediction,
     frame metadata and whole-access-unit H.265 slicing.
 - `documentation/AUDIO_OUT_PLAN.md`
-  - Plan (not implemented) for speaker playback: one SoC-neutral module with
-    three per-SoC hooks, CV610 first; routes, config keys and open measurements.
+  - Speaker playback (WAV clips and tones): one SoC-neutral module with three
+    per-SoC hooks, CV610 first; routes, config keys, device measurements and
+    what is still unverified.
 - `documentation/DUAL_BACKEND_SPLIT_PLAN.md`
   - Current architecture/implementation plan for Star6E + Maruko targeted builds.
   - Tracks only remaining implementation steps from the current stable baseline.

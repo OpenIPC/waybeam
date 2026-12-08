@@ -1,5 +1,47 @@
 # History
 
+## [0.96.0] - 2026-12-08
+
+Speaker playback on CV610: WAV clips and tones over HTTP.
+
+- **New:** `GET /api/v1/audio/play` (`file=<path>` or `tone=<hz>&ms=<n>`,
+  optional `volume=`), `/api/v1/audio/stop` and `/api/v1/audio/playback`.
+  One clip at a time; a new request replaces the clip that is playing.
+  Files are mono 16-bit PCM WAV at 48 kHz, streamed 20 ms at a time.
+- **New config, all restart-only, off by default:** `audio.speaker`,
+  `audio.speakerVolume`, `audio.speakerGpio` (amplifier enable pin, -1 =
+  none) and `audio.speakerGpioInverted`. Independent of `audio.enabled`.
+- **Shape:** `src/audio_out.c` is SoC-neutral (WAV reader, tone generator,
+  playback thread, amplifier pin, routes). The SDK sits behind three
+  link-time hooks, `audio_out_hw_open/write/close`, implemented for CV610
+  in `src/cv610_audio_out.c` -- the `venc_jpeg_backend_*` arrangement.
+  Another SoC adds one file with those three functions.
+- **Loader:** `CV610_AUDIO_OUT=1` loads `open_ao` (with `open_aio` and
+  `open_acodec`). Default 0: the module set of an existing boot does not
+  change. This loader path is **not hardware-tested**; the test camera
+  loads its modules with the OpenIPC stock script.
+- **Measured on a Hi3516CV610 + IMX335 camera, no speaker or microphone
+  attached** (so nothing below was judged by ear):
+  - Capture on: the AO device runs at a 20 ms frame time with no empty
+    buffer; the amplifier pin is active for exactly the clip. The
+    microphone RTP stream, watched on the receiver, lost no packet and
+    showed no late one across 16 open/close cycles in 20 s (1001 packets,
+    worst spacing 37 ms against 39 ms with no playback).
+  - Capture off: `ss_mpi_ao_set_pub_attr` answers `OT_ERR_AO_NOT_READY`
+    until the process calls `ss_mpi_audio_init()`. The output file now
+    brings the module up for each clip and takes it down after.
+  - `kill -9` in the middle of a clip, capture on: the next start plays
+    again; `cv610_audio_preclean()`'s exit/init pair clears the AO claim
+    too. Capture off: the next clip was refused with `OT_ERR_AO_NOT_PERM`
+    until the output file did the same exit/init pair itself; with it the
+    first clip after the restart plays.
+  - A hard kill leaves the amplifier pin at its active level until the next
+    start parks it.
+- **Not verified yet:** audible output, the amplifier pin polarity, pops or
+  hiss around a clip, speaker-to-microphone feedback, and output on a boot
+  where capture never configured the codec.
+- Contract 0.39.0.
+
 ## [0.95.0] - 2026-12-04
 
 New resilience preset `sweep`: on CV610, a GOP of one intra-refresh sweep.

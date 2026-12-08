@@ -82,7 +82,11 @@
     "channels": 1,
     "codec": "opus",
     "volume": 80,
-    "mute": false
+    "mute": false,
+    "speaker": false,
+    "speakerVolume": 80,
+    "speakerGpio": -1,
+    "speakerGpioInverted": true
   },
   "imu": {
     "enabled": false,
