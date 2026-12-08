@@ -35,8 +35,8 @@ resolved at link time; there is no function-pointer table.
 | File | Holds | Lines |
 |---|---|---|
 | `include/audio_out.h` | public calls, and the three hooks a SoC implements | 82 |
-| `src/audio_out.c` | WAV header reader, tone generator, playback thread, amplifier pin, routes | 432 |
-| `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 134 |
+| `src/audio_out.c` | WAV header reader, tone generator, playback thread, amplifier pin, routes | 431 |
+| `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 131 |
 | `tests/test_audio_out.c` | host test with fake hooks | 241 |
 
 The hooks (all PCM is mono, 16-bit, native endian):
