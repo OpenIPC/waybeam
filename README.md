@@ -1,3 +1,77 @@
+> **Branch `audio-out`.** This box describes what the branch adds.
+> Everything below the line is the normal Waybeam README.
+
+## This branch: speaker playback on the CV610 camera
+
+**What it does.** Waybeam plays sound through the camera's speaker: WAV clips
+(recorded voice) and generated tones, started over the HTTP API. It works
+while the microphone is streaming, and with the microphone off.
+
+- One clip plays at a time. A new request replaces the clip that is playing.
+- An amplifier enable pin, if the board has one, is switched on for the
+  length of the clip only.
+- The feature is off by default; a build or boot that does not turn it on is
+  unchanged.
+
+**State (2026-12-08): runs on a Hi3516CV610 camera, not yet heard.** No
+speaker or microphone was attached. The output device, the amplifier pin, the
+microphone stream during playback and recovery after a hard kill were
+measured; the sound itself, the pin polarity and feedback into the microphone
+were not. See "Measured on the camera" and "Still to verify" in
+`documentation/AUDIO_OUT_PLAN.md`.
+
+**How to run it**
+
+1. Build:
+   ```sh
+   make build SOC_BUILD=cv610 CV610_SDK_LIB=<OpenIPC .../hisilicon-osdrv-hi3516cv6xx/files/lib>
+   ```
+2. The camera needs the `open_ao` kernel module. The OpenIPC stock loader
+   loads it. With waybeam's own loader, set `CV610_AUDIO_OUT=1` in
+   `/etc/waybeam-cv610.conf` (this loader path is not hardware-tested).
+3. In `/etc/waybeam.json`, section `audio`:
+   ```json
+   "speaker": true,
+   "speakerVolume": 80,
+   "speakerGpio": 12,
+   "speakerGpioInverted": true
+   ```
+   `speakerGpio` is the amplifier enable pin (-1 = none) and
+   `speakerGpioInverted` means the pin is active low. 12 and `true` are the
+   TipoMan H5SVX board's values, taken from its stock firmware.
+4. Make a clip on a PC and copy it to the camera's SD card. Clips are mono
+   16-bit PCM WAV at 48 kHz:
+   ```sh
+   ffmpeg -i voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice.wav
+   ```
+5. Play:
+   ```sh
+   curl "http://<camera>:<port>/api/v1/audio/play?tone=1000&ms=1000"
+   curl "http://<camera>:<port>/api/v1/audio/play?file=/mnt/mmcblk0p1/voice.wav&volume=60"
+   curl "http://<camera>:<port>/api/v1/audio/stop"
+   curl "http://<camera>:<port>/api/v1/audio/playback"     # state and last error
+   ```
+
+**What to expect.**
+
+- `play` answers at once with `{"queued":true}`; the clip then plays in the
+  background. A missing file or one that is not mono 16-bit WAV is refused
+  with `400`. A WAV at another sample rate is accepted and then reported in
+  the `error` field of `/api/v1/audio/playback`.
+- The microphone stream keeps running: over 16 clips in 20 s it lost no
+  packet and none arrived late.
+- After a `kill -9` in the middle of a clip the amplifier pin stays on until
+  waybeam starts again; the next clip then plays normally.
+
+**For another SoC.** `src/audio_out.c` knows no SDK. The SDK calls sit in one
+small file per SoC, `src/cv610_audio_out.c` here, which implements three
+functions: open, write, close. Star6E or Star6C needs one more such file.
+
+More: `documentation/AUDIO_OUT_PLAN.md` (design, measurements, open items)
+and `documentation/HTTP_API_CONTRACT.md` (the three routes).
+
+---
+
 <p align="center">
   <img src="docs/assets/waybeam_logo.png" alt="Waybeam" width="420">
 </p>
