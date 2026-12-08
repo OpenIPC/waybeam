@@ -1,9 +1,10 @@
 # Speaker playback (audio out)
 
-Status: **implemented and device-tested without a speaker or microphone
-attached.** Everything the SDK and the kernel report was measured on a
-Hi3516CV610 + IMX335 camera; nothing has been judged by ear yet. The open items
-are listed under "Still to verify".
+Status: **implemented, device-tested and heard on a Hi3516CV610 + IMX335
+camera.** Everything the SDK and the kernel report was measured without a
+speaker; a speaker was attached afterwards and tones and a voice clip were
+heard clean. No microphone was attached at any point. The open items are listed
+under "Still to verify".
 
 First target is the CV610. The design is meant to be reused unchanged for
 Star6E and Star6C.
@@ -36,7 +37,7 @@ resolved at link time; there is no function-pointer table.
 |---|---|---|
 | `include/audio_out.h` | public calls, and the three hooks a SoC implements | 82 |
 | `src/audio_out.c` | WAV header reader, tone generator, playback thread, amplifier pin, routes | 431 |
-| `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 131 |
+| `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 156 |
 | `tests/test_audio_out.c` | host test with fake hooks | 241 |
 
 The hooks (all PCM is mono, 16-bit, native endian):
@@ -130,7 +131,8 @@ plain C calls, for code inside waybeam that wants to make a sound.
   through the active level.
 - **Volume** goes through `ss_mpi_ao_set_volume` (100 = 0 dB, 50 = -20 dB), not
   `/dev/acodec`, so playback never touches the codec settings the microphone
-  side owns.
+  side owns. The one codec call the CV610 file makes is the sample rate, and
+  only when capture is off (see "Measured on the camera").
 - **Accepted input**: mono 16-bit PCM WAV. CV610 plays 48 kHz only; another
   rate is reported in `error` by `/api/v1/audio/playback`. To make a clip:
   `ffmpeg -i voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice.wav`
@@ -160,7 +162,8 @@ must not call either while capture runs. `hw_ctx` tells it which case it is in:
 ## Measured on the camera
 
 Hi3516CV610 + IMX335, MPP V1.0.2.0 B051, modules loaded by the OpenIPC stock
-script, 1080p30, microphone RTP to a PC over Wi-Fi. No speaker, no microphone.
+script, 1080p30, microphone RTP to a PC over Wi-Fi. No speaker, no microphone;
+the last two rows were done afterwards with a speaker attached.
 
 | Question | Result |
 |---|---|
@@ -172,6 +175,8 @@ script, 1080p30, microphone RTP to a PC over Wi-Fi. No speaker, no microphone.
 | `kill -9` mid-clip, capture off | The next clip was refused: `ss_mpi_ao_set_pub_attr` = `0xa016800d` (`OT_ERR_AO_NOT_PERM`), on every later start too. With the exit/init pair in the output file the first clip after the restart plays, twice in a row. No kernel warning from the AO side. |
 | Amplifier pin | `/sys/class/gpio` is present. GPIO 12 reads 1 idle, 0 for the length of the clip, 1 after. After a hard kill it stays 0 until the next start parks it. |
 | Bad requests | Missing file, stereo file, a non-WAV file, tone 5 Hz, volume 200, no arguments: `400`. 16 kHz file: accepted, then `error` in the playback state. |
+| Codec on a fresh boot, capture off | `/proc/umap/acodec` showed `i2s1_fs` unset while the device played: the AO device does not configure the codec, and capture, which normally sets the rate, had never run. The output file now sets the 48 kHz rate itself when capture is off (`OT_ACODEC_SET_I2S1_FS`); after that `i2s1_fs` reads 48 kHz. No soft reset: the DAC defaults are what playback needs. |
+| Heard with a speaker (capture off, fresh boot) | 1 kHz tones at 5, 10, 20 and 30 % volume, then a voice clip: a clean tone at 10 %, clear playback at 70 %. 13 clips, no reset, no kernel message, the pin back at idle after each. The speaker's impedance is not known, which is why the test started low. |
 
 Seen on the way, not caused by this change: after a `kill -9` with capture on,
 the existing capture pre-clean and the later teardown each log a kernel warning
@@ -179,16 +184,17 @@ in `open_aenc` (`aenc_notify`: "Trying to vfree() bad address").
 
 ## Still to verify
 
-1. **By ear:** that sound comes out, the level, and pops or hiss around a clip.
-   The amplifier is switched on 30 ms before the first sample and off after the
+1. **Pops or hiss around a clip.** Sound comes out and is clean during the
+   clip; nobody has yet listened for the switch-on and switch-off. The
+   amplifier is switched on 30 ms before the first sample and off after the
    device closes; both may need tuning.
-2. **Amplifier polarity.** GPIO 12 active low comes from the stock firmware's
-   config (`speak_gpio = 12,0,0,1`), not from a test.
+2. **Amplifier polarity.** Sound is heard with GPIO 12 low for the clip, which
+   agrees with the stock firmware's config (`speak_gpio = 12,0,0,1`). That the
+   speaker is silent with the pin high has not been confirmed by ear.
 3. **Feedback** from the speaker into the microphone stream.
-4. **Codec state on a fresh boot with capture off.** Capture does the codec
-   soft reset and sets the 48 kHz sample rate. In every capture-off test above
-   capture had already run once since boot, so the codec was configured. The
-   output file does not touch `/dev/acodec`.
+4. **Speaker load.** The impedance the board's amplifier expects is not known.
+   The listening test went from 5 % to 70 % volume with no reset and no kernel
+   message; 100 % was not tried.
 5. **The loader change.** The test camera loads its modules with the OpenIPC
    stock script, which already loads `open_ao`. `CV610_AUDIO_OUT=1` in
    `load-cv610-online` has only passed a shell syntax check.

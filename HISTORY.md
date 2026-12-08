@@ -37,9 +37,17 @@ Speaker playback on CV610: WAV clips and tones over HTTP.
     first clip after the restart plays.
   - A hard kill leaves the amplifier pin at its active level until the next
     start parks it.
-- **Not verified yet:** audible output, the amplifier pin polarity, pops or
-  hiss around a clip, speaker-to-microphone feedback, and output on a boot
-  where capture never configured the codec.
+  - Fresh boot with capture off: the AO device played while
+    `/proc/umap/acodec` showed the codec's sample rate unset, because only
+    capture sets it. The output file now sets the 48 kHz rate itself when
+    capture is off.
+- **Heard afterwards with a speaker attached** (capture off, fresh boot):
+  1 kHz tones from 5 % volume up and a voice clip; a clean tone at 10 %,
+  clear playback at 70 %, no reset and no kernel message in 13 clips. The
+  speaker's impedance is unknown, so the test started low.
+- **Not verified yet:** pops or hiss when a clip starts or ends, that the
+  speaker is silent with the amplifier pin at its idle level,
+  speaker-to-microphone feedback, and the `CV610_AUDIO_OUT=1` loader path.
 - Contract 0.39.0.
 
 ## [0.95.0] - 2026-12-04

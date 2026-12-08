@@ -13,11 +13,12 @@ while the microphone is streaming, and with the microphone off.
 - The feature is off by default; a build or boot that does not turn it on is
   unchanged.
 
-**State (2026-12-08): runs on a Hi3516CV610 camera, not yet heard.** No
-speaker or microphone was attached. The output device, the amplifier pin, the
-microphone stream during playback and recovery after a hard kill were
-measured; the sound itself, the pin polarity and feedback into the microphone
-were not. See "Measured on the camera" and "Still to verify" in
+**State (2026-12-08): runs on a Hi3516CV610 camera and has been heard.** The
+output device, the amplifier pin, the microphone stream during playback and
+recovery after a hard kill were measured without a speaker. With a speaker
+attached, tones and a voice clip played clean, up to 70 % volume. Still open:
+clicks when a clip starts or ends, and feedback into the microphone (none was
+attached). See "Measured on the camera" and "Still to verify" in
 `documentation/AUDIO_OUT_PLAN.md`.
 
 **How to run it**

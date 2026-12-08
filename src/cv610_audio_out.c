@@ -9,8 +9,13 @@
 
 #include "audio_out.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
+#include "ot_acodec.h"
 #include "ot_common.h"
 #include "ot_common_aio.h"
 #include "ss_mpi_audio.h"
@@ -33,6 +38,24 @@
 static int g_ao_dev_enabled;
 static int g_ao_chn_enabled;
 static int g_ao_owns_module;   /* this file did ss_mpi_audio_init() */
+
+/* The AO device does not configure the codec.  Capture sets the codec's sample
+ * rate when it runs; without capture nobody has, and /proc/umap/acodec shows
+ * i2s1_fs unset while the device plays.  No soft reset here: the DAC defaults
+ * (0 dB, unmuted, powered) are what playback wants. */
+static int cv610_ao_codec_rate(void)
+{
+	td_u32 fs = OT_ACODEC_FS_48000;
+	int fd = open("/dev/acodec", O_RDWR | O_CLOEXEC);
+	int ret = fd < 0 ? -1 : ioctl(fd, OT_ACODEC_SET_I2S1_FS, &fs);
+
+	if (ret != 0)
+		fprintf(stderr, "ERROR: audio out: codec sample rate: %s\n",
+			strerror(errno));
+	if (fd >= 0)
+		close(fd);
+	return ret;
+}
 
 int audio_out_hw_open(void *hw_ctx, uint32_t sample_rate, int volume_pct)
 {
@@ -78,6 +101,8 @@ int audio_out_hw_open(void *hw_ctx, uint32_t sample_rate, int volume_pct)
 	g_ao_dev_enabled = 1;
 	AO_CHECK(ss_mpi_ao_enable_chn(CV610_AO_DEV, CV610_AO_CHN));
 	g_ao_chn_enabled = 1;
+	if (g_ao_owns_module && cv610_ao_codec_rate() != 0)
+		goto fail;
 	/* 100 -> 0 dB, 50 -> -20 dB, 0 -> the SDK's floor (silent). */
 	AO_CHECK(ss_mpi_ao_set_volume(CV610_AO_DEV,
 		volume_pct <= 0 ? -121 : (volume_pct - 100) * 2 / 5));
