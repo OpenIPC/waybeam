@@ -1276,13 +1276,19 @@ datagrams on the port are ignored.
   when the clip ends the stream carries on from the packets arriving then.
 - The stream follows the sender (SSRC) of its first packet; packets from any
   other sender are ignored until it ends. A jump in sequence numbers of more
-  than 5 ahead or 64 back (a sender that restarted) is picked up, not dropped.
+  than 6 ahead (5 lost) or 64 back (a sender that restarted) is picked up, not dropped.
 - 60 ms is buffered before the first sample. Up to 5 lost packets in a row
   are covered: the last one rebuilt from the next packet's forward error
-  correction when the sender sends it (ffmpeg: `-fec 1 -packet_loss 10`),
-  the others concealed. Late and repeated packets are dropped.
+  correction when the sender sends it (ffmpeg: `-fec:a 1 -packet_loss:a 10`;
+  a bare `-fec 1` goes to ffmpeg's RTP muxer, which then refuses to open),
+  the others concealed. Late and repeated packets are dropped. A packet
+  still missing when the device has 10 ms left to play is concealed then
+  (up to 5 in a row), so a burst does not empty the output. If it was only
+  late it still plays when it comes, and the delay grows by what was
+  concealed for it, up to the 120 ms below.
 - 500 ms without a packet ends the stream; the device closes and the
-  amplifier pin goes back to idle. The next packet starts it again.
+  amplifier pin goes back to idle. The next packet starts it again. Up to
+  100 ms of fading concealment plays after the last packet first.
 - The sender must send in real time. A burst is cut to the newest 120 ms, so
   the delay cannot build up; to play a whole recording use `play?file=`. The
   delay on the camera is at most that 120 ms plus the output device's queue

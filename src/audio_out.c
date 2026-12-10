@@ -4,6 +4,7 @@
 
 #include "audio_opus_dec.h"
 #include "ogg_opus.h"
+#include "timing.h"
 #include "venc_httpd.h"
 
 #include <fcntl.h>
@@ -29,6 +30,9 @@
 #define AO_STREAM_IDLE_MS   500u          /* silence that ends a stream */
 #define AO_STREAM_POLL_MS   20u
 #define AO_STREAM_CONCEAL   5u            /* lost packets worth concealing */
+/* Conceal a packet that has not arrived when the device has less than this
+ * left to play. */
+#define AO_STREAM_MARGIN_US 10000u
 #define AO_STREAM_REORDER   64            /* how far back a packet is "late" */
 #define AO_STREAM_DRAIN_MAX 64u           /* packets taken in per read, at most */
 #define AO_RTP_MAX_PACKET   2048u
@@ -61,6 +65,10 @@ typedef struct {
 	int have_seq;
 	int started;             /* the prebuffer has been filled once */
 	int idle;                /* nothing arrived for AO_STREAM_IDLE_MS */
+	unsigned concealed;      /* packets concealed on the clock since the last
+	                          * one that arrived */
+	uint64_t last_rx_us;     /* when the last packet of the stream arrived */
+	uint64_t play_until_us;  /* when the device runs out of what it has */
 } AudioOutSource;
 
 struct AudioOut {
@@ -291,8 +299,12 @@ static int ao_rtp_payload(const uint8_t *pkt, size_t n, size_t *off,
 			return 0;
 		hdr += 4u + 4u * (((size_t)pkt[hdr + 2] << 8) | pkt[hdr + 3]);
 	}
-	if ((pkt[0] & 0x20u) && pkt[n - 1] <= n)
+	if (pkt[0] & 0x20u) {
+		/* The padding count includes itself, so it is 1..n. */
+		if (pkt[n - 1] == 0 || pkt[n - 1] > n)
+			return 0;
 		n -= pkt[n - 1];
+	}
 	if (hdr >= n)
 		return 0;
 	*off = hdr;
@@ -335,11 +347,15 @@ static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 		if (ahead <= 0 && ahead > -AO_STREAM_REORDER)
 			return 1;          /* late or repeated: already played past */
 		if (ahead > 1 && ahead <= 1 + (int)AO_STREAM_CONCEAL) {
-			/* All but the last lost packet are concealed; the last is
+			/* ahead - 1 packets are lost.  Those not yet concealed on
+			 * the clock are concealed now, all but the last; the last is
 			 * rebuilt from this packet's FEC when it carries any. */
-			while (--ahead > 1)
+			int missing = ahead - 1 - (int)src->concealed;
+
+			while (missing-- > 1)
 				audio_opus_dec_push(src->opus, NULL, 0, 0, -1);
-			audio_opus_dec_push(src->opus, pkt + off, len, 1, -1);
+			if (missing == 0)
+				audio_opus_dec_push(src->opus, pkt + off, len, 1, -1);
 		}
 		/* Anything further off is a sender that restarted its sequence:
 		 * pick it up from here rather than dropping it as late. */
@@ -347,6 +363,7 @@ static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 	src->ssrc = ao_be32(pkt + 8);
 	src->seq = seq;
 	src->have_seq = 1;
+	src->concealed = 0;
 	audio_opus_dec_push(src->opus, pkt + off, len, 0, -1);
 	return 1;
 }
@@ -360,14 +377,41 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 
 	if (src->sock >= 0) {
 		size_t want = src->started ? n : AO_STREAM_PREBUFFER;
-		uint32_t quiet_ms = 0;
+		uint64_t now = wb_monotonic_us();
 		unsigned k;
 
+		if (!src->last_rx_us)
+			src->last_rx_us = now;
 		while (!src->idle && audio_opus_dec_buffered(src->opus) < want &&
 			!ao_cancelled(out, generation)) {
-			if (ao_stream_receive(src, AO_STREAM_POLL_MS))
-				quiet_ms = 0;
-			else if ((quiet_ms += AO_STREAM_POLL_MS) >= AO_STREAM_IDLE_MS)
+			int wait_ms = (int)AO_STREAM_POLL_MS;
+
+			/* Loss is concealed on the device's clock: a packet still
+			 * missing when the device is about to run dry is concealed
+			 * now, not when the one after it turns up, so a burst does
+			 * not empty the device.  The sequence number stays: a packet
+			 * that was only late is still played when it comes, and the
+			 * buffer grows by what was concealed for it, so a delay
+			 * spike costs delay instead of the stream's slack. */
+			if (src->started && src->have_seq &&
+				src->concealed < AO_STREAM_CONCEAL) {
+				if (now + AO_STREAM_MARGIN_US >= src->play_until_us) {
+					/* A concealment that adds nothing would only spin. */
+					if (audio_opus_dec_push(src->opus, NULL, 0, 0, -1))
+						src->concealed++;
+					else
+						src->concealed = AO_STREAM_CONCEAL;
+					continue;
+				}
+				if (src->play_until_us - AO_STREAM_MARGIN_US - now <
+					AO_STREAM_POLL_MS * 1000u)
+					wait_ms = (int)((src->play_until_us -
+						AO_STREAM_MARGIN_US - now) / 1000u) + 1;
+			}
+			if (ao_stream_receive(src, wait_ms))
+				src->last_rx_us = wb_monotonic_us();
+			now = wb_monotonic_us();
+			if (now - src->last_rx_us >= AO_STREAM_IDLE_MS * 1000u)
 				src->idle = 1;
 		}
 		/* Take in what else has queued: the decoder buffer drops the
@@ -377,6 +421,11 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 			;
 		src->started = 1;
 		got = audio_opus_dec_pull(src->opus, pcm, n);
+		/* The chunk goes to the device padded to n samples. */
+		now = wb_monotonic_us();
+		if (src->play_until_us < now)
+			src->play_until_us = now;
+		src->play_until_us += (uint64_t)n * 1000000u / src->rate;
 	} else if (src->opus) {
 		while (audio_opus_dec_buffered(src->opus) < n &&
 			!ao_cancelled(out, generation)) {
@@ -404,7 +453,8 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 	return (long)got;
 }
 
-/* Returns -1 when the clip did not start (the error is in out->error). */
+/* Returns -1 when the clip did not start or the device refused a frame (the
+ * error is in out->error). */
 static int ao_play(AudioOut *out, const AudioOutRequest *req,
 	unsigned generation)
 {
@@ -412,6 +462,7 @@ static int ao_play(AudioOut *out, const AudioOutRequest *req,
 	AudioOutSource src;
 	uint32_t chunk;
 	const char *err;
+	int rc = 0;
 
 	err = ao_source_open(&src, req, out->sock);
 	chunk = src.rate / 50u;
@@ -441,6 +492,7 @@ static int ao_play(AudioOut *out, const AudioOutRequest *req,
 		memset(pcm + got, 0, (chunk - (size_t)got) * sizeof(pcm[0]));
 		if (audio_out_hw_write(out->hw_ctx, pcm, chunk) != 0) {
 			ao_set_error(out, "output device refused a frame");
+			rc = -1;
 			break;
 		}
 		pthread_mutex_lock(&out->lock);
@@ -450,7 +502,7 @@ static int ao_play(AudioOut *out, const AudioOutRequest *req,
 	audio_out_hw_close(out->hw_ctx, !ao_cancelled(out, generation));
 	ao_amp_set(out, 0);
 	ao_source_close(&src);
-	return 0;
+	return rc;
 }
 
 /* Drops what has queued on the stream socket, at most a socket buffer's

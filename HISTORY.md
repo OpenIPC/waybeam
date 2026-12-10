@@ -16,6 +16,11 @@ RTP Opus stream from the network.
   first sender's SSRC, dynamic payload types only, restarts followed. 60 ms
   prebuffer, up to 5 lost packets covered (in-band FEC, then concealment),
   delay capped at 120 ms of backlog, ends after 500 ms without a packet.
+  Loss is concealed on the device's clock: a packet still missing when the
+  device has 10 ms left to play is concealed then (up to 5), so a burst
+  does not empty the device; a packet that was only late still plays and
+  the delay grows instead. Up to 100 ms of concealment plays after a
+  stream's last packet.
 - **Opus decoding** is SoC-neutral: `src/ogg_opus.c` (Ogg demuxer, no
   libopus) and `src/audio_opus_dec.c` (libopus via `dlopen`, as
   `audio_codec.c` does for the encoder). Checked on the host against ffmpeg:
