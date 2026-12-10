@@ -540,8 +540,17 @@ static void *ao_thread(void *arg)
 		if (req.stream)
 			snprintf(out->source, sizeof(out->source), "stream udp/%u",
 				(unsigned)out->port);
-		else if (req.file[0])
+		else if (req.file[0]) {
+			/* A path is the only free text in the playback reply; keep
+			 * that valid JSON. */
+			size_t i;
+
 			snprintf(out->source, sizeof(out->source), "%s", req.file);
+			for (i = 0; out->source[i]; i++)
+				if (out->source[i] == '"' || out->source[i] == '\\' ||
+					(unsigned char)out->source[i] < 0x20)
+					out->source[i] = '?';
+		}
 		else
 			snprintf(out->source, sizeof(out->source), "tone %u Hz",
 				req.tone_hz);
@@ -660,20 +669,14 @@ static int ao_handle_stop(int fd, const HttpRequest *req, void *ctx)
 static int ao_handle_playback(int fd, const HttpRequest *req, void *ctx)
 {
 	AudioOut *out = ctx;
-	char body[640], source[sizeof(out->source)];
-	size_t i;
+	char body[640];
 
 	(void)req;
 	pthread_mutex_lock(&out->lock);
-	/* A path is the only free text here; keep the reply valid JSON. */
-	for (i = 0; out->source[i]; i++)
-		source[i] = (out->source[i] == '"' || out->source[i] == '\\' ||
-			(unsigned char)out->source[i] < 0x20) ? '?' : out->source[i];
-	source[i] = '\0';
 	snprintf(body, sizeof(body),
 		"{\"playing\":%s,\"source\":\"%s\",\"position_ms\":%u,"
 		"\"duration_ms\":%u,\"clips\":%u,\"error\":\"%s\"}",
-		(out->playing || out->pending) ? "true" : "false", source,
+		(out->playing || out->pending) ? "true" : "false", out->source,
 		out->position_ms, out->duration_ms, out->clips, out->error);
 	pthread_mutex_unlock(&out->lock);
 	return httpd_send_ok(fd, body);

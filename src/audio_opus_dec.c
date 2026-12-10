@@ -85,9 +85,12 @@ void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 		d->head += keep - (OPUS_BUF_SAMPLES - OPUS_MAX_FRAME);
 		keep = OPUS_BUF_SAMPLES - OPUS_MAX_FRAME;
 	}
-	memmove(d->buf, d->buf + d->head, keep * sizeof(d->buf[0]));
-	d->head = 0;
-	d->tail = keep;
+	/* Compact only when the longest packet would not fit after the tail. */
+	if (d->tail + OPUS_MAX_FRAME > OPUS_BUF_SAMPLES) {
+		memmove(d->buf, d->buf + d->head, keep * sizeof(d->buf[0]));
+		d->head = 0;
+		d->tail = keep;
+	}
 	/* A lost packet, concealed or rebuilt, is as long as the last one. */
 	n = d->decode(d->dec, data, data ? (int32_t)len : 0, d->buf + d->tail,
 		data && !fec ? (int)OPUS_MAX_FRAME : d->last_frame, fec);
@@ -105,8 +108,9 @@ void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 		skip = (size_t)((int64_t)d->pre_skip - first);
 	if (skip >= (size_t)n)
 		return;
-	memmove(d->buf + d->tail, d->buf + d->tail + skip,
-		((size_t)n - skip) * sizeof(d->buf[0]));
+	if (skip)
+		memmove(d->buf + d->tail, d->buf + d->tail + skip,
+			((size_t)n - skip) * sizeof(d->buf[0]));
 	d->tail += (size_t)n - skip;
 }
 

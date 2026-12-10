@@ -1,15 +1,15 @@
 #ifndef AUDIO_OUT_H
 #define AUDIO_OUT_H
 
-/* Speaker playback: WAV clips and tones, triggered over HTTP.
+/* Speaker playback: WAV and Ogg Opus clips, tones and an RTP Opus stream.
  *
- * src/audio_out.c is SoC-neutral (WAV reader, tone generator, playback thread,
- * amplifier pin, routes).  The SDK lives behind the three audio_out_hw_*()
+ * src/audio_out.c is SoC-neutral (sources, playback thread, amplifier pin,
+ * routes).  The SDK lives behind the three audio_out_hw_*()
  * hooks below, implemented once per SoC in src/<soc>_audio_out.c and resolved
  * at link time -- the same arrangement as venc_jpeg_backend_*().
  *
  * Routes (all GET), registered by audio_out_start():
- *   /api/v1/audio/play?file=<path>[&volume=0..100]   mono 16-bit PCM WAV
+ *   /api/v1/audio/play?file=<path>[&volume=0..100]   mono WAV or Ogg Opus
  *   /api/v1/audio/play?tone=<hz>[&ms=<n>][&volume=]  sine tone
  *   /api/v1/audio/stop
  *   /api/v1/audio/playback                           state
@@ -37,7 +37,7 @@ AudioOut *audio_out_start(const VencConfig *config, void *hw_ctx);
  * after venc_httpd_pause(): the routes dereference the state.  NULL is a no-op. */
 void audio_out_stop(AudioOut *out);
 
-/* What the play and stop routes call; usable from other code too.  Give a file
+/* What the play and stop routes call.  Give a file
  * path, or NULL/"" with a tone.  A new clip replaces the current one.  Returns
  * NULL once the clip is handed to the playback thread, else a static message
  * (bad file, bad range).  Neither call blocks on the audio. */
