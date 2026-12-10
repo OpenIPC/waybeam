@@ -37,12 +37,12 @@ resolved at link time; there is no function-pointer table.
 | File | Holds | Lines |
 |---|---|---|
 | `include/audio_out.h` | public calls, and the three hooks a SoC implements | 82 |
-| `src/audio_out.c` | sources (tone, WAV, Ogg Opus, RTP stream), playback thread, amplifier pin, routes | @AO@ |
-| `src/ogg_opus.c` + `include/ogg_opus.h` | Ogg Opus demuxer; no libopus | @OGG@ |
-| `src/audio_opus_dec.c` + `include/audio_opus_dec.h` | Opus decoder (libopus via `dlopen`) and the sample buffer | @DEC@ |
+| `src/audio_out.c` | sources (tone, WAV, Ogg Opus, RTP stream), playback thread, amplifier pin, routes | 679 |
+| `src/ogg_opus.c` + `include/ogg_opus.h` | Ogg Opus demuxer; no libopus | 205 |
+| `src/audio_opus_dec.c` + `include/audio_opus_dec.h` | Opus decoder (libopus via `dlopen`) and the sample buffer | 182 |
 | `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 156 |
-| `tests/test_audio_out.c` | host test with fake hooks | @TAO@ |
-| `tests/test_ogg_opus.c` + `.h` | demuxer and decoder tests, Opus fixtures | @TOGG@ |
+| `tests/test_audio_out.c` | host test with fake hooks | 410 |
+| `tests/test_ogg_opus.c` + `.h` | demuxer and decoder tests, Opus fixtures | 352 |
 
 The hooks (all PCM is mono, 16-bit, native endian):
 

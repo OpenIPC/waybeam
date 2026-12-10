@@ -6,7 +6,6 @@
 #include "ogg_opus.h"
 #include "venc_httpd.h"
 
-#include <arpa/inet.h>
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
@@ -213,9 +212,10 @@ static void ao_source_close(AudioOutSource *src)
 	src->sock = -1;
 }
 
-/* Opens a tone or a file; the format is told by its first bytes. */
+/* Opens the stream, a tone or a file; a file's format is told by its first
+ * bytes.  The caller closes the source whatever this returns. */
 static const char *ao_source_open(AudioOutSource *src,
-	const AudioOutRequest *req)
+	const AudioOutRequest *req, int sock)
 {
 	uint8_t magic[4];
 	const char *err = NULL;
@@ -223,6 +223,11 @@ static const char *ao_source_open(AudioOutSource *src,
 	memset(src, 0, sizeof(*src));
 	src->sock = -1;
 	src->rate = AO_TONE_RATE;
+	if (req->stream) {
+		src->sock = sock;
+		src->opus = audio_opus_dec_open(0, 0, &err);
+		return err;
+	}
 	if (!req->file[0]) {
 		src->tone_hz = req->tone_hz;
 		src->total = (uint32_t)((uint64_t)src->rate * req->tone_ms / 1000u);
@@ -248,8 +253,6 @@ static const char *ao_source_open(AudioOutSource *src,
 		err = audio_out_wav_parse(src->f, &src->rate, &bytes);
 		src->total = bytes / 2u;
 	}
-	if (err)
-		ao_source_close(src);
 	return err;
 }
 
@@ -292,17 +295,6 @@ static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 	src->have_seq = 1;
 	audio_opus_dec_push(src->opus, pkt + hdr, (size_t)n - hdr, -1);
 	return 1;
-}
-
-static const char *ao_stream_open(AudioOutSource *src, const AudioOut *out)
-{
-	const char *err = NULL;
-
-	memset(src, 0, sizeof(*src));
-	src->sock = out->sock;
-	src->rate = AUDIO_OPUS_DEC_RATE;
-	src->opus = audio_opus_dec_open(0, 0, &err);
-	return err;
 }
 
 /* Fills up to n samples; returns the count, 0 at the end, -1 on a damaged
@@ -363,7 +355,7 @@ static void ao_play(AudioOut *out, const AudioOutRequest *req,
 	uint32_t chunk;
 	const char *err;
 
-	err = req->stream ? ao_stream_open(&src, out) : ao_source_open(&src, req);
+	err = ao_source_open(&src, req, out->sock);
 	chunk = src.rate / 50u;
 	if (!err && (chunk == 0 || chunk > AO_MAX_CHUNK))
 		err = "sample rate not supported";
@@ -524,7 +516,7 @@ const char *audio_out_play(AudioOut *out, const char *file, uint32_t tone_hz,
 		if (strlen(file) >= sizeof(play.file))
 			return "file path is too long";
 		strcpy(play.file, file);
-		err = ao_source_open(&src, &play);
+		err = ao_source_open(&src, &play, -1);
 		ao_source_close(&src);
 		if (err)
 			return err;

@@ -92,8 +92,11 @@ void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 	if (data)
 		d->last_frame = n;
 	d->decoded += n;
-	if (end_granule >= 0 && d->decoded > end_granule)
-		n -= (int)(d->decoded - end_granule < n ? d->decoded - end_granule : n);
+	if (end_granule >= 0 && d->decoded > end_granule) {
+		int64_t over = d->decoded - end_granule;
+
+		n = over >= n ? 0 : n - (int)over;
+	}
 	if (first < (int64_t)d->pre_skip)
 		skip = (size_t)((int64_t)d->pre_skip - first);
 	if (skip >= (size_t)n)
