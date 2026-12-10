@@ -3,9 +3,10 @@
 
 ## This branch: speaker playback on the CV610 camera
 
-**What it does.** Waybeam plays sound through the camera's speaker: WAV clips
-(recorded voice) and generated tones, started over the HTTP API. It works
-while the microphone is streaming, and with the microphone off.
+**What it does.** Waybeam plays sound through the camera's speaker: WAV or Ogg
+Opus clips (recorded voice) and generated tones, started over the HTTP API,
+and a live RTP Opus stream sent to a UDP port (talkback). It works while the
+microphone is streaming, and with the microphone off.
 
 - One clip plays at a time. A new request replaces the clip that is playing.
 - An amplifier enable pin, if the board has one, is switched on for the
@@ -41,9 +42,11 @@ attached). See "Measured on the camera" and "Still to verify" in
    `speakerGpioInverted` means the pin is active low. 12 and `true` are the
    TipoMan H5SVX board's values, taken from its stock firmware.
 4. Make a clip on a PC and copy it to the camera's SD card. Clips are mono
-   16-bit PCM WAV at 48 kHz:
+   16-bit PCM WAV at 48 kHz, or Ogg Opus (far smaller; needs `libopus.so` on
+   the camera, which OpenIPC images carry):
    ```sh
    ffmpeg -i voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice.wav
+   ffmpeg -i voice.mp3 -ac 1 -c:a libopus -b:a 24k voice.opus
    ```
 5. Play:
    ```sh
@@ -52,6 +55,13 @@ attached). See "Measured on the camera" and "Still to verify" in
    curl "http://<camera>:<port>/api/v1/audio/stop"
    curl "http://<camera>:<port>/api/v1/audio/playback"     # state and last error
    ```
+6. Talkback (optional): set `"speakerPort": 5604` in the `audio` section,
+   restart, and send RTP Opus from the PC in real time:
+   ```sh
+   ffmpeg -f alsa -i default -ac 1 -c:a libopus -b:a 32k -f rtp rtp://<camera>:5604
+   ```
+   The stream plays whenever no clip does; 500 ms without a packet ends it.
+   Opus playback, files and stream, has not been run on a camera yet.
 
 **What to expect.**
 
@@ -646,9 +656,11 @@ curl http://<device-ip>:<port>/api/v1/audio/status
 
 #### GET /api/v1/audio/play, /stop, /playback
 
-Speaker playback of WAV clips and tones (CV610, with `audio.speaker=true`).
-A new clip replaces the one playing. Files are mono 16-bit PCM WAV at 48 kHz:
-`ffmpeg -i voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice.wav`.
+Speaker playback of WAV and Ogg Opus clips and tones (CV610, with
+`audio.speaker=true`). A new clip replaces the one playing. Files are mono
+16-bit PCM WAV at 48 kHz, or Ogg Opus:
+`ffmpeg -i voice.mp3 -ac 1 -c:a libopus -b:a 24k voice.opus`. With
+`audio.speakerPort` set, an RTP Opus stream sent to that UDP port plays too.
 
 ```sh
 curl "http://<device-ip>:<port>/api/v1/audio/play?tone=1000&ms=1000"

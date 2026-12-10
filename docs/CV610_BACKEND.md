@@ -177,8 +177,9 @@ co-located Waybeam Link listener on `127.0.0.1:<audioPort>`.
 Speaker playback is a third, independent switch: `CV610_AUDIO_OUT=1` in
 `/etc/waybeam-cv610.conf` makes the loader provide `open_aio`, `open_ao` and
 `open_acodec`, and `audio.speaker=true` starts the playback path
-(`/api/v1/audio/play`, WAV clips and tones; `src/audio_out.c` with the SDK
-calls in `src/cv610_audio_out.c`). It works with capture on or off.
+(`/api/v1/audio/play`, WAV and Ogg Opus clips and tones, plus an RTP Opus
+stream on `audio.speakerPort`; `src/audio_out.c` with the SDK calls in
+`src/cv610_audio_out.c`). It works with capture on or off.
 `audio.speakerGpio` names the amplifier enable pin and
 `audio.speakerGpioInverted` its polarity; -1 means the board has no such pin.
 Design, measurements and what is still unverified:

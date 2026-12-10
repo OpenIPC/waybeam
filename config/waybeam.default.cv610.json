@@ -36,7 +36,8 @@
     "speaker": false,
     "speakerVolume": 80,
     "speakerGpio": -1,
-    "speakerGpioInverted": true
+    "speakerGpioInverted": true,
+    "speakerPort": 0
   },
   "record": {
     "enabled": false,

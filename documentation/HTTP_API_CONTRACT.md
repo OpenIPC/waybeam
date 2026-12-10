@@ -37,7 +37,7 @@
 | `outgoing.fec` | true | true (**from 0.89.0**) | true (**from 0.88.0**) |
 | `image.mirror` / `image.flip` | true | true | true (**from 0.75.0**) |
 | `image.rotate` | true | true | **false** |
-| `audio.speaker` / `speakerVolume` / `speakerGpio` / `speakerGpioInverted` | **false** | **false** | true (**from 0.96.0**) |
+| `audio.speaker` / `speakerVolume` / `speakerGpio` / `speakerGpioInverted` / `speakerPort` | **false** | **false** | true (**from 0.96.0**) |
 | `fpv.roiEnabled` / `roiQp` / `roiSteps` / `roiCenter` | true | true | true (**from 0.25.0**) |
 | `isp.gainMax` / `isp.shutterMaxUs` | true | true | true (**from 0.78.0**) |
 | `isp.sensorBin` | true | true | true (**from 0.81.0**, PQTools `.bin` via libbin.so) |
@@ -1235,13 +1235,14 @@ not registered):
 Speaker playback (CV610 only). Registered only when `audio.speaker=true`;
 otherwise, and on Star6E and Maruko, the three playback routes answer `404`.
 
-Play a WAV file or a sine tone through the camera's speaker. One clip plays at
+Play a WAV file, an Ogg Opus file or a sine tone through the camera's speaker.
+One clip plays at
 a time: a new request replaces the clip that is playing. The reply is sent as
 soon as the request is accepted, not when the clip ends.
 
 | Query | Meaning |
 |---|---|
-| `file=<path>` | Mono 16-bit PCM WAV on the camera. CV610 plays 48000 Hz only. |
+| `file=<path>` | On the camera: mono 16-bit PCM WAV (CV610 plays 48000 Hz only), or Ogg Opus (`.opus`, mono or stereo, any rate: it decodes to 48 kHz mono). Told apart by the first bytes, not the name. Opus needs `libopus.so` on the camera. |
 | `tone=<hz>` | Sine tone, 20..20000 Hz. Used when `file` is absent. |
 | `ms=<n>` | Tone length, 1..60000. Default 1000. |
 | `volume=<0..100>` | This clip only. Default `audio.speakerVolume`. |
@@ -1258,13 +1259,36 @@ Response `200`:
 
 Error `400 invalid_request`: neither a file nor a tone in range, a value that
 is not a number, `volume` above 100, a file that cannot be opened, or a file
-that is not mono 16-bit PCM WAV. The message names the cause. A WAV at a
+that is not mono 16-bit PCM WAV or mono/stereo Ogg Opus, or an Opus file with
+no `libopus.so` on the camera. The message names the cause. A WAV at a
 sample rate the device does not take is accepted here and reported in
 `error` by `/api/v1/audio/playback`.
 
+### RTP Opus stream (`audio.speakerPort`)
+
+With `audio.speakerPort` set (restart-only, 0 = off, the default), the camera
+listens on that UDP port for an RTP Opus stream (RFC 7587, any dynamic payload
+type, mono or stereo) and plays it, for example talkback from the ground
+station. No route starts it: packets arriving is what starts it.
+
+- The stream plays whenever no clip is playing. A `play` request cuts it off;
+  when the clip ends the stream carries on from the packets arriving then.
+- 60 ms is buffered before the first sample. Up to 5 lost packets in a row
+  are concealed by the decoder; late and repeated packets are dropped.
+- 500 ms without a packet ends the stream; the device closes and the
+  amplifier pin goes back to idle. The next packet starts it again.
+- The sender must send in real time. A burst is cut to the newest 120 ms, so
+  the delay cannot build up; to play a whole recording use `play?file=`.
+- Volume is `audio.speakerVolume`.
+
+```bash
+ffmpeg -f alsa -i default -ac 1 -c:a libopus -b:a 32k -f rtp rtp://<device-ip>:<speakerPort>
+```
+
 ### `GET /api/v1/audio/stop`
 
-Stop the clip that is playing and drop one that is waiting. Always `200`:
+Stop the clip that is playing and drop one that is waiting. A running RTP
+stream is muted until it pauses for 500 ms. Always `200`:
 ```json
 {"ok":true,"data":{"stopped":true}}
 ```
@@ -1280,8 +1304,8 @@ Playback state.
 | Field | Meaning |
 |---|---|
 | `playing` | A clip is playing or waiting to start |
-| `source` | The file path, or `tone <hz> Hz`, of the current or last clip |
-| `position_ms` / `duration_ms` | Progress of that clip; `duration_ms` is 0 when the file does not give its length |
+| `source` | The file path, `tone <hz> Hz` or `stream udp/<port>` of the current or last clip |
+| `position_ms` / `duration_ms` | Progress of that clip; `duration_ms` is 0 when the length is not known up front (an Opus file, the stream, a streamed WAV) |
 | `clips` | Clips handled since start, including failed ones |
 | `error` | Why the last clip did not play; empty when it did |
 
@@ -2108,7 +2132,7 @@ in Notes. As of `contract_version: 0.29.0`:
 | `/api/v1/qr/*` | yes | **404** | Star6E-only VPE port1 luma tap. QR capability fields remain in the shared schema but report `supported:false` on Maruko. |
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
-| `/api/v1/audio/play`, `/stop`, `/playback` | **404** | **404** | **CV610-only from 0.96.0**, and only with `audio.speaker=true`. Speaker playback of WAV clips and tones. |
+| `/api/v1/audio/play`, `/stop`, `/playback` | **404** | **404** | **CV610-only from 0.96.0**, and only with `audio.speaker=true`. Speaker playback of WAV and Ogg Opus clips, tones and an RTP Opus stream. |
 | `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,channel,bitrate,fps,gop` when on).  `/dual/idr` returns 200 when active, 404 when not. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
 | `/api/v1/dual/set` | yes | **501** | Star6E-only: the underlying `MI_VENC_*ChnAttr` write path binds to `i6_venc_chn`, but Maruko's venc library expects `i6c_venc_chn` (different layout). Maruko returns 501 until the call path is ported. |
 | `/api/v1/iq` and `/api/v1/iq/set` | full (≈45 params) | full (parity in `maruko_iq.c`) | Star6E/Maruko share one IQ table schema. **CV610 also serves these from 0.18.4, in a DIFFERENT shape** — see "CV610 IQ response shape" below. `/api/v1/iq/import` stays Star6E/Maruko-only and 501s on CV610 (advertised as `routes.iq_import:false`). |
@@ -2131,10 +2155,11 @@ in Notes. As of `contract_version: 0.29.0`:
 ## Change Log (Contract)
 - `0.39.0` (additive; from venc 0.96.0): speaker playback on CV610.
   `GET /api/v1/audio/play`, `/api/v1/audio/stop` and
-  `/api/v1/audio/playback`, registered when `audio.speaker=true`. New
-  restart-only config fields `audio.speaker`, `audio.speakerVolume`,
-  `audio.speakerGpio` and `audio.speakerGpioInverted`; Star6E and Maruko
-  report them unsupported.
+  `/api/v1/audio/playback`, registered when `audio.speaker=true`; files are
+  WAV or Ogg Opus. New restart-only config fields `audio.speaker`,
+  `audio.speakerVolume`, `audio.speakerGpio`, `audio.speakerGpioInverted`
+  and `audio.speakerPort` (RTP Opus stream input); Star6E and Maruko report
+  them unsupported.
 - `0.38.0` (additive; from venc 0.95.0): `video0.resilience` accepts
   `sweep`. On Star6E and Maruko it expands exactly like `racing`. On CV610
   the GOP is one intra-refresh sweep instead of `racing`'s 2 s, and

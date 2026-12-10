@@ -642,6 +642,7 @@ static const FieldDesc g_fields[] = {
 	FIELD(audio, speaker_volume, FT_INT,  MUT_RESTART),
 	FIELD(audio, speaker_gpio, FT_INT,    MUT_RESTART),
 	FIELD(audio, speaker_gpio_inverted, FT_BOOL, MUT_RESTART),
+	FIELD(audio, speaker_port, FT_INT,    MUT_RESTART),
 
 	FIELD(fpv, roi_enabled,  FT_BOOL,   MUT_LIVE),
 	FIELD(fpv, roi_qp,       FT_INT,    MUT_LIVE),
@@ -803,6 +804,7 @@ static const FieldAlias g_field_aliases[] = {
 	{ "audio.speakerVolume", "audio.speaker_volume" },
 	{ "audio.speakerGpio", "audio.speaker_gpio" },
 	{ "audio.speakerGpioInverted", "audio.speaker_gpio_inverted" },
+	{ "audio.speakerPort", "audio.speaker_port" },
 	{ "imu.i2cDevice", "imu.i2c_device" },
 	{ "imu.i2cAddr", "imu.i2c_addr" },
 	{ "imu.sampleRateHz", "imu.sample_rate_hz" },
@@ -1072,6 +1074,7 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 			/* Speaker playback, read once by audio_out_start(). */
 			"audio.speaker", "audio.speaker_volume",
 			"audio.speaker_gpio", "audio.speaker_gpio_inverted",
+			"audio.speaker_port",
 			/* Snapshot: the JPEG channel is a second bind target on
 			 * the main stream's VPSS output, so it inherits that
 			 * geometry.  snapshot.width/height are deliberately NOT
@@ -1320,6 +1323,10 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 	if (strcmp(key, "audio.speaker_volume") == 0) {
 		if (cfg->audio.speaker_volume < 0 || cfg->audio.speaker_volume > 100)
 			return "audio.speaker_volume must be in range [0, 100]";
+	}
+	if (strcmp(key, "audio.speaker_port") == 0) {
+		if (cfg->audio.speaker_port < 0 || cfg->audio.speaker_port > 65535)
+			return "audio.speaker_port must be in range [0, 65535]";
 	}
 	if (strcmp(key, "isp.ae_engine") == 0) {
 		if (strcmp(cfg->isp.ae_engine, "sdk") != 0)

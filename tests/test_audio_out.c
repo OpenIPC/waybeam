@@ -1,8 +1,14 @@
 #include "audio_out.h"
 #include "test_helpers.h"
+#include "test_ogg_opus.h"
 #include "venc_api.h"
 
+#include <arpa/inet.h>
+#include <math.h>
+#include <stdlib.h>
+#include <netinet/in.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 /* Fake SoC hooks: count what the neutral code asks the device to do. */
@@ -143,6 +149,39 @@ static int test_tone_fill(void)
 		tail |= pcm[i];
 	CHECK("tone_silent_after_end", tail == 0);
 	CHECK("tone_fades_out", pcm[239] > -2000 && pcm[239] < 2000);
+
+	/* 55 s into a 60 s tone the samples must still be the sine: a float
+	 * angle of step * pos had drifted by hundreds of LSB here. */
+	{
+		const uint32_t pos = 55u * 48000u;
+		int worst = 0;
+
+		audio_out_tone_fill(pcm, 960, 48000, 1000, pos, 60u * 48000u);
+		for (i = 0; i < 960; i++) {
+			double want = 16000.0 * sin(2.0 * M_PI * 1000.0 *
+				(double)(pos + (uint32_t)i) / 48000.0);
+			int diff = abs(pcm[i] - (int)want);
+
+			if (diff > worst)
+				worst = diff;
+		}
+		CHECK("tone_phase_exact_late", worst <= 2);
+	}
+	return failures;
+}
+
+static int test_wav_huge_chunk(void)
+{
+	int failures = 0;
+	uint32_t rate, bytes;
+	FILE *f = tmpfile();
+
+	/* A chunk claiming 4 GiB - 16: as a 32-bit long that was a seek back
+	 * onto the same header, forever. */
+	fwrite("RIFF\0\0\0\0WAVEJUNK\xf0\xff\xff\xff", 1, 20, f);
+	rewind(f);
+	CHECK("wav_huge_chunk_refused", audio_out_wav_parse(f, &rate, &bytes));
+	fclose(f);
 	return failures;
 }
 
@@ -223,6 +262,133 @@ static int test_playback(void)
 	return failures;
 }
 
+static int test_opus_file(void)
+{
+	int failures = 0;
+	const char *path = "/tmp/test_audio_out.opus";
+	int closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
+	VencConfig cfg;
+	AudioOut *out;
+
+	if (test_ogg_opus_write_file(path, 1, 50) != 0) {
+		printf("  SKIP  opus playback: no libopus on this host\n");
+		return 0;
+	}
+	venc_config_defaults(&cfg);
+	cfg.audio.speaker = true;
+	out = audio_out_start(&cfg, NULL);
+	CHECK("opus_starts", out != NULL);
+	if (!out)
+		return failures;
+	g_samples = 0;
+	CHECK("opus_file_accepted", audio_out_play(out, path, 0, 0, 70) == NULL);
+	CHECK("opus_file_closed", wait_closes(closes + 1));
+	CHECK("opus_file_rate", g_rate == 48000);
+	/* 47400 samples: 50 chunks, the last padded. */
+	CHECK("opus_file_samples", g_samples == 48000);
+	CHECK("opus_file_drained", g_last_drain == 1);
+	audio_out_stop(out);
+	unlink(path);
+	return failures;
+}
+
+#define TEST_STREAM_PORT 47123
+
+/* Sends packets [from, to) of pkt as an RTP stream, 20 ms apart.  `skip` is
+ * a sequence number that is not sent (-1: none). */
+static void send_rtp(int fd, uint8_t (*pkt)[400], const int *len, int from,
+	int to, int skip)
+{
+	struct sockaddr_in to_addr = { .sin_family = AF_INET,
+		.sin_port = htons(TEST_STREAM_PORT),
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	uint8_t buf[412];
+	int i;
+
+	for (i = from; i < to; i++) {
+		if (i != skip) {
+			memset(buf, 0, 12);
+			buf[0] = 0x80;
+			buf[1] = 96;
+			buf[2] = (uint8_t)(i >> 8);
+			buf[3] = (uint8_t)i;
+			memcpy(buf + 12, pkt[i % 50], (size_t)len[i % 50]);
+			(void)sendto(fd, buf, 12u + (size_t)len[i % 50], 0,
+				(struct sockaddr *)&to_addr, sizeof(to_addr));
+		}
+		usleep(20000);
+	}
+}
+
+static int wait_opens(int want)
+{
+	int i;
+
+	for (i = 0; i < 400; i++) {
+		if (__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) >= want)
+			return 1;
+		usleep(5000);
+	}
+	return 0;
+}
+
+static int test_stream(void)
+{
+	int failures = 0;
+	uint8_t pkt[50][400];
+	int len[50], opens, closes, fd;
+	VencConfig cfg;
+	AudioOut *out;
+
+	if (test_opus_encode_tone(1, 50, pkt, len) != 0) {
+		printf("  SKIP  RTP stream: no libopus on this host\n");
+		return 0;
+	}
+	venc_config_defaults(&cfg);
+	cfg.audio.speaker = true;
+	cfg.audio.speaker_port = TEST_STREAM_PORT;
+	cfg.audio.speaker_volume = 65;
+	out = audio_out_start(&cfg, NULL);
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	CHECK("stream_starts", out != NULL && fd >= 0);
+	if (!out || fd < 0)
+		return failures;
+
+	/* One second with packet 25 lost: concealment fills it in, so the
+	 * device still gets the full 48000 samples, then the pause ends it. */
+	closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
+	g_samples = 0;
+	send_rtp(fd, pkt, len, 0, 50, 25);
+	CHECK("stream_ends_on_pause", wait_closes(closes + 1));
+	CHECK("stream_rate_volume", g_rate == 48000 && g_volume == 65);
+	CHECK("stream_samples", g_samples == 48000);
+	CHECK("stream_drained", g_last_drain == 1);
+
+	/* A clip cuts in; the stream comes back after it. */
+	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	send_rtp(fd, pkt, len, 100, 110, -1);
+	CHECK("clip_over_stream", audio_out_play(out, NULL, 1000, 50, 80) == NULL);
+	send_rtp(fd, pkt, len, 110, 140, -1);
+	CHECK("stream_resumes_after_clip", wait_opens(opens + 3));
+	usleep(700000);
+
+	/* Stop mutes a running stream until it pauses. */
+	send_rtp(fd, pkt, len, 200, 210, -1);
+	audio_out_cancel(out);
+	usleep(50000);
+	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	send_rtp(fd, pkt, len, 210, 240, -1);
+	CHECK("stop_mutes_stream",
+		__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens);
+	usleep(700000);
+	send_rtp(fd, pkt, len, 300, 310, -1);
+	CHECK("stream_back_after_pause", wait_opens(opens + 1));
+
+	audio_out_stop(out);
+	close(fd);
+	return failures;
+}
+
 int test_audio_out(void)
 {
 	int failures = 0;
@@ -236,6 +402,9 @@ int test_audio_out(void)
 
 	failures += test_wav_parse();
 	failures += test_tone_fill();
+	failures += test_wav_huge_chunk();
 	failures += test_playback();
+	failures += test_opus_file();
+	failures += test_stream();
 	return failures;
 }

@@ -86,7 +86,8 @@
     "speaker": false,
     "speakerVolume": 80,
     "speakerGpio": -1,
-    "speakerGpioInverted": true
+    "speakerGpioInverted": true,
+    "speakerPort": 0
   },
   "imu": {
     "enabled": false,

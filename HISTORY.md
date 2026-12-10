@@ -2,15 +2,33 @@
 
 ## [0.96.0] - 2026-12-08
 
-Speaker playback on CV610: WAV clips and tones over HTTP.
+Speaker playback on CV610: WAV and Ogg Opus clips, tones over HTTP, and an
+RTP Opus stream from the network.
 
 - **New:** `GET /api/v1/audio/play` (`file=<path>` or `tone=<hz>&ms=<n>`,
   optional `volume=`), `/api/v1/audio/stop` and `/api/v1/audio/playback`.
   One clip at a time; a new request replaces the clip that is playing.
-  Files are mono 16-bit PCM WAV at 48 kHz, streamed 20 ms at a time.
+  Files are mono 16-bit PCM WAV at 48 kHz, or Ogg Opus (mono or stereo,
+  decoded to 48 kHz mono), streamed 20 ms at a time.
+- **RTP Opus stream:** with `audio.speakerPort` set the camera plays an RTP
+  Opus stream sent to that UDP port (talkback). It plays whenever no clip
+  does; a clip cuts in, `stop` mutes it until it pauses. 60 ms prebuffer,
+  up to 5 lost packets concealed, delay capped at 120 ms of backlog, ends
+  after 500 ms without a packet.
+- **Opus decoding** is SoC-neutral: `src/ogg_opus.c` (Ogg demuxer, no
+  libopus) and `src/audio_opus_dec.c` (libopus via `dlopen`, as
+  `audio_codec.c` does for the encoder). Checked on the host against ffmpeg:
+  the same sample count for a mono file with end trimming, a stereo file
+  with 60 ms frames and a file with 30 KB of tags.
 - **New config, all restart-only, off by default:** `audio.speaker`,
   `audio.speakerVolume`, `audio.speakerGpio` (amplifier enable pin, -1 =
-  none) and `audio.speakerGpioInverted`. Independent of `audio.enabled`.
+  none), `audio.speakerGpioInverted` and `audio.speakerPort` (UDP port for
+  the RTP stream, 0 = off). Independent of `audio.enabled`.
+- **Fixed before merge:** long tones drifted out of tune (a float angle
+  lost precision past a few seconds; the phase is now reduced in integers),
+  and a WAV chunk size of 2^31 or more seeked backwards on 32-bit targets,
+  which a crafted file could turn into an endless loop inside the HTTP
+  handler.
 - **Shape:** `src/audio_out.c` is SoC-neutral (WAV reader, tone generator,
   playback thread, amplifier pin, routes). The SDK sits behind three
   link-time hooks, `audio_out_hw_open/write/close`, implemented for CV610
@@ -47,7 +65,10 @@ Speaker playback on CV610: WAV clips and tones over HTTP.
   speaker's impedance is unknown, so the test started low.
 - **Not verified yet:** pops or hiss when a clip starts or ends, that the
   speaker is silent with the amplifier pin at its idle level,
-  speaker-to-microphone feedback, and the `CV610_AUDIO_OUT=1` loader path.
+  speaker-to-microphone feedback, the `CV610_AUDIO_OUT=1` loader path, and
+  all Opus playback (files and stream) on the camera: that the firmware's
+  `libopus.so` has the decoder, the CPU cost, and the stream's delay and
+  behaviour over Wi-Fi.
 - Contract 0.39.0.
 
 ## [0.95.0] - 2026-12-04

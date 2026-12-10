@@ -11,21 +11,22 @@ Star6E and Star6C.
 
 ## Goal
 
-Let waybeam play sound through the camera's speaker: short WAV clips (recorded
-voice) and generated tones, triggered over the HTTP API. Waybeam already
+Let waybeam play sound through the camera's speaker: short WAV or Ogg Opus
+clips (recorded voice) and generated tones, triggered over the HTTP API, and a
+live RTP Opus stream from the network (talkback). Waybeam already
 captures the microphone on CV610 (48 kHz mono Opus over RTP, `src/cv610_audio.c`);
 this adds the output direction. The feature is off by default and changes
 nothing for a build or a boot that does not turn it on.
 
 ## Design goals
 
-1. **Small footprint in existing files.** Two calls in the runtime, four config
+1. **Small footprint in existing files.** Two calls in the runtime, five config
    keys, the Makefile lists and the module loader. No handler code in
    `venc_api.c`, no new `VencApplyCallbacks` slots, no change to
    `cv610_audio.c`.
 2. **One SoC-neutral module, one small file per SoC.** Everything that is not an
    SDK call is written once.
-3. **Few new files.** Three source files and one test.
+3. **Few new files.** Five source files and two tests.
 
 ## Shape
 
@@ -36,9 +37,12 @@ resolved at link time; there is no function-pointer table.
 | File | Holds | Lines |
 |---|---|---|
 | `include/audio_out.h` | public calls, and the three hooks a SoC implements | 82 |
-| `src/audio_out.c` | WAV header reader, tone generator, playback thread, amplifier pin, routes | 431 |
+| `src/audio_out.c` | sources (tone, WAV, Ogg Opus, RTP stream), playback thread, amplifier pin, routes | @AO@ |
+| `src/ogg_opus.c` + `include/ogg_opus.h` | Ogg Opus demuxer; no libopus | @OGG@ |
+| `src/audio_opus_dec.c` + `include/audio_opus_dec.h` | Opus decoder (libopus via `dlopen`) and the sample buffer | @DEC@ |
 | `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 156 |
-| `tests/test_audio_out.c` | host test with fake hooks | 241 |
+| `tests/test_audio_out.c` | host test with fake hooks | @TAO@ |
+| `tests/test_ogg_opus.c` + `.h` | demuxer and decoder tests, Opus fixtures | @TOGG@ |
 
 The hooks (all PCM is mono, 16-bit, native endian):
 
@@ -72,7 +76,7 @@ config keys do not change.
   `venc_httpd_start()`; `audio_out_stop()` right before `cv610_audio_stop()` in
   `cv610_teardown()`, which is after `venc_httpd_pause()`. One pointer field in
   the context.
-- **Config**: four keys in the existing `audio` section, all restart-only:
+- **Config**: five keys in the existing `audio` section, all restart-only:
 
   | JSON key | Default | Meaning |
   |---|---|---|
@@ -80,6 +84,7 @@ config keys do not change.
   | `audio.speakerVolume` | `80` | 0..100, used when a request gives no volume |
   | `audio.speakerGpio` | `-1` | amplifier enable pin; -1 = no pin |
   | `audio.speakerGpioInverted` | `true` | true = the pin is active low |
+  | `audio.speakerPort` | `0` | UDP port for an RTP Opus stream; 0 = off |
 
   Touched: `VencConfigAudio`, `venc_config_defaults`, `load_audio`,
   `render_audio`, `config_to_cjson`, the field and alias tables, the CV610
@@ -133,16 +138,62 @@ plain C calls, for code inside waybeam that wants to make a sound.
   `/dev/acodec`, so playback never touches the codec settings the microphone
   side owns. The one codec call the CV610 file makes is the sample rate, and
   only when capture is off (see "Measured on the camera").
-- **Accepted input**: mono 16-bit PCM WAV. CV610 plays 48 kHz only; another
-  rate is reported in `error` by `/api/v1/audio/playback`. To make a clip:
-  `ffmpeg -i voice.mp3 -ac 1 -ar 48000 -c:a pcm_s16le voice.wav`
+- **Accepted input**: mono 16-bit PCM WAV, or Ogg Opus, told apart by the
+  first four bytes. CV610 plays 48 kHz only; a WAV at another rate is
+  reported in `error` by `/api/v1/audio/playback`. Opus always decodes to
+  48 kHz mono, so it has no such limit. To make a clip:
+  `ffmpeg -i voice.mp3 -ac 1 -c:a libopus -b:a 24k voice.opus` (a minute of
+  voice is about 180 KB, against 5.6 MB as WAV).
 - **Works with capture off.** `audio.speaker` and `audio.enabled` are
   independent.
 
 ### Out of scope
 
-Compressed clips, a clip queue, uploading clips over HTTP (the request body
+Other compressed formats, a clip queue, uploading clips over HTTP (the request body
 limit is 8 KB), the SDK resampler, and muting the microphone during a clip.
+
+## Opus files and the RTP stream
+
+Both are SoC-neutral and reach the device through the same three hooks at
+48 kHz, so a new SoC gets them with no extra work.
+
+- **Decoder** (`audio_opus_dec.c`): libopus is loaded with `dlopen`, as
+  `audio_codec.c` loads it for the encoder, so `audio_out.c` does not link it
+  and a firmware without libopus only loses Opus playback (the file is
+  refused with `400`). It tries `libopus.so` (the firmware's has no SONAME)
+  and then `libopus.so.0`. The decoder is mono at 48 kHz whatever the stream
+  carries; libopus downmixes stereo. Decoded samples sit in a buffer between
+  packets of 2.5..120 ms and the 20 ms chunks the device takes.
+- **Ogg demuxer** (`ogg_opus.c`): reads page by page and packet by packet
+  from the open file, so nothing is loaded whole; follows the first logical
+  stream and skips others; skips packets too large for its 7.5 KB buffer
+  (in practice tags with cover art); takes mapping family 0 only (mono and
+  stereo). It applies the header's pre-skip and output gain and trims the
+  end by the last page's granule, so the clip is exactly as long as encoded.
+  The page CRC is not checked: a damaged packet is the decoder's to refuse,
+  and it then adds nothing.
+- **RTP stream**: the socket is bound at start when `audio.speakerPort` is
+  set; a bind failure is a warning and clips still play. The playback
+  thread, idle, waits on the socket in 20 ms slices as well as on requests.
+  A packet with no clip playing starts the stream as a clip of its own
+  (`source` `stream udp/<port>`).
+  - **Priority:** clips win. A `play` request cuts the stream; packets that
+    queued up during the clip are dropped when it ends, and the stream
+    carries on from the live packets. `stop` mutes a running stream until it
+    pauses for 500 ms, so `stop` always silences the speaker.
+  - **Jitter:** 60 ms is buffered before the first sample. After that the
+    device's own queue (8 frames, 160 ms) smooths what remains.
+  - **Loss:** a gap of up to 5 sequence numbers is concealed by the decoder
+    (`opus_decode` with no data); a longer gap is skipped. Late and repeated
+    packets are dropped.
+  - **Delay:** whatever has queued is decoded on every read, and the buffer
+    keeps only the newest 120 ms. A sender running faster than the camera's
+    DAC clock, or one that bursts, loses its oldest samples rather than
+    building up delay. A sender must therefore send in real time: ffmpeg
+    reading a generated source sent about 0.5 s at once at the start, and
+    that burst was cut. A whole recording should go through `play?file=`.
+  - **End:** 500 ms without a packet ends the stream; the device drains and
+    closes and the amplifier pin goes back to idle.
 
 ## Who owns the audio module (CV610)
 
@@ -184,6 +235,17 @@ in `open_aenc` (`aenc_notify`: "Trying to vfree() bad address").
 
 ## Still to verify
 
+Opus, both files and the stream, has only run on the host (against fake
+hooks, and against ffmpeg for sample counts). On the camera:
+
+1. **libopus on the firmware has the decoder.** `nm -D /usr/lib/libopus.so |
+   grep opus_decode`. The vendor build may carry the encoder only.
+2. **CPU** of decoding mono 48 kHz Opus alongside the encoder and video.
+3. **The stream over Wi-Fi**: delay end to end, how often 60 ms of prebuffer
+   runs dry, and how loss concealment sounds.
+
+The WAV and tone path, measured earlier:
+
 1. **Pops or hiss around a clip.** Sound comes out and is clean during the
    clip; nobody has yet listened for the switch-on and switch-off. The
    amplifier is switched on 30 ms before the first sample and off after the
@@ -200,6 +262,17 @@ in `open_aenc` (`aenc_notify`: "Trying to vfree() bad address").
    `load-cv610-online` has only passed a shell syntax check.
 
 ## Tests
+
+Host (`make test`), Opus: the demuxer (not Ogg, no OpusHead, surround
+refused, header fields, tags larger than the buffer, a page of another
+stream in between, a packet spanning two pages, the end granule, a file cut
+off inside a page); the decoder (exact length after pre-skip and end trim,
+mono and stereo files, one concealed packet, a bad packet adding nothing, the
+120 ms cap); playback of an Opus file through `audio_out_play()`; and the RTP
+stream over loopback (a lost packet concealed, the pause that ends it, a clip
+cutting in and the stream coming back, `stop` muting it until it pauses).
+The decode tests use the host's libopus and report SKIP without one.
+
 
 Host (`make test`): WAV header parsing (good file with an extra chunk before
 the data, 16 kHz, stereo, 8-bit, compressed, not RIFF, truncated, file position

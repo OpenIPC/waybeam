@@ -293,6 +293,7 @@ typedef struct {
 	int speaker_volume;     /* 0..100 */
 	int speaker_gpio;       /* amplifier enable pin, -1 = none */
 	bool speaker_gpio_inverted; /* true = the pin is active low */
+	int speaker_port;       /* UDP port for an RTP Opus stream, 0 = off */
 } VencConfigAudio;
 
 typedef struct {
