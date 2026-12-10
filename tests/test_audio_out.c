@@ -21,6 +21,10 @@ static int g_volume;
 /* Longest time between two writes while g_gap_track is set, in us. */
 static int g_gap_track;
 static uint64_t g_last_write_us, g_max_gap_us;
+/* While g_queue_model is set, writes block like CV610's 8-frame (160 ms at
+ * 48 kHz) queue: a write waits until the queue has room for its chunk. */
+static int g_queue_model;
+static uint64_t g_dev_until_us;
 /* The fakes run on the playback thread; the checks read them here. */
 #define LOAD(v)     __atomic_load_n(&(v), __ATOMIC_ACQUIRE)
 #define STORE(v, x) __atomic_store_n(&(v), (x), __ATOMIC_RELEASE)
@@ -43,6 +47,17 @@ int audio_out_hw_write(void *hw_ctx, const int16_t *pcm, size_t samples)
 	(void)pcm;
 	if (g_write_sleep_us)
 		usleep((useconds_t)g_write_sleep_us);
+	if (LOAD(g_queue_model)) {
+		uint64_t now = wb_monotonic_us();
+		uint64_t until = LOAD(g_dev_until_us);
+		uint64_t len = (uint64_t)samples * 1000000u / 48000u;
+
+		if (until < now)
+			until = now;
+		if (until + len > now + 160000u)
+			usleep((useconds_t)(until + len - now - 160000u));
+		STORE(g_dev_until_us, until + len);
+	}
 	if (__atomic_load_n(&g_gap_track, __ATOMIC_ACQUIRE)) {
 		uint64_t now = wb_monotonic_us();
 
@@ -204,10 +219,21 @@ static int test_wav_huge_chunk(void)
 	return failures;
 }
 
+/* A fresh file name per run, so two test runs at once do not share it. */
+static int temp_path(char *path)
+{
+	int fd = mkstemp(path);
+
+	if (fd < 0)
+		return -1;
+	close(fd);
+	return 0;
+}
+
 static int test_playback(void)
 {
 	int failures = 0;
-	const char *wav = "/tmp/test_audio_out.wav";
+	char wav[] = "/tmp/test_audio_out.XXXXXX";
 	VencConfig cfg;
 	AudioOut *out;
 	FILE *f;
@@ -219,6 +245,7 @@ static int test_playback(void)
 	CHECK("starts", out != NULL);
 	if (!out)
 		return failures;
+	CHECK("wav_temp_path", temp_path(wav) == 0);
 
 	CHECK("tone_accepted", audio_out_play(out, NULL, 1000, 100, 40) == NULL);
 	CHECK("tone_closed", wait_closes(1));
@@ -296,12 +323,13 @@ static int test_playback(void)
 static int test_opus_file(void)
 {
 	int failures = 0;
-	const char *path = "/tmp/test_audio_out.opus";
+	char path[] = "/tmp/test_audio_out.XXXXXX";
 	int closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
 	VencConfig cfg;
 	AudioOut *out;
 
-	if (test_ogg_opus_write_file(path, 1, 50) != 0) {
+	if (temp_path(path) != 0 || test_ogg_opus_write_file(path, 1, 50) != 0) {
+		unlink(path);
 		printf("  SKIP  opus playback: no libopus on this host\n");
 		return 0;
 	}
@@ -344,8 +372,10 @@ static uint16_t free_udp_port(void)
 
 static uint32_t g_rtp_ssrc = 0x11111111u;
 static uint16_t g_rtp_seq_base;
+static unsigned g_rtp_interval_us = 20000u;
 
-/* Sends packets [from, to) of pkt as an RTP stream, 20 ms apart, from SSRC
+/* Sends packets [from, to) of pkt as an RTP stream, g_rtp_interval_us
+ * (20 ms) apart, from SSRC
  * g_rtp_ssrc with sequence numbers g_rtp_seq_base + i.  Packets
  * [skip, skip + nskip) are not sent (skip -1: none). */
 static void send_rtp(int fd, uint8_t (*pkt)[400], const int *len, int from,
@@ -372,7 +402,7 @@ static void send_rtp(int fd, uint8_t (*pkt)[400], const int *len, int from,
 			(void)sendto(fd, buf, 12u + (size_t)len[i % 50], 0,
 				(struct sockaddr *)&to_addr, sizeof(to_addr));
 		}
-		usleep(20000);
+		usleep(g_rtp_interval_us);
 	}
 }
 
@@ -521,6 +551,36 @@ static int test_stream(void)
 		CHECK("stray_datagrams_ignored",
 			__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens);
 	}
+
+	/* Stop right after a clip, with no stream playing, does not mute a
+	 * stream that starts within the next 500 ms. */
+	usleep(700000);
+	closes = LOAD(g_closes);
+	(void)audio_out_play(out, NULL, 1000, 40, 80);
+	CHECK("idle_stop_clip_done", wait_closes(closes + 1));
+	audio_out_cancel(out);
+	usleep(150000);
+	opens = LOAD(g_opens);
+	send_rtp(fd, pkt, len, 600, 620, -1, 1);
+	CHECK("stop_while_idle_does_not_mute", wait_opens(opens + 1));
+	usleep(700000);
+
+	/* A sender a little faster than the device, so the device queue fills
+	 * and the decoder holds the surplus; then a 240 ms outage.  Packets
+	 * taken in while the device is full count as received, so the outage
+	 * is concealed and the stream does not end and reopen. */
+	STORE(g_dev_until_us, 0u);
+	STORE(g_queue_model, 1);
+	opens = LOAD(g_opens);
+	closes = LOAD(g_closes);
+	g_rtp_interval_us = 19000u;
+	send_rtp(fd, pkt, len, 700, 950, -1, 1);
+	g_rtp_interval_us = 20000u;
+	usleep(240000);
+	send_rtp(fd, pkt, len, 950, 970, -1, 1);
+	CHECK("full_device_outage_not_an_end",
+		wait_closes(closes + 1) && LOAD(g_opens) == opens + 1);
+	STORE(g_queue_model, 0);
 
 	audio_out_stop(out);
 	close(fd);

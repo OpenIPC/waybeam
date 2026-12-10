@@ -277,10 +277,21 @@ static int decode_file(const char *path, long *samples, double *rms)
 	return 0;
 }
 
+/* A fresh file name per run, so two test runs at once do not share it. */
+static int temp_path(char *path)
+{
+	int fd = mkstemp(path);
+
+	if (fd < 0)
+		return -1;
+	close(fd);
+	return 0;
+}
+
 static int test_decode(void)
 {
 	int failures = 0;
-	const char *path = "/tmp/test_ogg_opus.opus";
+	char path[] = "/tmp/test_ogg_opus.XXXXXX";
 	uint8_t pkt[20][400];
 	int len[20], i;
 	AudioOpusDec *d;
@@ -288,7 +299,8 @@ static int test_decode(void)
 	long samples = 0;
 	double rms = 0;
 
-	if (test_ogg_opus_write_file(path, 1, 50) != 0) {
+	if (temp_path(path) != 0 || test_ogg_opus_write_file(path, 1, 50) != 0) {
+		unlink(path);
 		printf("  SKIP  opus decode tests: no libopus on this host\n");
 		return 0;
 	}

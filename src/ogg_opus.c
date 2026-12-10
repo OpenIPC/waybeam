@@ -7,11 +7,10 @@
 #include <sys/types.h>
 
 /* RFC 6716 caps a packet at 120 ms; 6 frames of 1275 bytes is the most that
- * holds.  A larger packet (only OpusTags with cover art, in practice) is
- * skipped over rather than buffered. */
+ * holds.  A larger OpusTags packet (cover art) is skipped over rather than
+ * buffered; a larger audio packet is refused as damage. */
 #define OGG_OPUS_MAX_PACKET 7680u
 
-#define OGG_FLAG_CONTINUED 0x01u
 #define OGG_FLAG_BOS       0x02u
 #define OGG_FLAG_EOS       0x04u
 

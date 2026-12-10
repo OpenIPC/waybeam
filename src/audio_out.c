@@ -86,6 +86,7 @@ struct AudioOut {
 	int sock;                /* RTP stream socket, <0 = none */
 	uint16_t port;
 	int stream_muted;        /* stop was asked; cleared when the stream pauses */
+	int stream_playing;      /* the clip playing now is the stream */
 	/* State for /api/v1/audio/playback, under lock. */
 	int playing;
 	char source[256];
@@ -341,6 +342,7 @@ static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 		return 0;
 	if (src->have_seq && ao_be32(pkt + 8) != src->ssrc)
 		return 0;
+	src->last_rx_us = wb_monotonic_us();
 	seq = (uint16_t)((pkt[2] << 8) | pkt[3]);
 	ahead = (int16_t)(uint16_t)(seq - src->seq);
 	if (src->have_seq) {
@@ -408,8 +410,7 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 					wait_ms = (int)((src->play_until_us -
 						AO_STREAM_MARGIN_US - now) / 1000u) + 1;
 			}
-			if (ao_stream_receive(src, wait_ms))
-				src->last_rx_us = wb_monotonic_us();
+			(void)ao_stream_receive(src, wait_ms);
 			now = wb_monotonic_us();
 			if (now - src->last_rx_us >= AO_STREAM_IDLE_MS * 1000u)
 				src->idle = 1;
@@ -520,7 +521,7 @@ static void ao_stream_flush(int sock)
 /* Idle with a stream socket: wait for a request or a packet, 20 ms at a
  * time.  Returns 1 when a stream should start.  Called and returns with the
  * lock held; the socket is only touched with it released. */
-static int ao_wait_stream(AudioOut *out, uint32_t *quiet_ms)
+static int ao_wait_stream(AudioOut *out, uint64_t *last_rtp_us)
 {
 	struct pollfd p = { .fd = out->sock, .events = POLLIN };
 	int rtp = 0;
@@ -541,13 +542,11 @@ static int ao_wait_stream(AudioOut *out, uint32_t *quiet_ms)
 	}
 	pthread_mutex_lock(&out->lock);
 	if (!rtp) {
-		if (*quiet_ms < AO_STREAM_IDLE_MS)
-			*quiet_ms += AO_STREAM_POLL_MS;
-		else
+		if (wb_monotonic_us() - *last_rtp_us >= AO_STREAM_IDLE_MS * 1000u)
 			out->stream_muted = 0;
 		return 0;
 	}
-	*quiet_ms = 0;
+	*last_rtp_us = wb_monotonic_us();
 	if (!out->stream_muted)
 		return 1;
 	/* Stopped, or the stream could not open: let it run into the void
@@ -561,7 +560,7 @@ static int ao_wait_stream(AudioOut *out, uint32_t *quiet_ms)
 static void *ao_thread(void *arg)
 {
 	AudioOut *out = arg;
-	uint32_t quiet_ms = 0;
+	uint64_t last_rtp_us = 0;
 
 	pthread_mutex_lock(&out->lock);
 	for (;;) {
@@ -573,7 +572,7 @@ static void *ao_thread(void *arg)
 			if (out->sock < 0)
 				pthread_cond_wait(&out->cond, &out->lock);
 			else
-				stream = ao_wait_stream(out, &quiet_ms);
+				stream = ao_wait_stream(out, &last_rtp_us);
 		}
 		if (out->quit)
 			break;
@@ -587,6 +586,7 @@ static void *ao_thread(void *arg)
 		}
 		generation = out->generation;
 		out->playing = 1;
+		out->stream_playing = req.stream;
 		out->position_ms = 0;
 		out->duration_ms = 0;
 		if (req.stream)
@@ -617,8 +617,9 @@ static void *ao_thread(void *arg)
 		if (req.stream && failed)
 			out->stream_muted = 1;
 		out->playing = 0;
+		out->stream_playing = 0;
 		out->clips++;
-		quiet_ms = 0;
+		last_rtp_us = wb_monotonic_us();
 	}
 	pthread_mutex_unlock(&out->lock);
 	return NULL;
@@ -682,7 +683,8 @@ void audio_out_cancel(AudioOut *out)
 {
 	pthread_mutex_lock(&out->lock);
 	out->pending = 0;
-	out->stream_muted = out->sock >= 0;
+	if (out->stream_playing)
+		out->stream_muted = 1;
 	__atomic_add_fetch(&out->generation, 1, __ATOMIC_RELEASE);
 	pthread_mutex_unlock(&out->lock);
 }
