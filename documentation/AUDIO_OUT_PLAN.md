@@ -169,8 +169,8 @@ Both are SoC-neutral and reach the device through the same three hooks at
   packets of 2.5..120 ms and the 20 ms chunks the device takes.
 - **Ogg demuxer** (`ogg_opus.c`): reads page by page and packet by packet
   from the open file, so nothing is loaded whole; follows the first logical
-  stream and skips others; skips packets too large for its 7.5 KB buffer
-  (in practice tags with cover art); takes mapping family 0 only (mono and
+  stream and skips others; skips a tags packet too large for its 7.5 KB
+  buffer (cover art) and refuses an audio packet that large as damage; takes mapping family 0 only (mono and
   stereo). It applies the header's pre-skip and output gain and trims the
   end by the last page's granule, so the clip is exactly as long as encoded.
   The page CRC is not checked: a damaged packet is the decoder's to refuse,
@@ -186,8 +186,10 @@ Both are SoC-neutral and reach the device through the same three hooks at
     pauses for 500 ms, so `stop` always silences the speaker.
   - **Jitter:** 60 ms is buffered before the first sample, and that 60 ms
     (less the 10 ms margin below) is the slack: decoded audio goes to the
-    device as soon as it is there, so the device's 160 ms queue is not
-    filled. A packet later than the slack is covered by concealment (Loss).
+    device as soon as it is there, so at first the device's 160 ms queue
+    holds about the 60 ms. A packet later than the slack is covered by
+    concealment (Loss), and that concealment stays in the queue as added
+    delay (Delay).
   - **Sender:** only RTP version 2 with a dynamic payload type counts; the
     stream locks to the SSRC of its first packet, so a stray datagram or a
     second sender neither mixes in nor keeps the stream alive. A sequence
@@ -204,7 +206,7 @@ Both are SoC-neutral and reach the device through the same three hooks at
     thread waits for a packet or the 500 ms end. The sequence number does
     not move for it. A packet that was lost is skipped when the one after it
     arrives (no second concealment); one that was only late still plays, and
-    the delay grows by what was concealed for it, within the 120 ms cap
+    the delay grows by what was concealed for it, until the stream pauses
     (Delay). So a burst does not empty the device, and a delay spike costs
     delay rather than leaving the stream with no slack. (Before this a gap
     was seen only when the packet after it arrived, and a burst of 3 or more
@@ -215,8 +217,12 @@ Both are SoC-neutral and reach the device through the same three hooks at
     flush drops at most 1024, and the socket is never read under the lock,
     so a flood can neither stall the API nor hold up `stop`.
   - **Delay:** whatever has queued is decoded on every read, and the buffer
-    keeps only the newest 120 ms; with the device's 160 ms queue the delay on
-    the camera is at most about 280 ms. A sender running faster than the camera's
+    keeps only the newest 120 ms plus the packet being decoded; with the
+    device's 160 ms queue the delay on the camera is at most about 300 ms
+    with 20 ms packets. Delay added by late packets lands in the device
+    queue and is not shed: after delay spikes the stream can run near that
+    bound until it pauses (measured in review: about 59 ms to 154 ms after
+    two spikes). A sender running faster than the camera's
     DAC clock, or one that bursts, loses its oldest samples rather than
     building up delay. A sender must therefore send in real time: ffmpeg
     reading a generated source sent about 0.5 s at once at the start, and
@@ -317,17 +323,21 @@ with the amplifier pin off and on. What was checked on the SoC side:
   0, 48 kHz; the codec's output volume (`OT_ACODEC_GET_OUTPUT_VOLUME`) 0 dB.
   The AO channel was enabled and the clip ran to its end.
 - The amplifier pin. HiSilicon's reference `sys_config` (`amp_unmute_pin_mux`)
-  muxes GPIO1_4 (GPIO 12) as a GPIO and drives it high at boot; the
-  vendor's own `sys_config.ko` from the board's original firmware does the
-  same, and the vendor application drives no other audio pin (its GPIO code
-  covers IR-cut, IR control, alarm in and out, and reset only). On this board
-  that makes `speakerGpio` 12 with `speakerGpioInverted` false (active
-  high), the opposite of the TipoMan; the pad read as a GPIO (`0x1200`) and
-  the pin was high for every clip.
+  muxes GPIO1_4 (GPIO 12) as a GPIO and drives it high at boot, and the
+  vendor's own `sys_config.ko` does the same. But the vendor application
+  then makes GPIO 12 an input and reads it as the alarm input (its
+  `Read Alm In` routine): on this board GPIO 12 is the Alarm In pin of the
+  connector, not an amplifier enable. The application's GPIO code drives
+  GPIO 60/61 (IR-cut), 8 (IR control), 6 (alarm out) and 63, and reads 10,
+  11, 12 and 13; none of them is tied to audio. It starts AO (`ANV_AO_Init`)
+  and sets the codec output volume, with no pin around it. So this board
+  has no amplifier pin: `speakerGpio` stays -1. The trials above drove GPIO
+  12 high and low, which changed nothing because it is an input pin.
 
-So the SoC is set up the way the vendor firmware sets it up and the cause
-is on the board side (wiring, pin numbering, or how Audio Out is fed); not
-resolved.
+The codec is set up the way the vendor firmware sets it up and no pin
+gates the output, so the cause is on the board side (wiring, pin numbering,
+or how Audio Out is fed); not resolved. The vendor firmware itself was not
+run to see whether Audio Out makes sound under it.
 
 ## Still to verify
 

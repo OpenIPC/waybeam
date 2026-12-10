@@ -1285,14 +1285,16 @@ datagrams on the port are ignored.
   still missing when the device has 10 ms left to play is concealed then
   (up to 5 in a row), so a burst does not empty the output. If it was only
   late it still plays when it comes, and the delay grows by what was
-  concealed for it, up to the 120 ms below.
+  concealed for it. That added delay is not shed until the stream pauses.
 - 500 ms without a packet ends the stream; the device closes and the
   amplifier pin goes back to idle. The next packet starts it again. Up to
   100 ms of fading concealment plays after the last packet first.
-- The sender must send in real time. A burst is cut to the newest 120 ms, so
-  the delay cannot build up; to play a whole recording use `play?file=`. The
-  delay on the camera is at most that 120 ms plus the output device's queue
-  (160 ms).
+- The sender must send in real time. A burst is cut to the newest 120 ms
+  (plus the packet being decoded), so the delay cannot build up without
+  bound; to play a whole recording use `play?file=`. The delay on the camera
+  is at most that plus the output device's queue (160 ms), about 300 ms with
+  20 ms packets. After delay spikes it can stay near that bound until the
+  stream pauses.
 - If the stream cannot play (no `libopus.so` with a decoder, or the output
   device refuses), the reason goes to `error` once and the stream is ignored
   until it pauses for 500 ms. A missing decoder is also logged at start.
