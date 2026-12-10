@@ -178,7 +178,8 @@ start_modules()
 	# re-inits the graph against the modules already up, the way star6e and
 	# maruko have always worked. Only a *partial* set is dirty.
 	if is_loaded open_user && is_loaded open_base; then
-		if { [ "$AUDIO" = "1" ] && ! is_loaded open_acodec; } ||
+		# open_acodec serves both sides, so capture is told by open_aenc.
+		if { [ "$AUDIO" = "1" ] && ! is_loaded open_aenc; } ||
 			{ [ "$AUDIO_OUT" = "1" ] && ! is_loaded open_ao; }; then
 			# Reboot, not a reload. Swapping the module set means unloading,
 			# and a boot that has already seen a hard kill cannot load them
