@@ -29,8 +29,8 @@ const char *ogg_opus_open(FILE *f, OggOpus **out, OggOpusHead *head);
 
 /* Next audio packet; *data stays valid until the next call.  *end_granule is
  * the stream's last sample (48 kHz, counting the pre-skip) once the final
- * page has been reached, else -1.  Returns 1, 0 at the end of the stream, or
- * -1 when the file is damaged. */
+ * page has been reached, else -1.  An empty packet comes back with *len 0.
+ * Returns 1, 0 at the end of the stream, or -1 when the file is damaged. */
 int ogg_opus_next(OggOpus *o, const uint8_t **data, size_t *len,
 	int64_t *end_granule);
 

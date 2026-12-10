@@ -145,9 +145,7 @@ int ogg_opus_next(OggOpus *o, const uint8_t **data, size_t *len,
 {
 	int rc;
 
-	do {
-		rc = next_packet(o, len);
-	} while (rc == 1 && *len == 0);   /* empty packets carry nothing */
+	rc = next_packet(o, len);
 	if (rc == 1 && *len > sizeof(o->packet))
 		return -1;
 	*data = o->packet;

@@ -12,9 +12,10 @@ RTP Opus stream from the network.
   decoded to 48 kHz mono), streamed 20 ms at a time.
 - **RTP Opus stream:** with `audio.speakerPort` set the camera plays an RTP
   Opus stream sent to that UDP port (talkback). It plays whenever no clip
-  does; a clip cuts in, `stop` mutes it until it pauses. 60 ms prebuffer,
-  up to 5 lost packets concealed, delay capped at 120 ms of backlog, ends
-  after 500 ms without a packet.
+  does; a clip cuts in, `stop` mutes it until it pauses. Locked to the
+  first sender's SSRC, dynamic payload types only, restarts followed. 60 ms
+  prebuffer, up to 5 lost packets covered (in-band FEC, then concealment),
+  delay capped at 120 ms of backlog, ends after 500 ms without a packet.
 - **Opus decoding** is SoC-neutral: `src/ogg_opus.c` (Ogg demuxer, no
   libopus) and `src/audio_opus_dec.c` (libopus via `dlopen`, as
   `audio_codec.c` does for the encoder). Checked on the host against ffmpeg:
@@ -28,7 +29,10 @@ RTP Opus stream from the network.
   lost precision past a few seconds; the phase is now reduced in integers),
   and a WAV chunk size of 2^31 or more seeked backwards on 32-bit targets,
   which a crafted file could turn into an endless loop inside the HTTP
-  handler.
+  handler; `file=` opens regular files only, non-blocking, so a FIFO or a
+  device path cannot stall the API; an over-long `file=` or a negative
+  number is refused instead of cut short.
+- **Dashboard:** the five `audio.speaker*` keys are in the Audio section.
 - **Shape:** `src/audio_out.c` is SoC-neutral (WAV reader, tone generator,
   playback thread, amplifier pin, routes). The SDK sits behind three
   link-time hooks, `audio_out_hw_open/write/close`, implemented for CV610

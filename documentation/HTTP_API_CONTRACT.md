@@ -1242,7 +1242,7 @@ soon as the request is accepted, not when the clip ends.
 
 | Query | Meaning |
 |---|---|
-| `file=<path>` | On the camera: mono 16-bit PCM WAV (CV610 plays 48000 Hz only), or Ogg Opus (`.opus`, mono or stereo, any rate: it decodes to 48 kHz mono). Told apart by the first bytes, not the name. Opus needs `libopus.so` on the camera. |
+| `file=<path>` | A regular file on the camera: mono 16-bit PCM WAV (CV610 plays 48000 Hz only), or Ogg Opus (`.opus`, mono or stereo, any rate: it decodes to 48 kHz mono). Told apart by the first bytes, not the name. Opus needs `libopus.so` on the camera. A FIFO or device is refused. |
 | `tone=<hz>` | Sine tone, 20..20000 Hz. Used when `file` is absent. |
 | `ms=<n>` | Tone length, 1..60000. Default 1000. |
 | `volume=<0..100>` | This clip only. Default `audio.speakerVolume`. |
@@ -1267,19 +1267,32 @@ sample rate the device does not take is accepted here and reported in
 ### RTP Opus stream (`audio.speakerPort`)
 
 With `audio.speakerPort` set (restart-only, 0 = off, the default), the camera
-listens on that UDP port for an RTP Opus stream (RFC 7587, any dynamic payload
-type, mono or stereo) and plays it, for example talkback from the ground
-station. No route starts it: packets arriving is what starts it.
+listens on that UDP port for an RTP Opus stream (RFC 7587, dynamic payload
+type 96..127, mono or stereo) and plays it, for example talkback from the
+ground station. No route starts it: packets arriving is what starts it. Other
+datagrams on the port are ignored.
 
 - The stream plays whenever no clip is playing. A `play` request cuts it off;
   when the clip ends the stream carries on from the packets arriving then.
+- The stream follows the sender (SSRC) of its first packet; packets from any
+  other sender are ignored until it ends. A jump in sequence numbers of more
+  than 5 ahead or 64 back (a sender that restarted) is picked up, not dropped.
 - 60 ms is buffered before the first sample. Up to 5 lost packets in a row
-  are concealed by the decoder; late and repeated packets are dropped.
+  are covered: the last one rebuilt from the next packet's forward error
+  correction when the sender sends it (ffmpeg: `-fec 1 -packet_loss 10`),
+  the others concealed. Late and repeated packets are dropped.
 - 500 ms without a packet ends the stream; the device closes and the
   amplifier pin goes back to idle. The next packet starts it again.
 - The sender must send in real time. A burst is cut to the newest 120 ms, so
-  the delay cannot build up; to play a whole recording use `play?file=`.
-- Volume is `audio.speakerVolume`.
+  the delay cannot build up; to play a whole recording use `play?file=`. The
+  delay on the camera is at most that 120 ms plus the output device's queue
+  (160 ms).
+- If the stream cannot play (no `libopus.so` with a decoder, or the output
+  device refuses), the reason goes to `error` once and the stream is ignored
+  until it pauses for 500 ms. A missing decoder is also logged at start.
+- Volume is `audio.speakerVolume` (restart-only).
+- The port is not authenticated: anyone who can reach it can play sound
+  through the camera, as anyone who can reach the HTTP API can.
 
 ```bash
 ffmpeg -f alsa -i default -ac 1 -c:a libopus -b:a 32k -f rtp rtp://<device-ip>:<speakerPort>

@@ -25,12 +25,14 @@ AudioOpusDec *audio_opus_dec_open(int16_t gain_q8, uint32_t pre_skip,
 	const char **err);
 
 /* Decodes one packet onto the end of the buffer.  data NULL conceals one lost
- * packet of the last packet's length.  end_granule >= 0 drops what lies past
- * that sample of the stream (Ogg end trimming).  When the buffer is full the
- * oldest samples go, which caps the delay a live stream can build up.  A
- * packet the decoder rejects adds nothing. */
+ * packet of the last packet's length; fec 1 instead rebuilds the packet lost
+ * just before `data` from the forward error correction data carries (libopus
+ * falls back to concealment when it carries none).  end_granule >= 0 drops
+ * what lies past that sample of the stream (Ogg end trimming).  When the
+ * buffer is full the oldest samples go, which caps the delay a live stream
+ * can build up.  An empty packet, or one the decoder rejects, adds nothing. */
 void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
-	int64_t end_granule);
+	int fec, int64_t end_granule);
 
 /* Takes up to `samples` from the front of the buffer; returns how many. */
 size_t audio_opus_dec_pull(AudioOpusDec *d, int16_t *pcm, size_t samples);

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -28,6 +29,8 @@
 #define AO_STREAM_IDLE_MS   500u          /* silence that ends a stream */
 #define AO_STREAM_POLL_MS   20u
 #define AO_STREAM_CONCEAL   5u            /* lost packets worth concealing */
+#define AO_STREAM_REORDER   64            /* how far back a packet is "late" */
+#define AO_STREAM_DRAIN_MAX 64u           /* packets taken in per read, at most */
 #define AO_RTP_MAX_PACKET   2048u
 /* musl gives a new thread 128 KiB; the SDK calls under the hooks get their
  * own room, as in venc_rec_writer.c. */
@@ -50,9 +53,10 @@ typedef struct {
 	int sock;                /* stream: the socket, else -1 */
 	uint32_t rate;
 	uint32_t total;          /* samples; 0 = until the source ends */
-	uint32_t pos;            /* samples handed out */
+	uint64_t pos;            /* samples handed out; a stream can run for days */
 	uint32_t tone_hz;
 	/* Stream only. */
+	uint32_t ssrc;
 	uint16_t seq;
 	int have_seq;
 	int started;             /* the prebuffer has been filled once */
@@ -233,9 +237,24 @@ static const char *ao_source_open(AudioOutSource *src,
 		src->total = (uint32_t)((uint64_t)src->rate * req->tone_ms / 1000u);
 		return NULL;
 	}
-	src->f = fopen(req->file, "rb");
-	if (!src->f)
-		return "cannot open file";
+	/* Non-blocking open and regular files only: a FIFO or a device would
+	 * block the HTTP handler, which holds the whole API while it runs. */
+	{
+		struct stat st;
+		int fd = open(req->file, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+		if (fd < 0)
+			return "cannot open file";
+		if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+			close(fd);
+			return "not a regular file";
+		}
+		src->f = fdopen(fd, "rb");
+		if (!src->f) {
+			close(fd);
+			return "cannot open file";
+		}
+	}
 	if (fread(magic, 1, sizeof(magic), src->f) == sizeof(magic) &&
 		memcmp(magic, "OggS", 4) == 0) {
 		OggOpusHead head;
@@ -256,44 +275,79 @@ static const char *ao_source_open(AudioOutSource *src,
 	return err;
 }
 
+/* Checks an RTP header: version 2, a dynamic payload type (96..127) and a
+ * payload left after CSRCs, extension and padding.  Sets the payload's offset
+ * and length; returns 1, or 0 for anything else. */
+static int ao_rtp_payload(const uint8_t *pkt, size_t n, size_t *off,
+	size_t *len)
+{
+	size_t hdr;
+
+	if (n < 12 || (pkt[0] >> 6) != 2 || (pkt[1] & 0x7Fu) < 96)
+		return 0;
+	hdr = 12u + 4u * (pkt[0] & 0x0Fu);
+	if (pkt[0] & 0x10u) {
+		if (hdr + 4u > n)
+			return 0;
+		hdr += 4u + 4u * (((size_t)pkt[hdr + 2] << 8) | pkt[hdr + 3]);
+	}
+	if ((pkt[0] & 0x20u) && pkt[n - 1] <= n)
+		n -= pkt[n - 1];
+	if (hdr >= n)
+		return 0;
+	*off = hdr;
+	*len = n - hdr;
+	return 1;
+}
+
+static uint32_t ao_be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+		((uint32_t)p[2] << 8) | p[3];
+}
+
 /* Reads one RTP packet if one comes within timeout_ms and feeds its Opus
- * payload to the decoder, concealing a few lost packets first.  Returns 1 if
- * a packet arrived (used or not), else 0. */
+ * payload to the decoder.  The stream follows the sender (SSRC) of its first
+ * packet; others are ignored, so a stray datagram or a second sender neither
+ * mixes in nor keeps the stream alive.  Returns 1 when a packet of the stream
+ * arrived, else 0. */
 static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 {
 	uint8_t pkt[AO_RTP_MAX_PACKET];
 	struct pollfd p = { .fd = src->sock, .events = POLLIN };
 	ssize_t n;
-	size_t hdr;
-	uint16_t seq, lost;
+	size_t off, len;
+	uint16_t seq;
+	int16_t ahead;
 
 	if (poll(&p, 1, timeout_ms) <= 0)
 		return 0;
-	n = recv(src->sock, pkt, sizeof(pkt), MSG_DONTWAIT);
-	if (n < 12 || (pkt[0] >> 6) != 2)
-		return n > 0;
-	hdr = 12u + 4u * (pkt[0] & 0x0Fu);
-	if (pkt[0] & 0x10u) {
-		if (hdr + 4u > (size_t)n)
-			return 1;
-		hdr += 4u + 4u * (((size_t)pkt[hdr + 2] << 8) | pkt[hdr + 3]);
-	}
-	if (pkt[0] & 0x20u)
-		n -= pkt[n - 1];
-	if ((ssize_t)hdr >= n)
-		return 1;
+	/* MSG_TRUNC: n is the real length, so a cut-off packet is dropped. */
+	n = recv(src->sock, pkt, sizeof(pkt), MSG_DONTWAIT | MSG_TRUNC);
+	if (n <= 0 || (size_t)n > sizeof(pkt) ||
+		!ao_rtp_payload(pkt, (size_t)n, &off, &len))
+		return 0;
+	if (src->have_seq && ao_be32(pkt + 8) != src->ssrc)
+		return 0;
 	seq = (uint16_t)((pkt[2] << 8) | pkt[3]);
-	lost = (uint16_t)(seq - src->seq - 1u);
+	ahead = (int16_t)(uint16_t)(seq - src->seq);
 	if (src->have_seq) {
-		if (lost >= 0x8000u)       /* late or repeated */
-			return 1;
-		if (lost <= AO_STREAM_CONCEAL)
-			while (lost--)
-				audio_opus_dec_push(src->opus, NULL, 0, -1);
+		if (ahead <= 0 && ahead > -AO_STREAM_REORDER)
+			return 1;          /* late or repeated: already played past */
+		if (ahead > 1 && ahead <= 1 + (int)AO_STREAM_CONCEAL) {
+			/* All but the last lost packet are concealed; the last is
+			 * rebuilt from this packet's FEC when it carries any. */
+			while (--ahead > 1)
+				audio_opus_dec_push(src->opus, NULL, 0, 0, -1);
+			audio_opus_dec_push(src->opus, pkt + off, len, 1, -1);
+		}
+		/* Anything further off is a sender that restarted its sequence:
+		 * pick it up from here rather than dropping it as late. */
 	}
+	src->ssrc = ao_be32(pkt + 8);
 	src->seq = seq;
 	src->have_seq = 1;
-	audio_opus_dec_push(src->opus, pkt + hdr, (size_t)n - hdr, -1);
+	audio_opus_dec_push(src->opus, pkt + off, len, 0, -1);
 	return 1;
 }
 
@@ -307,6 +361,7 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 	if (src->sock >= 0) {
 		size_t want = src->started ? n : AO_STREAM_PREBUFFER;
 		uint32_t quiet_ms = 0;
+		unsigned k;
 
 		while (!src->idle && audio_opus_dec_buffered(src->opus) < want &&
 			!ao_cancelled(out, generation)) {
@@ -315,14 +370,16 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 			else if ((quiet_ms += AO_STREAM_POLL_MS) >= AO_STREAM_IDLE_MS)
 				src->idle = 1;
 		}
-		/* Take in whatever else has queued: the decoder buffer drops the
-		 * oldest beyond its cap, which bounds the delay. */
-		while (ao_stream_receive(src, 0))
+		/* Take in what else has queued: the decoder buffer drops the
+		 * oldest beyond its cap, which bounds the delay.  Bounded, so a
+		 * flood cannot hold the thread away from cancel and quit. */
+		for (k = 0; k < AO_STREAM_DRAIN_MAX && ao_stream_receive(src, 0); k++)
 			;
 		src->started = 1;
 		got = audio_opus_dec_pull(src->opus, pcm, n);
 	} else if (src->opus) {
-		while (audio_opus_dec_buffered(src->opus) < n) {
+		while (audio_opus_dec_buffered(src->opus) < n &&
+			!ao_cancelled(out, generation)) {
 			const uint8_t *data;
 			size_t len;
 			int64_t end;
@@ -332,7 +389,7 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 				return -1;
 			if (rc == 0)
 				break;
-			audio_opus_dec_push(src->opus, data, len, end);
+			audio_opus_dec_push(src->opus, data, len, 0, end);
 		}
 		got = audio_opus_dec_pull(src->opus, pcm, n);
 	} else if (src->f) {
@@ -343,11 +400,12 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 	}
 	if (src->total && got > src->total - src->pos)
 		got = src->total - src->pos;
-	src->pos += (uint32_t)got;
+	src->pos += got;
 	return (long)got;
 }
 
-static void ao_play(AudioOut *out, const AudioOutRequest *req,
+/* Returns -1 when the clip did not start (the error is in out->error). */
+static int ao_play(AudioOut *out, const AudioOutRequest *req,
 	unsigned generation)
 {
 	int16_t pcm[AO_MAX_CHUNK];
@@ -364,7 +422,7 @@ static void ao_play(AudioOut *out, const AudioOutRequest *req,
 	if (err) {
 		ao_set_error(out, err);
 		ao_source_close(&src);
-		return;
+		return -1;
 	}
 	pthread_mutex_lock(&out->lock);
 	out->duration_ms = (uint32_t)((uint64_t)src.total * 1000u / src.rate);
@@ -386,45 +444,65 @@ static void ao_play(AudioOut *out, const AudioOutRequest *req,
 			break;
 		}
 		pthread_mutex_lock(&out->lock);
-		out->position_ms = (uint32_t)((uint64_t)src.pos * 1000u / src.rate);
+		out->position_ms = (uint32_t)(src.pos * 1000u / src.rate);
 		pthread_mutex_unlock(&out->lock);
 	}
 	audio_out_hw_close(out->hw_ctx, !ao_cancelled(out, generation));
 	ao_amp_set(out, 0);
 	ao_source_close(&src);
+	return 0;
 }
 
-/* Drops what has queued on the stream socket. */
+/* Drops what has queued on the stream socket, at most a socket buffer's
+ * worth, so a flood cannot keep the caller here. */
 static void ao_stream_flush(int sock)
 {
 	char byte;
+	unsigned k;
 
-	while (recv(sock, &byte, 1, MSG_DONTWAIT | MSG_TRUNC) >= 0)
+	for (k = 0; k < 1024u &&
+		recv(sock, &byte, 1, MSG_DONTWAIT | MSG_TRUNC) >= 0; k++)
 		;
 }
 
 /* Idle with a stream socket: wait for a request or a packet, 20 ms at a
  * time.  Returns 1 when a stream should start.  Called and returns with the
- * lock held. */
+ * lock held; the socket is only touched with it released. */
 static int ao_wait_stream(AudioOut *out, uint32_t *quiet_ms)
 {
 	struct pollfd p = { .fd = out->sock, .events = POLLIN };
-	int ready;
+	int rtp = 0;
 
 	pthread_mutex_unlock(&out->lock);
-	ready = poll(&p, 1, AO_STREAM_POLL_MS) > 0;
+	if (poll(&p, 1, AO_STREAM_POLL_MS) > 0) {
+		uint8_t head[AO_RTP_MAX_PACKET];
+		ssize_t n = recv(out->sock, head, sizeof(head),
+			MSG_DONTWAIT | MSG_PEEK | MSG_TRUNC);
+		size_t off, len;
+
+		/* Only an RTP packet starts a stream: a port scan or a stray
+		 * datagram does not open the device and the amplifier. */
+		rtp = n > 0 && (size_t)n <= sizeof(head) &&
+			ao_rtp_payload(head, (size_t)n, &off, &len);
+		if (!rtp)
+			(void)recv(out->sock, head, 1, MSG_DONTWAIT | MSG_TRUNC);
+	}
 	pthread_mutex_lock(&out->lock);
-	if (!ready) {
-		*quiet_ms += AO_STREAM_POLL_MS;
-		if (*quiet_ms >= AO_STREAM_IDLE_MS)
+	if (!rtp) {
+		if (*quiet_ms < AO_STREAM_IDLE_MS)
+			*quiet_ms += AO_STREAM_POLL_MS;
+		else
 			out->stream_muted = 0;
 		return 0;
 	}
 	*quiet_ms = 0;
 	if (!out->stream_muted)
 		return 1;
-	/* Stopped: let the stream run into the void until it pauses. */
+	/* Stopped, or the stream could not open: let it run into the void
+	 * until it pauses. */
+	pthread_mutex_unlock(&out->lock);
 	ao_stream_flush(out->sock);
+	pthread_mutex_lock(&out->lock);
 	return 0;
 }
 
@@ -437,7 +515,7 @@ static void *ao_thread(void *arg)
 	for (;;) {
 		AudioOutRequest req;
 		unsigned generation;
-		int stream = 0;
+		int stream = 0, failed;
 
 		while (!out->pending && !out->quit && !stream) {
 			if (out->sock < 0)
@@ -468,11 +546,15 @@ static void *ao_thread(void *arg)
 			snprintf(out->source, sizeof(out->source), "tone %u Hz",
 				req.tone_hz);
 		pthread_mutex_unlock(&out->lock);
-		ao_play(out, &req, generation);
+		failed = ao_play(out, &req, generation) != 0;
 		/* Packets that queued up while a clip played are stale. */
 		if (!req.stream && out->sock >= 0)
 			ao_stream_flush(out->sock);
 		pthread_mutex_lock(&out->lock);
+		/* A stream that cannot play would otherwise be retried on every
+		 * packet: give up on it until it pauses. */
+		if (req.stream && failed)
+			out->stream_muted = 1;
 		out->playing = 0;
 		out->clips++;
 		quiet_ms = 0;
@@ -492,8 +574,10 @@ static int ao_query_uint(const HttpRequest *req, const char *key,
 	*value = fallback;
 	if (httpd_query_param(req, key, text, sizeof(text)) != 0)
 		return 0;
+	if (text[0] < '0' || text[0] > '9' || strlen(text) >= sizeof(text) - 1)
+		return -1;
 	parsed = strtoul(text, &end, 10);
-	if (end == text || *end || parsed > 0xFFFFFFFFul)
+	if (*end || parsed > 0xFFFFFFFFul)
 		return -1;
 	*value = (uint32_t)parsed;
 	return 0;
@@ -555,6 +639,10 @@ static int ao_handle_play(int fd, const HttpRequest *req, void *ctx)
 			&volume) != 0)
 		err = "tone, ms and volume must be numbers";
 	(void)httpd_query_param(req, "file", file, sizeof(file));
+	/* A value that fills the buffer was cut short: refuse it rather than
+	 * open a shorter path. */
+	if (!err && strlen(file) >= sizeof(file) - 1)
+		err = "file path is too long";
 	if (!err)
 		err = audio_out_play(out, file, tone_hz, tone_ms, (int)volume);
 	if (err)
@@ -602,8 +690,15 @@ static void ao_stream_listen(AudioOut *out, uint16_t port)
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 
 	if (fd >= 0 && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+		const char *err = NULL;
+
 		out->sock = fd;
 		out->port = port;
+		/* Say so now, not on every packet, if the stream cannot play. */
+		audio_opus_dec_close(audio_opus_dec_open(0, 0, &err));
+		if (err)
+			fprintf(stderr, "WARNING: audio out: %s; the RTP stream on "
+				"UDP port %u will not play\n", err, (unsigned)port);
 		return;
 	}
 	fprintf(stderr, "WARNING: audio out: cannot listen on UDP port %u; "

@@ -37,11 +37,11 @@ resolved at link time; there is no function-pointer table.
 | File | Holds | Lines |
 |---|---|---|
 | `include/audio_out.h` | public calls, and the three hooks a SoC implements | 82 |
-| `src/audio_out.c` | sources (tone, WAV, Ogg Opus, RTP stream), playback thread, amplifier pin, routes | 679 |
-| `src/ogg_opus.c` + `include/ogg_opus.h` | Ogg Opus demuxer; no libopus | 205 |
-| `src/audio_opus_dec.c` + `include/audio_opus_dec.h` | Opus decoder (libopus via `dlopen`) and the sample buffer | 182 |
+| `src/audio_out.c` | sources (tone, WAV, Ogg Opus, RTP stream), playback thread, amplifier pin, routes | 774 |
+| `src/ogg_opus.c` + `include/ogg_opus.h` | Ogg Opus demuxer; no libopus | 203 |
+| `src/audio_opus_dec.c` + `include/audio_opus_dec.h` | Opus decoder (libopus via `dlopen`) and the sample buffer | 188 |
 | `src/cv610_audio_out.c` | the three hooks on `ss_mpi_ao_*` | 156 |
-| `tests/test_audio_out.c` | host test with fake hooks | 410 |
+| `tests/test_audio_out.c` | host test with fake hooks | 486 |
 | `tests/test_ogg_opus.c` + `.h` | demuxer and decoder tests, Opus fixtures | 352 |
 
 The hooks (all PCM is mono, 16-bit, native endian):
@@ -128,7 +128,8 @@ plain C calls, for code inside waybeam that wants to make a sound.
 - **Handlers never block.** A handler checks its arguments (for a file: the WAV
   header, so a bad file is refused in the reply), hands the clip to the
   playback thread and returns.
-- **Files are streamed**, 20 ms at a time.
+- **Files are streamed**, 20 ms at a time. Only regular files are opened,
+  non-blocking, so a FIFO or a device path cannot stall the HTTP handler.
 - **The output device is opened per clip** and closed once the clip has drained.
 - **Amplifier pin**: `/sys/class/gpio`, switched to its active level before the
   first sample and back after the last. The direction is written as `high` or
@@ -183,11 +184,23 @@ Both are SoC-neutral and reach the device through the same three hooks at
     pauses for 500 ms, so `stop` always silences the speaker.
   - **Jitter:** 60 ms is buffered before the first sample. After that the
     device's own queue (8 frames, 160 ms) smooths what remains.
-  - **Loss:** a gap of up to 5 sequence numbers is concealed by the decoder
-    (`opus_decode` with no data); a longer gap is skipped. Late and repeated
-    packets are dropped.
+  - **Sender:** only RTP version 2 with a dynamic payload type counts; the
+    stream locks to the SSRC of its first packet, so a stray datagram or a
+    second sender neither mixes in nor keeps the stream alive. A sequence
+    jump beyond 5 ahead or 64 back is taken as a restarted sender and
+    followed, not dropped as late (which would have muted it for minutes).
+  - **Loss:** a gap of up to 5 packets is covered: the last lost packet is
+    rebuilt from the next one's in-band FEC (libopus conceals when there is
+    none), the others concealed (`opus_decode` with no data). A longer gap
+    is skipped. Late and repeated packets are dropped.
+  - **A stream that cannot play** (no decoder, device refuses) sets `error`
+    and is muted until it pauses, so it is not retried on every packet.
+  - **Bounded work:** each read takes in at most 64 queued packets and a
+    flush drops at most 1024, and the socket is never read under the lock,
+    so a flood can neither stall the API nor hold up `stop`.
   - **Delay:** whatever has queued is decoded on every read, and the buffer
-    keeps only the newest 120 ms. A sender running faster than the camera's
+    keeps only the newest 120 ms; with the device's 160 ms queue the delay on
+    the camera is at most about 280 ms. A sender running faster than the camera's
     DAC clock, or one that bursts, loses its oldest samples rather than
     building up delay. A sender must therefore send in real time: ffmpeg
     reading a generated source sent about 0.5 s at once at the start, and
@@ -242,7 +255,21 @@ hooks, and against ffmpeg for sample counts). On the camera:
    grep opus_decode`. The vendor build may carry the encoder only.
 2. **CPU** of decoding mono 48 kHz Opus alongside the encoder and video.
 3. **The stream over Wi-Fi**: delay end to end, how often 60 ms of prebuffer
-   runs dry, and how loss concealment sounds.
+   runs dry, and how loss concealment and FEC sound.
+
+Known limits of the stream, left for later:
+
+- **Echo:** capture keeps running during talkback, so the operator hears
+  themselves back. Muting or ducking the microphone while the stream plays
+  would need a change in `cv610_audio.c`; real echo cancellation (AI VQE on
+  CV610, `MI_AI_SetVqeAttr` on SigmaStar) needs the output device kept open
+  while the stream is armed, not opened per clip.
+- **Stream volume** is restart-only (`audio.speakerVolume`).
+- **`stop` against a sender that never pauses** (no DTX) mutes it for good;
+  the sender has to pause for 500 ms.
+- **Idle wakeups:** with `speakerPort` set the thread polls every 20 ms.
+- **`file=`** takes any regular file; a clip directory like `record.dir`'s
+  plain-filename rule would narrow it.
 
 The WAV and tone path, measured earlier:
 

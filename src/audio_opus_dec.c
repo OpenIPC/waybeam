@@ -72,11 +72,14 @@ AudioOpusDec *audio_opus_dec_open(int16_t gain_q8, uint32_t pre_skip,
 }
 
 void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
-	int64_t end_granule)
+	int fec, int64_t end_granule)
 {
 	int64_t first = d->decoded;
 	size_t keep = d->tail - d->head, skip = 0;
 	int n;
+
+	if (data && len == 0)    /* an empty packet carries nothing */
+		return;
 
 	if (keep > OPUS_BUF_SAMPLES - OPUS_MAX_FRAME) {
 		d->head += keep - (OPUS_BUF_SAMPLES - OPUS_MAX_FRAME);
@@ -85,11 +88,12 @@ void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 	memmove(d->buf, d->buf + d->head, keep * sizeof(d->buf[0]));
 	d->head = 0;
 	d->tail = keep;
+	/* A lost packet, concealed or rebuilt, is as long as the last one. */
 	n = d->decode(d->dec, data, data ? (int32_t)len : 0, d->buf + d->tail,
-		data ? (int)OPUS_MAX_FRAME : d->last_frame, 0);
+		data && !fec ? (int)OPUS_MAX_FRAME : d->last_frame, fec);
 	if (n <= 0)
 		return;
-	if (data)
+	if (data && !fec)
 		d->last_frame = n;
 	d->decoded += n;
 	if (end_granule >= 0 && d->decoded > end_granule) {

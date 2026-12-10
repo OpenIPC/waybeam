@@ -9,16 +9,19 @@
 #include <netinet/in.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Fake SoC hooks: count what the neutral code asks the device to do. */
 static int g_opens, g_closes, g_last_drain, g_open_fails, g_write_sleep_us;
+static int g_open_attempts;
 static uint32_t g_rate, g_samples;
 static int g_volume;
 
 int audio_out_hw_open(void *hw_ctx, uint32_t sample_rate, int volume_pct)
 {
 	(void)hw_ctx;
+	__atomic_add_fetch(&g_open_attempts, 1, __ATOMIC_RELEASE);
 	if (g_open_fails)
 		return -1;
 	g_rate = sample_rate;
@@ -229,6 +232,10 @@ static int test_playback(void)
 		fclose(f);
 	CHECK("refuses_stereo_file", audio_out_play(out, wav, 0, 0, 80) != NULL);
 	unlink(wav);
+	/* A FIFO would block the HTTP handler in open() or read(). */
+	CHECK("fifo_made", mkfifo(wav, 0600) == 0);
+	CHECK("refuses_fifo", audio_out_play(out, wav, 0, 0, 80) != NULL);
+	unlink(wav);
 
 	/* A new clip replaces a long one; stop cuts one off. */
 	g_write_sleep_us = 2000;
@@ -253,8 +260,16 @@ static int test_playback(void)
 	CHECK("open_failure_writes_nothing", g_samples == 0 && g_closes == 5);
 	g_open_fails = 0;
 
-	/* Stopping in the middle of a clip must not hang. */
-	(void)audio_out_play(out, NULL, 440, 60000, 80);
+	/* Stopping in the middle of a clip must not hang.  Wait until the
+	 * thread has the clip, or quit would drop it unplayed. */
+	{
+		int opened = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+
+		(void)audio_out_play(out, NULL, 440, 60000, 80);
+		for (int k = 0; k < 400 &&
+			__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opened; k++)
+			usleep(5000);
+	}
 	usleep(50000);
 	audio_out_stop(out);
 	CHECK("stop_mid_clip", g_closes == 6);
@@ -294,8 +309,12 @@ static int test_opus_file(void)
 
 #define TEST_STREAM_PORT 47123
 
-/* Sends packets [from, to) of pkt as an RTP stream, 20 ms apart.  `skip` is
- * a sequence number that is not sent (-1: none). */
+static uint32_t g_rtp_ssrc = 0x11111111u;
+static uint16_t g_rtp_seq_base;
+
+/* Sends packets [from, to) of pkt as an RTP stream, 20 ms apart, from SSRC
+ * g_rtp_ssrc with sequence numbers g_rtp_seq_base + i.  `skip` is a packet
+ * that is not sent (-1: none). */
 static void send_rtp(int fd, uint8_t (*pkt)[400], const int *len, int from,
 	int to, int skip)
 {
@@ -310,8 +329,12 @@ static void send_rtp(int fd, uint8_t (*pkt)[400], const int *len, int from,
 			memset(buf, 0, 12);
 			buf[0] = 0x80;
 			buf[1] = 96;
-			buf[2] = (uint8_t)(i >> 8);
-			buf[3] = (uint8_t)i;
+			buf[2] = (uint8_t)((g_rtp_seq_base + i) >> 8);
+			buf[3] = (uint8_t)(g_rtp_seq_base + i);
+			buf[8] = (uint8_t)(g_rtp_ssrc >> 24);
+			buf[9] = (uint8_t)(g_rtp_ssrc >> 16);
+			buf[10] = (uint8_t)(g_rtp_ssrc >> 8);
+			buf[11] = (uint8_t)g_rtp_ssrc;
 			memcpy(buf + 12, pkt[i % 50], (size_t)len[i % 50]);
 			(void)sendto(fd, buf, 12u + (size_t)len[i % 50], 0,
 				(struct sockaddr *)&to_addr, sizeof(to_addr));
@@ -383,6 +406,59 @@ static int test_stream(void)
 	usleep(700000);
 	send_rtp(fd, pkt, len, 300, 310, -1);
 	CHECK("stream_back_after_pause", wait_opens(opens + 1));
+	usleep(700000);
+
+	/* The sender restarts with a new SSRC and a sequence half the range
+	 * away, within the idle timeout: the old stream ends and the new one
+	 * plays, instead of every packet being dropped as late. */
+	closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
+	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	send_rtp(fd, pkt, len, 400, 420, -1);
+	g_rtp_ssrc = 0x22222222u;
+	g_rtp_seq_base = 0x8000u;
+	g_samples = 0;
+	send_rtp(fd, pkt, len, 0, 60, -1);
+	CHECK("sender_restart_plays", wait_opens(opens + 2) &&
+		wait_closes(closes + 2) && g_samples > 30u * 960u);
+
+	/* Same sender, sequence jumping far ahead: picked up, not dropped. */
+	usleep(700000);
+	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	g_samples = 0;
+	send_rtp(fd, pkt, len, 0, 20, -1);
+	g_rtp_seq_base = 0x1000u;
+	send_rtp(fd, pkt, len, 0, 30, -1);
+	CHECK("sequence_jump_resyncs", wait_closes(closes + 3) &&
+		__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens + 1 &&
+		g_samples > 40u * 960u);
+
+	/* A stream that cannot open is tried once, not once per packet. */
+	usleep(700000);
+	__atomic_store_n(&g_open_attempts, 0, __ATOMIC_RELEASE);
+	g_open_fails = 1;
+	send_rtp(fd, pkt, len, 500, 520, -1);
+	g_open_fails = 0;
+	CHECK("failed_stream_not_retried_per_packet",
+		__atomic_load_n(&g_open_attempts, __ATOMIC_ACQUIRE) == 1);
+	usleep(700000);
+
+	/* Datagrams that are not RTP do not open the device. */
+	{
+		struct sockaddr_in to_addr = { .sin_family = AF_INET,
+			.sin_port = htons(TEST_STREAM_PORT),
+			.sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+		int k;
+
+		opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+		for (k = 0; k < 20; k++) {
+			(void)sendto(fd, "hello, not rtp", 14, 0,
+				(struct sockaddr *)&to_addr, sizeof(to_addr));
+			usleep(10000);
+		}
+		usleep(100000);
+		CHECK("stray_datagrams_ignored",
+			__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens);
+	}
 
 	audio_out_stop(out);
 	close(fd);

@@ -263,7 +263,7 @@ static int decode_file(const char *path, long *samples, double *rms)
 		return -1;
 	}
 	while (ogg_opus_next(o, &data, &len, &end) == 1) {
-		audio_opus_dec_push(d, data, len, end);
+		audio_opus_dec_push(d, data, len, 0, end);
 		while ((n = audio_opus_dec_pull(d, pcm, 960)) > 0) {
 			for (i = 0; i < n; i++)
 				sum += (double)pcm[i] * pcm[i];
@@ -305,15 +305,15 @@ static int test_decode(void)
 	if (!d)
 		return failures;
 	(void)test_opus_encode_tone(1, 20, pkt, len);
-	audio_opus_dec_push(d, pkt[0], (size_t)len[0], -1);
+	audio_opus_dec_push(d, pkt[0], (size_t)len[0], 0, -1);
 	CHECK("opus_one_packet", audio_opus_dec_buffered(d) == 960);
-	audio_opus_dec_push(d, NULL, 0, -1);
+	audio_opus_dec_push(d, NULL, 0, 0, -1);
 	CHECK("opus_conceal_one", audio_opus_dec_buffered(d) == 1920);
-	audio_opus_dec_push(d, (const uint8_t *)"\xff\xff\xff", 3, -1);
+	audio_opus_dec_push(d, (const uint8_t *)"\xff\xff\xff", 3, 0, -1);
 	CHECK("opus_bad_packet_adds_nothing", audio_opus_dec_buffered(d) == 1920);
 	/* Never pulled: the buffer keeps the newest 120 ms plus one packet. */
 	for (i = 1; i < 20; i++)
-		audio_opus_dec_push(d, pkt[i], (size_t)len[i], -1);
+		audio_opus_dec_push(d, pkt[i], (size_t)len[i], 0, -1);
 	CHECK("opus_delay_capped", audio_opus_dec_buffered(d) <= 5760 + 960);
 	audio_opus_dec_close(d);
 	audio_opus_dec_close(NULL);
