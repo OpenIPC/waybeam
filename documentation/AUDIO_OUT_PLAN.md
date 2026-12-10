@@ -3,8 +3,10 @@
 Status: **implemented, device-tested and heard on a Hi3516CV610 + IMX335
 camera.** Everything the SDK and the kernel report was measured without a
 speaker; a speaker was attached afterwards and tones and a voice clip were
-heard clean. No microphone was attached at any point. The open items are listed
-under "Still to verify".
+heard clean. No microphone was attached at any point. Opus files, the RTP
+stream and the `CV610_AUDIO_OUT=1` loader path were then measured on a
+Hi3516CV610 + IMX662 board with no speaker, so none of that was heard. The open
+items are listed under "Still to verify".
 
 First target is the CV610. The design is meant to be reused unchanged for
 Star6E and Star6C.
@@ -182,17 +184,31 @@ Both are SoC-neutral and reach the device through the same three hooks at
     queued up during the clip are dropped when it ends, and the stream
     carries on from the live packets. `stop` mutes a running stream until it
     pauses for 500 ms, so `stop` always silences the speaker.
-  - **Jitter:** 60 ms is buffered before the first sample. After that the
-    device's own queue (8 frames, 160 ms) smooths what remains.
+  - **Jitter:** 60 ms is buffered before the first sample, and that 60 ms
+    (less the 10 ms margin below) is the slack: decoded audio goes to the
+    device as soon as it is there, so the device's 160 ms queue is not
+    filled. A packet later than the slack is covered by concealment (Loss).
   - **Sender:** only RTP version 2 with a dynamic payload type counts; the
     stream locks to the SSRC of its first packet, so a stray datagram or a
     second sender neither mixes in nor keeps the stream alive. A sequence
-    jump beyond 5 ahead or 64 back is taken as a restarted sender and
-    followed, not dropped as late (which would have muted it for minutes).
+    jump of more than 6 ahead (5 lost) or 64 back is taken as a restarted
+    sender and followed, not dropped as late (which would have muted it for
+    minutes).
   - **Loss:** a gap of up to 5 packets is covered: the last lost packet is
     rebuilt from the next one's in-band FEC (libopus conceals when there is
     none), the others concealed (`opus_decode` with no data). A longer gap
-    is skipped. Late and repeated packets are dropped.
+    is skipped. Late and repeated packets are dropped. The concealment runs
+    on the device's clock: the thread keeps track of when the device will
+    have played everything written to it, and a packet still missing 10 ms
+    before then is concealed at once, up to 5 in a row; after that the
+    thread waits for a packet or the 500 ms end. The sequence number does
+    not move for it. A packet that was lost is skipped when the one after it
+    arrives (no second concealment); one that was only late still plays, and
+    the delay grows by what was concealed for it, within the 120 ms cap
+    (Delay). So a burst does not empty the device, and a delay spike costs
+    delay rather than leaving the stream with no slack. (Before this a gap
+    was seen only when the packet after it arrived, and a burst of 3 or more
+    ran the channel dry; measured below.)
   - **A stream that cannot play** (no decoder, device refuses) sets `error`
     and is muted until it pauses, so it is not retried on every packet.
   - **Bounded work:** each read takes in at most 64 queued packets and a
@@ -206,7 +222,9 @@ Both are SoC-neutral and reach the device through the same three hooks at
     reading a generated source sent about 0.5 s at once at the start, and
     that burst was cut. A whole recording should go through `play?file=`.
   - **End:** 500 ms without a packet ends the stream; the device drains and
-    closes and the amplifier pin goes back to idle.
+    closes and the amplifier pin goes back to idle. The end cannot be told
+    from a burst, so up to 100 ms of concealment (5 packets, fading) plays
+    after the last packet first.
 
 ## Who owns the audio module (CV610)
 
@@ -246,16 +264,82 @@ Seen on the way, not caused by this change: after a `kill -9` with capture on,
 the existing capture pre-clean and the later teardown each log a kernel warning
 in `open_aenc` (`aenc_notify`: "Trying to vfree() bad address").
 
+### Opus, the stream and the loader (2026-12-10)
+
+Hi3516CV610 + IMX662 board, MPP V1.0.2.0 B051, modules loaded by
+`load-cv610-online` with `CV610_AUDIO=1` and `CV610_AUDIO_OUT=1`, 1280x720@50
+H.265 at 4000 kbit/s, video and microphone RTP to a PC over wired Ethernet,
+`speakerGpio` -1. Nothing below was heard: at first nothing was attached to
+the board's audio pins, and the speaker attached later stayed silent (see "The
+IMX662 board's audio out" below). Packet loss was simulated by a relay on the
+PC that dropped and held back packets; there was no Wi-Fi in the path.
+
+| Question | Result |
+|---|---|
+| Does the firmware's libopus decode? | Yes. `/usr/lib/libopus.so` (no SONAME, needs only `libc.so`) exports `opus_decoder_create`, `opus_decoder_ctl`, `opus_decode` and `opus_decoder_destroy` (`nm -D` on a copy; the camera has no `nm`). The camera's copy differs from the firmware package's, which exports them too. |
+| `CV610_AUDIO_OUT=1` loader path | Two cold boots: `open_ao` loaded with `open_aio`, `open_ai`, `open_aenc` and `open_acodec`, and the daemon logged the speaker ready with the stream on its port. |
+| Opus file | A 6.0 s clip: `position_ms` tracked real time and stopped at 6000, `clips` went up by one, `duration_ms` 0 as documented. `/proc/umap/ao`: device 0, inner codec, I2S master, 48 kHz, 960 points, frame time 19.99..20.01 ms, `buf_empty_cnt` 0. |
+| CPU | The daemon's threads (`schedstat`, 5 s windows): 1.85..2.03 s without a clip, 2.22..2.31 s while an Opus file plays. Decoding costs about 0.3 s in 5 s, 6..7 % of one of the two cores. |
+| Clean stream (15 s) | Played to the end; device `buf_empty_cnt` 0; the channel's own `buf_empty` count read 2 from the open and did not move. The stream ended about 0.5 s after the sender stopped. |
+| Microphone during talkback | A 15 s stream: 1100 microphone packets, 0 lost, worst spacing 24.0 ms (20.9 ms without playback); video 0 lost. During the Opus file: 601 packets, 0 lost. |
+| Loss | Device `buf_empty_cnt` stayed 0 and no stream ended early. The channel `buf_empty` count, over 10 s: 10 % single losses 0; 10 % in bursts of 3, 9; bursts of 5, 5; 25 % in bursts of 6, 106; 13 % in bursts of 15, 37. Each stream end adds another 10..12 while the 500 ms timeout runs. After the prebuffer each read waits for one 20 ms frame, and a gap is seen only when the packet after it arrives, so the channel runs dry during the gap and the concealed packets arrive late. Whether that is audible was not checked. |
+| A clip cutting in | A 1.5 s tone during the stream took over; the stream was back about 0.2 s after the tone ended. |
+| `stop` against the stream | Muted it. ffmpeg (no DTX) stayed muted until it quit, as documented; the next stream after the pause played. |
+| Sender restart | After a 1.5 s pause: a new stream, plays. Back to back (a new SSRC, about 0.3 s of ffmpeg start-up between them): the new sender played within 0.5 s. |
+| `kill -9` mid-clip, capture on | As on the IMX335 board: the channel stays enabled, a plain start plays, twice in a row. The `open_aenc` `vfree()` warning above appeared again. |
+| `kill -9` mid-clip, capture off | The next start logged `audio out pre-clean: set_pub_attr=0x0`; two clips in a row played; no kernel message. |
+| Capture off | Tone, tone at volume 30, Opus file and stream all play. On a fresh boot `i2s1_fs` read `(null)` before the first clip and 48 kHz during it. |
+| The sender command | `-fec 1 -packet_loss 10` does not work: ffmpeg's RTP muxer has an `-fec` option of its own, takes the `1`, and refuses to open ("Unsupported FEC protocol 1"). `-fec:a 1 -packet_loss:a 10` sends it to the encoder. |
+| Kernel warnings on a respawn | Every encoder respawn (an API `set` of a restart-only field) logs two warnings, `aenc_notify` in `open_aenc` ("Trying to vfree() bad address") and `free_contig_range` from `rgn_exit` in `open_rgn`. The released 0.96.13 build, respawned through `/api/v1/restart` on the same board, logs the same two, so they are not from this change. |
+
+Concealment on the device's clock, against a control build of the same
+source with it switched off, the same relay with the same random seed, 12 s
+of an ffmpeg Opus stream each. Underruns are the AO channel's `buf_empty`
+count (it reads 2 from the open); position is where playback was at the end.
+
+| Loss | Underruns, with / without | Position, with / without |
+|---|---|---|
+| none | 0 / 0 | 11.34 / 11.34 s |
+| 10 %, single packets | 0 / 0 | 11.32 / 11.34 s |
+| 10 %, bursts of 3 | 0 / 9 | 11.34 / 11.16 s |
+| 25 %, bursts of 6 (past the 5 concealed) | 20 / 141 | 10.82 / 8.36 s |
+| 100 ms hold every 2 s | 0 / 0 | 11.36 / 11.34 s |
+| 5 % in pairs, 60 ms hold every 1 s | 0 / 0 | 11.36 / 11.32 s |
+
+#### The IMX662 board's audio out
+
+The board's 5-pin "function interface" carries Audio In, Audio Out, GND,
+reset/alarm out and alarm in. A speaker on Audio Out and GND stayed silent,
+and so did an active device in its place, at every volume from 10 to 100 %,
+with the amplifier pin off and on. What was checked on the SoC side:
+
+- `/proc/umap/acodec` during a tone: powered up, DAC not muted, DAC volume
+  0, 48 kHz; the codec's output volume (`OT_ACODEC_GET_OUTPUT_VOLUME`) 0 dB.
+  The AO channel was enabled and the clip ran to its end.
+- The amplifier pin. HiSilicon's reference `sys_config` (`amp_unmute_pin_mux`)
+  muxes GPIO1_4 (GPIO 12) as a GPIO and drives it high at boot; the
+  vendor's own `sys_config.ko` from the board's original firmware does the
+  same, and the vendor application drives no other audio pin (its GPIO code
+  covers IR-cut, IR control, alarm in and out, and reset only). On this board
+  that makes `speakerGpio` 12 with `speakerGpioInverted` false (active
+  high), the opposite of the TipoMan; the pad read as a GPIO (`0x1200`) and
+  the pin was high for every clip.
+
+So the SoC is set up the way the vendor firmware sets it up and the cause
+is on the board side (wiring, pin numbering, or how Audio Out is fed); not
+resolved.
+
 ## Still to verify
 
-Opus, both files and the stream, has only run on the host (against fake
-hooks, and against ffmpeg for sample counts). On the camera:
+Opus, both files and the stream, played on a board where nothing was heard
+(above). Still open, and needing the TipoMan board or a working Audio Out:
 
-1. **libopus on the firmware has the decoder.** `nm -D /usr/lib/libopus.so |
-   grep opus_decode`. The vendor build may carry the encoder only.
-2. **CPU** of decoding mono 48 kHz Opus alongside the encoder and video.
-3. **The stream over Wi-Fi**: delay end to end, how often 60 ms of prebuffer
-   runs dry, and how loss concealment and FEC sound.
+1. **Delay end to end** of the stream, from the sender's microphone to the
+   speaker. The 280 ms upper bound above is reasoned, not measured.
+2. **How loss sounds**, over a real Wi-Fi link: concealment, FEC, and the
+   concealment on the device's clock added after the loss table above.
+3. **Why the IMX662 board's Audio Out stays silent** with the SoC set up as
+   the vendor firmware sets it up (above).
 
 Known limits of the stream, left for later:
 
@@ -284,9 +368,9 @@ The WAV and tone path, measured earlier:
 4. **Speaker load.** The impedance the board's amplifier expects is not known.
    The listening test went from 5 % to 70 % volume with no reset and no kernel
    message; 100 % was not tried.
-5. **The loader change.** The test camera loads its modules with the OpenIPC
-   stock script, which already loads `open_ao`. `CV610_AUDIO_OUT=1` in
-   `load-cv610-online` has only passed a shell syntax check.
+
+The loader change (`CV610_AUDIO_OUT=1` in `load-cv610-online`) is no longer
+open: it was measured on the IMX662 board.
 
 ## Tests
 
