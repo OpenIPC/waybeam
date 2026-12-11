@@ -8,9 +8,11 @@ CV610 follow-ups to speaker playback.
   codec's sample rate with a single ioctl. The acodec module powers the
   codec up in a kernel thread after it loads, and until that finishes the
   ioctl fails with `EPERM`, so a first clip played that early failed with
-  "output device did not open". Playback now uses capture's retry (up to
-  2 s in 100 ms steps), shared as `cv610_acodec_set_rate_48k()`. It runs
-  on the playback thread, not the HTTP thread.
+  "output device did not open". Playback now uses capture's retry (20
+  tries, 100 ms apart), shared as `cv610_acodec_set_rate_48k()`. It runs
+  on the playback thread, not the HTTP thread. The retry no longer sleeps
+  after its last try, and its error names the real cause: "codec never
+  powered up" only after `EPERM`, with the errno of the failed ioctl.
 - **Keyframe check per frame:** `cv610_frame_is_idr()` scanned the whole
   access unit of every frame that is not an IDR, which under intra refresh
   is every frame. It now stops at the first slice, since all slices of a

@@ -157,6 +157,7 @@ static int cv610_ai_enable(Cv610AudioState *state)
 int cv610_acodec_set_rate_48k(int acodec_fd)
 {
 	td_u32 fs = OT_ACODEC_FS_48000;
+	int err = 0;
 	int i;
 
 	for (i = 0; i < CV610_ACODEC_POWERUP_TRIES; ++i) {
@@ -166,12 +167,13 @@ int cv610_acodec_set_rate_48k(int acodec_fd)
 					i * (CV610_ACODEC_POWERUP_STEP_US / 1000));
 			return 0;
 		}
-		if (errno != EPERM)
+		err = errno;
+		if (err != EPERM || i + 1 == CV610_ACODEC_POWERUP_TRIES)
 			break;
 		usleep(CV610_ACODEC_POWERUP_STEP_US);
 	}
-	fprintf(stderr, "ERROR: ACODEC set-fs: %s (codec never powered up)\n",
-		strerror(errno));
+	fprintf(stderr, "ERROR: ACODEC set-fs: %s%s\n", strerror(err),
+		err == EPERM ? " (codec never powered up)" : "");
 	return -1;
 }
 
