@@ -10,8 +10,8 @@ again.
   whole param when that lies above the I-frame QP ceiling, which follows
   `maxQp`. So after any IDR, a `maxQp` below the seed failed with
   `internal_error` and the old bounds stayed.
-- **Fix:** applying the QP bounds resets the start QP to -1, the SDK
-  default. The next IDR request seeds it again, inside the new bounds.
+- **Fix:** applying the QP bounds clamps a seeded start QP into the new
+  I-frame range.
 - **Measured on CV610** (IMX662, 720p50 `sweep`): IDR (seed 32-33), then
   `maxQp` 20, IDR, then 15. 0.96.13 refuses both writes; this build and
   0.96.10 accept both, and the IDR between them seeds 20.
