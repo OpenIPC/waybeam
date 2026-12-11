@@ -499,6 +499,15 @@ static int cv610_apply_qp_bounds_locked(uint32_t min_qp, uint32_t max_qp)
 		return -1;
 	}
 
+	/* Fit a start QP an IDR request seeded (-1 = none) into the new I range:
+	 * the driver refuses the whole param when it lies outside. */
+	if (param.first_frame_start_qp >= 0) {
+		if (param.first_frame_start_qp > (td_s32)param.h265_cbr_param.max_i_qp)
+			param.first_frame_start_qp = (td_s32)param.h265_cbr_param.max_i_qp;
+		if (param.first_frame_start_qp < (td_s32)param.h265_cbr_param.min_i_qp)
+			param.first_frame_start_qp = (td_s32)param.h265_cbr_param.min_i_qp;
+	}
+
 	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &param);
 	if (ret != TD_SUCCESS) {
 		fprintf(stderr, "ERROR: ss_mpi_venc_set_rc_param=0x%x\n",
