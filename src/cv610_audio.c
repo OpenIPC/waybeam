@@ -154,13 +154,13 @@ static int cv610_ai_enable(Cv610AudioState *state)
 	return 0;
 }
 
-static int cv610_acodec_wait_for_power(Cv610AudioState *state)
+int cv610_acodec_set_rate_48k(int acodec_fd)
 {
 	td_u32 fs = OT_ACODEC_FS_48000;
 	int i;
 
 	for (i = 0; i < CV610_ACODEC_POWERUP_TRIES; ++i) {
-		if (ioctl(state->acodec_fd, OT_ACODEC_SET_I2S1_FS, &fs) == 0) {
+		if (ioctl(acodec_fd, OT_ACODEC_SET_I2S1_FS, &fs) == 0) {
 			if (i > 0)
 				printf("> CV610 ACODEC powered up after %d ms\n",
 					i * (CV610_ACODEC_POWERUP_STEP_US / 1000));
@@ -179,7 +179,7 @@ static int cv610_acodec_configure(Cv610AudioState *state, int muted)
 {
 	td_u32 gain = muted ? 0u : CV610_AUDIO_MIC_GAIN;
 
-	if (cv610_acodec_wait_for_power(state) != 0 ||
+	if (cv610_acodec_set_rate_48k(state->acodec_fd) != 0 ||
 		cv610_acodec_apply(state->acodec_fd, "set-mixer",
 			OT_ACODEC_SET_MIXER_MIC, OT_ACODEC_MIXER_IN0) != 0 ||
 		cv610_acodec_apply(state->acodec_fd, "boost-l",

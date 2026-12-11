@@ -8,14 +8,13 @@
  * this process holds the module, so each clip brings it up and takes it down. */
 
 #include "audio_out.h"
+#include "cv610_audio.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
-#include "ot_acodec.h"
 #include "ot_common.h"
 #include "ot_common_aio.h"
 #include "ss_mpi_audio.h"
@@ -42,19 +41,22 @@ static int g_ao_owns_module;   /* this file did ss_mpi_audio_init() */
 
 /* The AO device does not configure the codec.  Capture sets the codec's sample
  * rate when it runs; without capture nobody has, and /proc/umap/acodec shows
- * i2s1_fs unset while the device plays.  No soft reset here: the DAC defaults
- * (0 dB, unmuted, powered) are what playback wants. */
+ * i2s1_fs unset while the device plays.  The codec may still be powering up
+ * if the first clip comes right after boot, so this waits as capture does.
+ * No soft reset here: the DAC defaults (0 dB, unmuted, powered) are what
+ * playback wants. */
 static int cv610_ao_codec_rate(void)
 {
-	td_u32 fs = OT_ACODEC_FS_48000;
 	int fd = open("/dev/acodec", O_RDWR | O_CLOEXEC);
-	int ret = fd < 0 ? -1 : ioctl(fd, OT_ACODEC_SET_I2S1_FS, &fs);
+	int ret;
 
-	if (ret != 0)
-		fprintf(stderr, "ERROR: audio out: codec sample rate: %s\n",
+	if (fd < 0) {
+		fprintf(stderr, "ERROR: audio out: /dev/acodec: %s\n",
 			strerror(errno));
-	if (fd >= 0)
-		close(fd);
+		return -1;
+	}
+	ret = cv610_acodec_set_rate_48k(fd);
+	close(fd);
 	return ret;
 }
 
