@@ -40,6 +40,13 @@ int cv610_audio_is_running(Cv610AudioState *state);
 int cv610_audio_apply_server(Cv610AudioState *state, const VencConfig *config,
 	const VencOutputUri *video_output);
 
+/** Set the inner codec's I2S1 sample rate to 48 kHz.  acodec.ko powers the
+ *  codec up in a kernel thread after insmod, and until it finishes the ioctl
+ *  fails with EPERM; this tries 20 times, 100 ms apart (1.9 s).  Any other
+ *  error fails at once.  Blocks, so call it from a worker thread.  Returns 0
+ *  or -1 (error printed). */
+int cv610_acodec_set_rate_48k(int acodec_fd);
+
 /** The CV610 AENC Opus adapter prefixes each packet with a BE32 length and
  *  the 4-byte final range (the opus_demo layout); RTP and the TS recorder
  *  need the bare packet.  Returns 8 when that prefix is present (length

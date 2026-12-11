@@ -1815,6 +1815,9 @@ static int cv610_output_write(const uint8_t *header, size_t header_len,
 	return ret;
 }
 
+/* Every slice of a picture carries the same NAL type (H.265 7.4.2.2), so the
+ * first VCL NAL decides; the parameter sets and SEI before it are skipped.
+ * Stopping there keeps a non-IDR frame from being scanned to its end. */
 static int cv610_frame_is_idr(const uint8_t *frame, size_t len)
 {
 	size_t cursor = 0;
@@ -1823,8 +1826,8 @@ static int cv610_frame_is_idr(const uint8_t *frame, size_t len)
 
 	while (h26x_util_annexb_next(frame, len, &cursor, &nal, &nal_len)) {
 		uint8_t type = h26x_util_hevc_nalu_type(nal, nal_len);
-		if (type == 19 || type == 20)
-			return 1;
+		if (type <= 31)
+			return type == 19 || type == 20;
 	}
 	return 0;
 }
