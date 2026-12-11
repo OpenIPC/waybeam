@@ -1,5 +1,36 @@
 # History
 
+## [0.96.6] - 2026-12-04
+
+0.96 streamline series: inline QR scanning is removed.
+
+- **Removed:** the Star6E overlay-free VPE port1 luma tap
+  (`src/star6e_luma_tap.c` / `.h`) and its scan-window supervisor; the
+  in-daemon cascade glue (`src/qr_scan.c` / `.h`); all of `tools/qr/` — the
+  standalone `qr_decode` helper with vendored quirc (ISC) and stb_image,
+  the marker format, generator, `qr_watch.sh`, test images and `phone.html`;
+  the QR tests (`test_qr_scan.c`, `test_qr_marker.c`, `qr_marker_render.h`,
+  `test_qr_cli.sh`, `test_qr_phone.js`) and `documentation/QR_LUMA_TAP_PLAN.md`;
+  the four `qr.*` keys (`tapEnabled`, `tapWidth`, `tapHeight`, `windowMs`)
+  with aliases, live group, Maruko-unsupported gate and default-config block;
+  the `GET /api/v1/qr/{scan,stop,status,tap.pgm}` routes; and the Makefile
+  `qr-decode` tool / `stage` dependency, `qr-test-host` / `qr-test-cli` /
+  `qr-test-extended` / `qr-test-phone` targets, the `-Itools/qr` flags and
+  `qr_decode` in the `verify` binary lists and the Star6E deploy script.
+  It was Star6E-only, off by default, and its pairing flow lived outside
+  this repository with no consumer in the ecosystem.
+- **Changed:** `venc_api_register()` loses its `backend_ctx` parameter —
+  the QR routes were its only reader; all three runtimes and the tests are
+  updated.
+- **Kept:** `star6e_vpe_ports.c` (stab and detect still arbitrate port1
+  through it; `"qr"` was never more than a caller-side label),
+  `GET /api/v1/snapshot.jpg`, and `MDNS_FLAG_QR` (the DNS query/response
+  header bit, unrelated).
+- **Compatibility:** a `qr` section in an existing `/etc/waybeam.json` loads
+  silently and is dropped at the next save. `/api/v1/set` of any `qr.*` key
+  (canonical or alias) returns 404, as do the four removed routes.
+  HTTP contract 0.44.0 (breaking: fields and routes removed).
+
 ## [0.96.5] - 2026-12-04
 
 0.96 streamline series: the on-device attitude estimator is removed.

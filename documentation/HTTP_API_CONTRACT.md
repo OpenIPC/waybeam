@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.43.0`
+- `contract_version`: `0.44.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.5",
-    "contract_version": "0.43.0",
+    "app_version": "0.96.6",
+    "contract_version": "0.44.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -962,15 +962,10 @@ Capture one JPEG frame from the snapshot subsystem and return it as
 running, `504` (`snapshot_timeout`) if no frame arrives, `500`
 (`snapshot_failed`) on backend error.  Not a JSON endpoint on success.
 
-This is also the **QR-scanning source**: `tools/qr/qr_decode` reads JPEG
-directly (vendored stb_image, luma-only), so the boot-pairing flow is
-`curl … /snapshot.jpg | qr_decode`.  The MJPEG channel is created once at
-pipeline start and pulse-encoded per capture (`StartRecvPic → GetStream →
-StopRecvPic`) — rapid back-to-back captures are safe.  Frame geometry follows
-`snapshot.width`/`snapshot.height` (0 = inherit the main stream); QR range
-scales with pixels per module, so size the channel up for longer-distance
-markers.  Pairing, commands, boot scheduling, and action dispatch are
-deliberately outside the waybeam binary and this endpoint.
+The MJPEG channel is created once at pipeline start and pulse-encoded per
+capture (`StartRecvPic → GetStream → StopRecvPic`) — rapid back-to-back
+captures are safe.  Frame geometry follows `snapshot.width`/`snapshot.height`
+(0 = inherit the main stream).
 
 Registered on **all three** backends since `0.20.0`. On CV610 the JPEG channel
 is a second bind target on the same VPSS output the H.265 channel consumes
@@ -986,12 +981,10 @@ honoured; quality maps to `ss_mpi_venc_set_jpeg_param(qfactor)`.
 > short-lived per-request VPE/SCL tap, and device stress-testing showed the
 > tap's enable/disable cycle can race an in-flight MHAL buffer and wedge the
 > whole VPE — up to a kernel panic or hard hang.  The MJPEG channel above has
-> no such cycle; consumers that want grayscale decode the JPEG's luma plane
-> (`qr_decode` does this natively).
+> no such cycle; consumers that want grayscale decode the JPEG's luma plane.
 
 ```bash
-# QR scanning (boot pairing, bench)
-curl -s http://<device-ip>/api/v1/snapshot.jpg | qr_decode
+curl -s http://<device-ip>/api/v1/snapshot.jpg -o frame.jpg
 ```
 
 ### `GET /` (Web Dashboard)
@@ -1790,118 +1783,6 @@ Error `500 modes_failed` — `MI_SNR_QueryResCount` failed (e.g. sensor
 driver not loaded yet during a brief startup window). This SigmaStar query
 failure does not apply to CV610's static per-sensor tables.
 
-## QR Scanning (Star6E only)
-
-An overlay-free NV12 luma tap on VPE **port1** feeds the isolated
-`/usr/bin/qr_decode` helper. port1 exists because MI_RGN composites **per scaler output port** and
-every overlay producer targets port0 — `debug_osd` here, `osd_render` in
-waybeam-hub — so the MJPEG snapshot channel (a port0 1:N consumer) carries
-whatever HUD is running over anything a marker might occupy.
-
-Gated on `qr.tapEnabled`.  port1 is single-owner and shared with framing-stab
-and NPU detect, so a scan is **mutually exclusive** with both: whoever holds it
-wins, and QR is the lowest-priority claimant.
-
-### `GET /api/v1/qr/scan[?ms=N]`
-
-Open a scan window, or **extend** the one already running.  `ms` defaults to
-`qr.windowMs`, clamped to 1000–60000.
-
-A supervisor thread owns the window: it opens port1, sends each fresh frame to
-the helper until the deadline, and closes the port on the way out — so a client that dies
-mid-scan cannot strand port1.  **A successful decode ends the window early**;
-the point of a window is to find one code.
-
-Extending never touches port state.  That matters: re-opening port1 per request
-is what wedged the retired `/api/v1/snapshot.pgm`.
-
-```bash
-curl "http://<device-ip>/api/v1/qr/scan?ms=10000"
-```
-
-Response `200`:
-```json
-{"ok": true, "data": {"scanning": true, "window_ms": 10000,
-                      "remaining_ms": 9999, "capture": "1080x1080"}}
-```
-
-- `409 port1_busy` — framing-stab or NPU detect holds port1.  Reported
-  immediately, never queued.
-- `503 tap_disabled` — `qr.tapEnabled` is off, or the pipeline is not running.
-- `500 scan_failed` — the SCL would not drive the configured geometry.  The
-  port is enabled and then verified to deliver a frame within 1 s; if it does
-  not, port1 is released rather than held for a window that can never capture.
-
-### `GET /api/v1/qr/stop`
-
-End the current window and hand port1 back.  Blocks until the port is actually
-released, so port1 is free on return.  Idempotent.
-
-This *requests* a close rather than forcing one.  The port is held for a minimum
-of 750 ms after it comes up, because disabling one that only just opened —
-while the SCL still has buffers in flight — panics the kernel (the same failure
-that retired `/api/v1/snapshot.pgm`).  A stop issued against a window older than
-that returns immediately; against a brand-new one it waits out the remainder.
-A further 500 ms floor applies between two opens.  Together these cap the
-port-cycle rate no matter how fast a client loops.
-
-Note the path: **not** `/api/v1/qr/scan/stop`.  The router matches on prefix and
-accepts a `/` continuation, so a nested path would be swallowed by the
-`/qr/scan` route.
-
-### `GET /api/v1/qr/status`
-
-Poll a window without disturbing it.
-
-```json
-{
-  "ok": true,
-  "data": {
-    "armed": true,
-    "scanning": false,
-    "window_ms": 15000,
-    "remaining_ms": 0,
-    "capture": "1080x1080",
-    "frames": 3,
-    "grabs": 1,
-    "port1_owner": "",
-    "decode": {
-      "attempts": 1,
-      "decoded": true,
-      "payload": "P23456789ABCDEFG",
-      "stage": "qr_decode",
-      "decode_ms": 84,
-      "last_ms": 84
-    }
-  }
-}
-```
-
-- `frames` / `grabs` — buffers drained, and buffers actually copied out, this
-  window.  Reset when a window opens, not when one is extended.
-- `port1_owner` — `""`, `"qr"`, `"stab"` or `"detect"`.
-- `decode.stage` — `qr_decode` when the isolated decoder helper succeeds.
-  Detailed cascade-stage diagnostics are available from `qr_decode --stats`.
-- The `decode` block **survives the window closing** and is cleared only by the
-  next `/qr/scan`, so a client polling at 1 Hz still sees the payload from a
-  window that found its code and shut down between two polls.
-
-`payload` is a Waybeam transport envelope: exactly 16 characters from the QR
-alphanumeric alphabet (`0-9 A-Z` and `` $%*+-./:``).  Nothing in that set needs
-JSON escaping; anything outside it is scrubbed to `?` before serialization.
-
-### `GET /api/v1/qr/tap.pgm`
-
-One frame of the tap as a binary P5 PGM (self-describing dimensions, stride
-removed).  Debug instrumentation for validating capture — geometry,
-OSD-freedom, exposure — not part of the scanning flow.
-
-- `503 tap_disabled` — no window is open.
-- `504 tap_timeout` — no frame arrived.
-- `409 scan_decoding` — a cascade currently owns the latch.  The latch is
-  single-buffered; refusing beats blocking an httpd worker or returning a frame
-  that is being overwritten.
-
 ## SIGHUP Pipeline Reinit
 
 In addition to the `/api/v1/restart` endpoint, the pipeline can be reinited by sending
@@ -1959,7 +1840,6 @@ in Notes. As of `contract_version: 0.29.0`:
 |---|---|---|---|
 | `/api/v1/record/{start,stop}` | yes | yes | Maruko has polled the start/stop flags since it registered `venc_api_set_record_http_control_supported(true)`; the older **501** row was stale. Config-driven recording (`record.enabled=true` + `record.mode="mirror"\|"dual"`) works on both. **CV610 from 0.20.0**, `record.mode=mirror` only: the drain loop polls the same flags. `dual`/`dual-stream` need a second VENC channel and are refused with a warning rather than silently recording ch0. |
 | `/api/v1/record/status` | live counters | live counters | Both backends register a status callback against the live `Star6eTsRecorderState`; Maruko reflects daemon-config-driven recording (mirror/dual). **CV610 from 0.20.0** registers the same callback. |
-| `/api/v1/qr/*` | yes | **404** | Star6E-only VPE port1 luma tap. QR capability fields remain in the shared schema but report `supported:false` on Maruko. |
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
 | `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,channel,bitrate,fps,gop` when on).  `/dual/idr` returns 200 when active, 404 when not. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
@@ -1980,6 +1860,13 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`). `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **`roi_qp` and `video0.max_qp` interact**: the delta is subtracted from the frame QP, so CBR raises the base QP roughly 1:1 to pay for it and pins at the RC ceiling once `base_qp + |roi_qp|` passes it — at which point the target is missed by multiples. The `±20` bound is calibrated for the *default* ceiling; measured on CV610 at a fixed `roiQp -20`, `max_qp` 45/40/35 delivered 1.4x / **5.8x** / **12.0x** of target with the frame QP pinned at the configured ceiling. Star6E's default ceiling is **48**, not 51 (`/proc/mi_modules/mi_venc/mi_venc0`: `MaxQp 48 MinQp 12`), so it has three fewer QP of margin than CV610. Since 0.80.0 a sustained overrun is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.44.0` (**breaking**, QR scanning removed; from venc 0.96.6):
+  `GET /api/v1/qr/scan`, `/qr/stop`, `/qr/status` and `/qr/tap.pgm` are
+  gone (404), as is the whole `qr.*` section (`tapEnabled`, `tapWidth`,
+  `tapHeight`, `windowMs`) with its aliases and capabilities entries.
+  `/api/v1/set` of any of them returns 404 and a `qr` section in a config
+  file is ignored. `runtime.vpe_taps.port1` can only name `stab` or
+  `detect`. `GET /api/v1/snapshot.jpg` is unchanged.
 - `0.43.0` (**breaking**, attitude estimator removed; from venc 0.96.5):
   `GET /api/v1/attitude` and `GET /api/v1/attitude/calibrate_level` are
   gone (404), as is the whole `attitude.*` section (`enabled`, `mountDeg`,

@@ -11,7 +11,6 @@
 #endif
 #if HAVE_BACKEND_STAR6E
 #include "star6e_pipeline.h"
-#include "star6e_luma_tap.h"
 #endif
 #if HAVE_BACKEND_MARUKO
 #include "maruko_pipeline.h"
@@ -521,9 +520,8 @@ static const FieldUi ui_low_latency = {
  * purely from capabilities. */
 static const FieldUi ui_snapshot_enabled = {
 	"Snapshot", "Enabled", "toggle", 0, 0, 0, NULL,
-	"Gate for /api/v1/snapshot.jpg (MJPEG pulse-encode; also the QR-scan "
-	"source — qr_decode reads JPEG). Off means no MJPEG channel is "
-	"allocated and the endpoint answers 503."
+	"Gate for /api/v1/snapshot.jpg (MJPEG pulse-encode). Off means no MJPEG "
+	"channel is allocated and the endpoint answers 503."
 };
 static const FieldUi ui_snapshot_quality = {
 	"Snapshot", "JPEG quality", "number", 1, 99, 1, NULL,
@@ -550,27 +548,6 @@ static const FieldUi ui_outgoing_fec = {
 	"Live: a toggle re-programs the bitrate, which costs one IDR. "
 	"While on, the payload size follows the slice size, with "
 	"maxPayloadSize as its ceiling."
-};
-static const FieldUi ui_qr_tap_enabled = {
-	"QR", "Luma tap", "toggle", 0, 0, 0, NULL,
-	"Enable the overlay-free NV12 luma tap on VPE port1 (Star6E). Unlike the "
-	"MJPEG snapshot, this carries no OSD pixels. Requires port1 to be free: "
-	"turn off video0.framing=stab and detect.enabled first."
-};
-static const FieldUi ui_qr_tap_width = {
-	"QR", "Tap width", "number", 0, 4096, 16, NULL,
-	"Width of the port1 luma tap. 0 = inherit the main stream. A VPE port is "
-	"a real scaler, so this genuinely changes capture resolution."
-};
-static const FieldUi ui_qr_window_ms = {
-	"QR", "Scan window (ms)", "number", 1000, 60000, 500, NULL,
-	"How long a /api/v1/qr/scan holds VPE port1 before the supervisor closes "
-	"it and hands the port back to stab/detect. Re-scanning while a window is "
-	"open only extends the deadline; it never re-opens the port."
-};
-static const FieldUi ui_qr_tap_height = {
-	"QR", "Tap height", "number", 0, 4096, 2, NULL,
-	"Height of the port1 luma tap. 0 = inherit the main stream."
 };
 
 static const FieldDesc g_fields[] = {
@@ -721,14 +698,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(detect, firmware_path,  FT_STRING, MUT_RESTART),
 	FIELD(detect, infer_interval, FT_INT,    MUT_RESTART),
 	FIELD(detect, osd,            FT_BOOL,   MUT_RESTART),
-	/* MUT_RESTART throughout: the tap port is programmed at graph configure
-	 * time, and reprogramming a live port is exactly what this design exists
-	 * to avoid (see documentation/QR_LUMA_TAP_PLAN.md). */
-	FIELD_UI(qr, tap_enabled, FT_BOOL, MUT_RESTART, &ui_qr_tap_enabled),
-	FIELD_UI(qr, tap_width,   FT_UINT, MUT_RESTART, &ui_qr_tap_width),
-	FIELD_UI(qr, tap_height,  FT_UINT, MUT_RESTART, &ui_qr_tap_height),
-	/* Live: read when a window opens, so a change takes effect next scan. */
-	FIELD_UI(qr, window_ms,   FT_UINT, MUT_LIVE,    &ui_qr_window_ms),
 };
 
 #define FIELD_COUNT (sizeof(g_fields) / sizeof(g_fields[0]))
@@ -810,10 +779,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "detect.netWidth", "detect.net_width" },
 	{ "detect.netHeight", "detect.net_height" },
 	{ "detect.modelId", "detect.model_id" },
-	{ "qr.tapEnabled", "qr.tap_enabled" },
-	{ "qr.tapWidth", "qr.tap_width" },
-	{ "qr.tapHeight", "qr.tap_height" },
-	{ "qr.windowMs", "qr.window_ms" },
 };
 
 static const char *canonicalize_field_key(const char *key)
@@ -1085,17 +1050,6 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 	 * SigmaStar backends have no reader for video0.low_latency. */
 	if (backend_name && strcmp(backend_name, "cv610") != 0 &&
 	    strcmp(canonical_key, "video0.low_latency") == 0)
-		return 0;
-
-	/* These controls have no Maruko implementation.  Keep them in the shared
-	 * schema so clients can render one dashboard, but advertise them honestly
-	 * and reject writes before they reach a missing callback or route.
-	 *
-	 * video0.min_qp/max_qp left this list when maruko_apply_qp_bounds()
-	 * landed; Maruko is the same MI VENC RC as Star6E, so the bounds are
-	 * the same u32MinQp/u32MaxQp write. */
-	if (backend_name && strcmp(backend_name, "maruko") == 0 &&
-	    strncmp(canonical_key, "qr.", 3) == 0)
 		return 0;
 
 	/* isp.awb_fps paces the Star6E userspace AWB loop (src/star6e_awb.c),
@@ -1730,7 +1684,6 @@ typedef enum {
 	LIVE_GROUP_PAUSE_STAB,
 	LIVE_GROUP_QP_BOUNDS,
 	LIVE_GROUP_DETECT,
-	LIVE_GROUP_QR_WINDOW,
 	LIVE_GROUP_COUNT
 } LiveApplyGroup;
 
@@ -1925,8 +1878,6 @@ static LiveApplyGroup live_group_for_key(const char *canonical_key)
 	    strcmp(canonical_key, "detect.conf_thresh") == 0 ||
 	    strcmp(canonical_key, "detect.nms_iou") == 0)
 		return LIVE_GROUP_DETECT;
-	if (strcmp(canonical_key, "qr.window_ms") == 0)
-		return LIVE_GROUP_QR_WINDOW;
 
 	return LIVE_GROUP_INVALID;
 }
@@ -1974,8 +1925,6 @@ static const char *live_group_name(LiveApplyGroup group)
 		return "video0.minQp/maxQp";
 	case LIVE_GROUP_DETECT:
 		return "detect.enabled/model_path/model_id/conf_thresh/nms_iou";
-	case LIVE_GROUP_QR_WINDOW:
-		return "qr.windowMs";
 	default:
 		return "unknown";
 	}
@@ -2152,9 +2101,6 @@ static int live_group_supported(LiveApplyGroup group,
 		return g_cb->apply_qp_bounds != NULL;
 	case LIVE_GROUP_DETECT:
 		return g_cb->apply_detect_reload != NULL;
-	case LIVE_GROUP_QR_WINDOW:
-		/* No callback: a new scan snapshots qr.window_ms when it opens. */
-		return 1;
 	default:
 		return 0;
 	}
@@ -2261,9 +2207,6 @@ static void copy_live_group_fields(VencConfig *dst, const VencConfig *src,
 		dst->detect.model_id    = src->detect.model_id;
 		dst->detect.conf_thresh = src->detect.conf_thresh;
 		dst->detect.nms_iou     = src->detect.nms_iou;
-		break;
-	case LIVE_GROUP_QR_WINDOW:
-		dst->qr.window_ms = src->qr.window_ms;
 		break;
 	default:
 		break;
@@ -2409,9 +2352,6 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 		 * so the backend reads the new model_path/model_id/conf/iou from the
 		 * live config when it performs the swap on the pipeline thread. */
 		return g_cb->apply_detect_reload();
-	case LIVE_GROUP_QR_WINDOW:
-		/* Committed above; the next scan snapshots the new duration. */
-		return 0;
 	default:
 		return -2;
 	}
@@ -3047,121 +2987,6 @@ static int process_set_query(const char *query, int persist, int *status_code,
 }
 
 /* ── Route handlers ──────────────────────────────────────────────────── */
-
-#if HAVE_BACKEND_STAR6E
-/* GET /api/v1/qr/tap.pgm — one frame of the overlay-free VPE port1 luma tap as
- * a P5 PGM.  Debug-grade instrumentation for validating the tap (OSD-freedom,
- * geometry, stability); the port itself is enabled at pipeline bring-up and is
- * NOT touched here — this only asks the reader thread to copy a frame out. */
-static int handle_qr_tap_pgm(int fd, const HttpRequest *req, void *ctx)
-{
-	uint8_t *buf = NULL;
-	size_t   len = 0;
-	int rc;
-
-	(void)req; (void)ctx;
-
-	rc = star6e_luma_tap_grab_pgm(ctx, &buf, &len, 1000);
-	if (rc == -ENODEV)
-		return httpd_send_error(fd, 503, "tap_disabled",
-			"luma tap not running (qr.tap_enabled off, VPE port1 "
-			"held by stab/detect, or pipeline not running)");
-	if (rc == -EBUSY)
-		return httpd_send_error(fd, 409, "scan_decoding",
-			"a QR cascade is reading the latch; retry shortly");
-	if (rc == -ETIMEDOUT)
-		return httpd_send_error(fd, 504, "tap_timeout",
-			"timed out waiting for a frame from the VPE port1 tap");
-	if (rc != 0 || !buf || len == 0) {
-		star6e_luma_tap_free(buf);
-		return httpd_send_error(fd, 500, "tap_failed",
-			"luma tap capture failed");
-	}
-
-	rc = httpd_send_binary(fd, 200, "image/x-portable-graymap", buf,
-		(int)len);
-	star6e_luma_tap_free(buf);
-	return rc;
-}
-#endif
-
-#if HAVE_BACKEND_STAR6E
-/* GET /api/v1/qr/scan[?ms=N] — open a scan window on VPE port1, or extend the
- * one already running.  The port is closed automatically by the supervisor when
- * the window expires, so a client that dies mid-scan cannot strand it. */
-static int handle_qr_scan(int fd, const HttpRequest *req, void *ctx)
-{
-	char buf[192];
-	Star6eLumaTapStatus st;
-	char msbuf[16];
-	uint32_t ms = 0;
-	int rc;
-
-	(void)ctx;
-	if (req && httpd_query_param(req, "ms", msbuf, sizeof(msbuf)) == 0)
-		ms = (uint32_t)strtoul(msbuf, NULL, 10);
-
-	rc = star6e_luma_tap_scan(ctx, ms);
-	if (rc == -ENODEV)
-		return httpd_send_error(fd, 503, "tap_disabled",
-			"luma tap not armed (qr.tap_enabled off or pipeline "
-			"not running)");
-	if (rc == -EBUSY)
-		return httpd_send_error(fd, 409, "port1_busy",
-			"VPE port1 is held by stab or detect");
-	if (rc != 0)
-		return httpd_send_error(fd, 500, "scan_failed",
-			"could not program the VPE port1 tap");
-
-	star6e_luma_tap_status(ctx, &st);
-	snprintf(buf, sizeof(buf),
-		"{\"ok\":true,\"data\":{\"scanning\":true,\"window_ms\":%u,"
-		"\"remaining_ms\":%lld,\"capture\":\"%ux%u\"}}",
-		st.window_ms, (long long)st.remaining_ms, st.width, st.height);
-	return httpd_send_json(fd, 200, buf);
-}
-
-/* GET /api/v1/qr/stop — end the window now and hand port1 back.  Deliberately
- * NOT /qr/scan/stop: the router matches on prefix and accepts a '/'
- * continuation (venc_httpd.c), so a nested path would be swallowed by the
- * /qr/scan route unless registration order happened to save it. */
-static int handle_qr_scan_stop(int fd, const HttpRequest *req, void *ctx)
-{
-	(void)req; (void)ctx;
-	star6e_luma_tap_scan_stop(ctx);
-	return httpd_send_json(fd, 200,
-		"{\"ok\":true,\"data\":{\"scanning\":false}}");
-}
-
-/* GET /api/v1/qr/status — poll a running scan without disturbing it.
- *
- * The decode block survives the window closing and is cleared only by the next
- * /qr/scan, so a client polling at 1 Hz still sees the payload from a window
- * that both found its code and shut itself down between two polls. */
-static int handle_qr_status(int fd, const HttpRequest *req, void *ctx)
-{
-	char buf[512];
-	Star6eLumaTapStatus st;
-
-	(void)req; (void)ctx;
-	star6e_luma_tap_status(ctx, &st);
-	snprintf(buf, sizeof(buf),
-		"{\"ok\":true,\"data\":{\"armed\":%s,\"scanning\":%s,"
-		"\"window_ms\":%u,\"remaining_ms\":%lld,\"capture\":\"%ux%u\","
-		"\"frames\":%llu,\"grabs\":%llu,\"port1_owner\":\"%s\","
-		"\"decode\":{\"attempts\":%u,\"decoded\":%s,\"payload\":\"%s\","
-		"\"stage\":\"%s\",\"decode_ms\":%llu,\"last_ms\":%llu}}}",
-		st.armed ? "true" : "false", st.scanning ? "true" : "false",
-		st.window_ms, (long long)st.remaining_ms, st.width, st.height,
-		(unsigned long long)st.frames, (unsigned long long)st.grabs,
-		st.port1_owner,
-		st.attempts, st.decoded ? "true" : "false", st.payload,
-		st.stage,
-		(unsigned long long)(st.decode_us / 1000),
-		(unsigned long long)(st.last_us / 1000));
-	return httpd_send_json(fd, 200, buf);
-}
-#endif
 
 static int handle_version(int fd, const HttpRequest *req, void *ctx)
 {
@@ -4376,10 +4201,9 @@ static int handle_modes(int fd, const HttpRequest *req, void *ctx)
 /* ── Registration ────────────────────────────────────────────────────── */
 
 int venc_api_register(VencConfig *cfg, const char *backend_name,
-	const VencApplyCallbacks *cb, void *backend_ctx)
+	const VencApplyCallbacks *cb)
 {
 	int r = 0;
-	(void)backend_ctx; /* QR routes consume it in Star6E builds. */
 
 	pthread_mutex_lock(&g_cfg_mutex);
 	g_cfg = cfg;
@@ -4394,16 +4218,6 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 	pthread_mutex_unlock(&g_cfg_mutex);
 
 	r |= venc_httpd_route("GET", "/api/v1/snapshot.jpg", handle_snapshot_jpeg, NULL);
-#if HAVE_BACKEND_STAR6E
-	r |= venc_httpd_route("GET", "/api/v1/qr/tap.pgm", handle_qr_tap_pgm,
-		backend_ctx);
-	r |= venc_httpd_route("GET", "/api/v1/qr/scan", handle_qr_scan,
-		backend_ctx);
-	r |= venc_httpd_route("GET", "/api/v1/qr/stop", handle_qr_scan_stop,
-		backend_ctx);
-	r |= venc_httpd_route("GET", "/api/v1/qr/status", handle_qr_status,
-		backend_ctx);
-#endif
 	r |= venc_httpd_route("GET", "/api/v1/version",      handle_version, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/config",       handle_config, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/config.json",  handle_config, NULL);
