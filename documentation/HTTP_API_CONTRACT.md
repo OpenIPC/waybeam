@@ -1292,12 +1292,12 @@ datagrams on the port are ignored.
 - The sender must send in real time. A burst is cut to the newest 120 ms
   (plus the packet being decoded), so the delay cannot build up without
   bound; to play a whole recording use `play?file=`. The delay on the camera
-  is at most that plus the output device's queue (160 ms), about 300 ms with
+  is at most that plus the output device's buffers (240 ms), about 380 ms with
   20 ms packets. After delay spikes it can stay near that bound until the
   stream pauses.
 - If the stream cannot play (no `libopus.so` with a decoder, or the output
   device refuses), the reason goes to `error` once and the stream is ignored
-  until it pauses for 500 ms. A missing decoder is also logged at start.
+  until it pauses for 500 ms.
 - Volume is `audio.speakerVolume` (restart-only).
 - The port is not authenticated: anyone who can reach it can play sound
   through the camera, as anyone who can reach the HTTP API can.
@@ -1308,8 +1308,9 @@ ffmpeg -f alsa -i default -ac 1 -c:a libopus -b:a 32k -f rtp rtp://<device-ip>:<
 
 ### `GET /api/v1/audio/stop`
 
-Stop the clip that is playing and drop one that is waiting. A running RTP
-stream is muted until it pauses for 500 ms. Always `200`:
+Stop the clip that is playing and drop one that is waiting. An RTP stream
+that is running, also behind that clip, is muted until it pauses for 500 ms.
+Always `200`:
 ```json
 {"ok":true,"data":{"stopped":true}}
 ```

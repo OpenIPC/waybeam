@@ -5,8 +5,8 @@ camera.** Everything the SDK and the kernel report was measured without a
 speaker; a speaker was attached afterwards and tones and a voice clip were
 heard clean. No microphone was attached at any point. Opus files, the RTP
 stream and the `CV610_AUDIO_OUT=1` loader path were then measured on a
-Hi3516CV610 + IMX662 board with no speaker, so none of that was heard. The open
-items are listed under "Still to verify".
+Hi3516CV610 + IMX662 board, where WAV, Opus files and the stream were heard on
+2026-12-11. The open items are listed under "Still to verify".
 
 First target is the CV610. The design is meant to be reused unchanged for
 Star6E and Star6C.
@@ -133,6 +133,10 @@ plain C calls, for code inside waybeam that wants to make a sound.
 - **Files are streamed**, 20 ms at a time. Only regular files are opened,
   non-blocking, so a FIFO or a device path cannot stall the HTTP handler.
 - **The output device is opened per clip** and closed once the clip has drained.
+  On CV610 the driver reports a frame as played once it is in its 80 ms DMA
+  ring, and closing drops the ring, so the close waits 80 ms more. (The ring
+  and what is in it were read from the driver's code and `/proc/umap/ao`; the
+  end of a clip has not been compared by ear.)
 - **Amplifier pin**: `/sys/class/gpio`, switched to its active level before the
   first sample and back after the last. The direction is written as `high` or
   `low`, which sets direction and level in one step, so the pin never passes
@@ -177,13 +181,15 @@ Both are SoC-neutral and reach the device through the same three hooks at
   and it then adds nothing.
 - **RTP stream**: the socket is bound at start when `audio.speakerPort` is
   set; a bind failure is a warning and clips still play. The playback
-  thread, idle, waits on the socket in 20 ms slices as well as on requests.
+  thread, idle, waits on the socket and on requests together.
   A packet with no clip playing starts the stream as a clip of its own
   (`source` `stream udp/<port>`).
   - **Priority:** clips win. A `play` request cuts the stream; packets that
     queued up during the clip are dropped when it ends, and the stream
     carries on from the live packets. `stop` mutes a running stream until it
-    pauses for 500 ms, so `stop` always silences the speaker.
+    pauses for 500 ms, also when a clip is playing over it, so `stop` always silences the
+    speaker. (A stream that starts within 500 ms of a stopped clip is muted
+    the same way.)
   - **Jitter:** 60 ms is buffered before the first sample, and that 60 ms
     (less the 10 ms margin below) is the slack: decoded audio goes to the
     device as soon as it is there, so at first the device's 160 ms queue
@@ -208,9 +214,7 @@ Both are SoC-neutral and reach the device through the same three hooks at
     arrives (no second concealment); one that was only late still plays, and
     the delay grows by what was concealed for it, until the stream pauses
     (Delay). So a burst does not empty the device, and a delay spike costs
-    delay rather than leaving the stream with no slack. (Before this a gap
-    was seen only when the packet after it arrived, and a burst of 3 or more
-    ran the channel dry; measured below.)
+    delay rather than leaving the stream with no slack.
   - **A stream that cannot play** (no decoder, device refuses) sets `error`
     and is muted until it pauses, so it is not retried on every packet.
   - **Bounded work:** each read takes in at most 64 queued packets and a
@@ -218,8 +222,8 @@ Both are SoC-neutral and reach the device through the same three hooks at
     so a flood can neither stall the API nor hold up `stop`.
   - **Delay:** whatever has queued is decoded on every read, and the buffer
     keeps only the newest 120 ms plus the packet being decoded; with the
-    device's 160 ms queue the delay on the camera is at most about 300 ms
-    with 20 ms packets. Delay added by late packets lands in the device
+    device's 160 ms queue and the driver's 80 ms DMA ring the delay on the
+    camera is at most about 380 ms with 20 ms packets. Delay added by late packets lands in the device
     queue and is not shed: after delay spikes the stream can run near that
     bound until it pauses (measured in review: about 59 ms to 154 ms after
     two spikes). A sender running faster than the camera's
@@ -275,9 +279,9 @@ in `open_aenc` (`aenc_notify`: "Trying to vfree() bad address").
 Hi3516CV610 + IMX662 board, MPP V1.0.2.0 B051, modules loaded by
 `load-cv610-online` with `CV610_AUDIO=1` and `CV610_AUDIO_OUT=1`, 1280x720@50
 H.265 at 4000 kbit/s, video and microphone RTP to a PC over wired Ethernet,
-`speakerGpio` -1. Nothing below was heard: at first nothing was attached to
-the board's audio pins, and the speaker attached later stayed silent (see "The
-IMX662 board's audio out" below). Packet loss was simulated by a relay on the
+`speakerGpio` -1. The measurements in the two tables below were made without
+anyone hearing the result; the listening test came a day later (see "The
+IMX662 board's audio out"). Packet loss was simulated by a relay on the
 PC that dropped and held back packets; there was no Wi-Fi in the path.
 
 | Question | Result |
@@ -315,41 +319,44 @@ count (it reads 2 from the open); position is where playback was at the end.
 #### The IMX662 board's audio out
 
 The board's 5-pin "function interface" carries Audio In, Audio Out, GND,
-reset/alarm out and alarm in. A speaker on Audio Out and GND stayed silent,
-and so did an active device in its place, at every volume from 10 to 100 %,
-with the amplifier pin off and on. What was checked on the SoC side:
+reset/alarm out and alarm in. A bare speaker on Audio Out and GND (impedance
+unknown) was silent at first, and was heard on 2026-12-11:
 
-- `/proc/umap/acodec` during a tone: powered up, DAC not muted, DAC volume
-  0, 48 kHz; the codec's output volume (`OT_ACODEC_GET_OUTPUT_VOLUME`) 0 dB.
-  The AO channel was enabled and the clip ran to its end.
-- The amplifier pin. HiSilicon's reference `sys_config` (`amp_unmute_pin_mux`)
-  muxes GPIO1_4 (GPIO 12) as a GPIO and drives it high at boot, and the
-  vendor's own `sys_config.ko` does the same. But the vendor application
-  then makes GPIO 12 an input and reads it as the alarm input (its
-  `Read Alm In` routine): on this board GPIO 12 is the Alarm In pin of the
-  connector, not an amplifier enable. The application's GPIO code drives
-  GPIO 60/61 (IR-cut), 8 (IR control), 6 (alarm out) and 63, and reads 10,
-  11, 12 and 13; none of them is tied to audio. It starts AO (`ANV_AO_Init`)
-  and sets the codec output volume, with no pin around it. So this board
-  has no amplifier pin: `speakerGpio` stays -1. The trials above drove GPIO
-  12 high and low, which changed nothing because it is an input pin.
+| Played | Volume | Heard? |
+|---|---|---|
+| Sine tones (2026-12-10; 440 and 1500 Hz on 2026-12-11) | 10..100 % the first day, 20, 50 and 80 % the second | No |
+| WAV, full-scale square wave at 1 and 3 kHz | 100 % | Yes |
+| WAV and Ogg Opus melody, Ogg Opus music, mixed loud | 100 % | Yes |
+| RTP Opus stream, 35 s of the same music from ffmpeg on a PC on the LAN | 100 % | Yes; device `buf_empty_cnt` 0, no error |
 
-The codec is set up the way the vendor firmware sets it up and no pin
-gates the output, so the cause is on the board side (wiring, pin numbering,
-or how Audio Out is fed); not resolved. The vendor firmware itself was not
-run to see whether Audio Out makes sound under it.
+Nothing in the code changed between the silent and the heard runs. The tone
+generator plays a half-scale sine (-6 dBFS) and the volume takes off another
+0.4 dB per percent, so 80 % peaks at -14 dBFS and even 100 % at -6.
+The likely reason is that Audio Out is a line-level output with no amplifier
+behind it; the level on the pin was not measured. Put an amplified speaker on
+this board. An unidentified active device on the pin was also silent on
+2026-12-10, which that does not explain.
+
+There is no amplifier pin to set. HiSilicon's reference `sys_config`
+(`amp_unmute_pin_mux`) and the vendor's `sys_config.ko` drive GPIO1_4
+(GPIO 12) high at boot, but the vendor application then reads it as the alarm
+input (its `Read Alm In` routine), so on this board it is the connector's
+Alarm In pin. `speakerGpio` stays -1.
+
+The vendor application sets three things this code does not: both outputs to
+the left track (`ss_mpi_ao_set_track_mode`), the codec's output volume to 5 dB
+and the DAC volumes. None is needed for sound here. The track mode was tried
+and made no difference; the volume calls were not tried.
 
 ## Still to verify
 
-Opus, both files and the stream, played on a board where nothing was heard
-(above). Still open, and needing the TipoMan board or a working Audio Out:
+Opus files and the stream have been heard (above), on a bare speaker and over
+a LAN. Still open:
 
 1. **Delay end to end** of the stream, from the sender's microphone to the
-   speaker. The 280 ms upper bound above is reasoned, not measured.
+   speaker. The 380 ms upper bound above is reasoned, not measured.
 2. **How loss sounds**, over a real Wi-Fi link: concealment, FEC, and the
    concealment on the device's clock added after the loss table above.
-3. **Why the IMX662 board's Audio Out stays silent** with the SoC set up as
-   the vendor firmware sets it up (above).
 
 Known limits of the stream, left for later:
 
@@ -361,7 +368,6 @@ Known limits of the stream, left for later:
 - **Stream volume** is restart-only (`audio.speakerVolume`).
 - **`stop` against a sender that never pauses** (no DTX) mutes it for good;
   the sender has to pause for 500 ms.
-- **Idle wakeups:** with `speakerPort` set the thread polls every 20 ms.
 - **`file=`** takes any regular file; a clip directory like `record.dir`'s
   plain-filename rule would narrow it.
 

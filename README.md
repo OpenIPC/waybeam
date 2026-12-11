@@ -61,7 +61,6 @@ attached). See "Measured on the camera" and "Still to verify" in
    ffmpeg -f alsa -i default -ac 1 -c:a libopus -b:a 32k -f rtp rtp://<camera>:5604
    ```
    The stream plays whenever no clip does; 500 ms without a packet ends it.
-   Opus playback, files and stream, has not been run on a camera yet.
 
 **What to expect.**
 

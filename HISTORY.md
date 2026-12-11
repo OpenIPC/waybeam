@@ -36,7 +36,9 @@ RTP Opus stream from the network.
   which a crafted file could turn into an endless loop inside the HTTP
   handler; `file=` opens regular files only, non-blocking, so a FIFO or a
   device path cannot stall the API; an over-long `file=` or a negative
-  number is refused instead of cut short.
+  number is refused instead of cut short; the device closed up to 80 ms
+  before the end of a clip had played; `stop` during a clip let a stream
+  behind it come back; a device that refused a frame was still drained.
 - **Dashboard:** the five `audio.speaker*` keys are in the Audio section.
 - **Shape:** `src/audio_out.c` is SoC-neutral (WAV reader, tone generator,
   playback thread, amplifier pin, routes). The SDK sits behind three
@@ -45,8 +47,7 @@ RTP Opus stream from the network.
   Another SoC adds one file with those three functions.
 - **Loader:** `CV610_AUDIO_OUT=1` loads `open_ao` (with `open_aio` and
   `open_acodec`). Default 0: the module set of an existing boot does not
-  change. This loader path is **not hardware-tested**; the test camera
-  loads its modules with the OpenIPC stock script.
+  change. Cold-booted twice on a Hi3516CV610 + IMX662 board.
 - **Measured on a Hi3516CV610 + IMX335 camera, no speaker or microphone
   attached** (so nothing below was judged by ear):
   - Capture on: the AO device runs at a 20 ms frame time with no empty
@@ -72,12 +73,13 @@ RTP Opus stream from the network.
   1 kHz tones from 5 % volume up and a voice clip; a clean tone at 10 %,
   clear playback at 70 %, no reset and no kernel message in 13 clips. The
   speaker's impedance is unknown, so the test started low.
+- **Opus heard on a Hi3516CV610 + IMX662 board** (WAV, Ogg Opus and the RTP
+  stream over a LAN), from a bare speaker with no amplifier: loud material at
+  100 % volume is audible there, the built-in tone at 10..100 % is not.
 - **Not verified yet:** pops or hiss when a clip starts or ends, that the
   speaker is silent with the amplifier pin at its idle level,
-  speaker-to-microphone feedback, the `CV610_AUDIO_OUT=1` loader path, and
-  all Opus playback (files and stream) on the camera: that the firmware's
-  `libopus.so` has the decoder, the CPU cost, and the stream's delay and
-  behaviour over Wi-Fi.
+  speaker-to-microphone feedback, and the stream's delay and behaviour over
+  Wi-Fi.
 - Contract 0.39.0.
 
 ## [0.95.0] - 2026-12-04
