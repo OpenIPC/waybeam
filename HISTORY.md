@@ -1,5 +1,87 @@
 # History
 
+## [0.96.18] - 2026-12-11
+
+Speaker playback on CV610: WAV and Ogg Opus clips, tones over HTTP, and an
+RTP Opus stream from the network.
+
+- **New:** `GET /api/v1/audio/play` (`file=<path>` or `tone=<hz>&ms=<n>`,
+  optional `volume=`), `/api/v1/audio/stop` and `/api/v1/audio/playback`.
+  One clip at a time; a new request replaces the clip that is playing.
+  Files are mono 16-bit PCM WAV at 48 kHz, or Ogg Opus (mono or stereo,
+  decoded to 48 kHz mono), streamed 20 ms at a time.
+- **RTP Opus stream:** with `audio.speakerPort` set the camera plays an RTP
+  Opus stream sent to that UDP port (talkback). It plays whenever no clip
+  does; a clip cuts in, `stop` mutes it until it pauses. Locked to the
+  first sender's SSRC, dynamic payload types only, restarts followed. 60 ms
+  prebuffer, up to 5 lost packets covered (in-band FEC, then concealment),
+  delay capped at 120 ms of backlog, ends after 500 ms without a packet.
+  Loss is concealed on the device's clock: a packet still missing when the
+  device has 10 ms left to play is concealed then (up to 5), so a burst
+  does not empty the device; a packet that was only late still plays and
+  the delay grows instead. Up to 100 ms of concealment plays after a
+  stream's last packet.
+- **Opus decoding** is SoC-neutral: `src/ogg_opus.c` (Ogg demuxer, no
+  libopus) and `src/audio_opus_dec.c` (libopus via `dlopen`, as
+  `audio_codec.c` does for the encoder). Checked on the host against ffmpeg:
+  the same sample count for a mono file with end trimming, a stereo file
+  with 60 ms frames and a file with 30 KB of tags.
+- **New config, all restart-only, off by default:** `audio.speaker`,
+  `audio.speakerVolume`, `audio.speakerGpio` (amplifier enable pin, -1 =
+  none), `audio.speakerGpioInverted` and `audio.speakerPort` (UDP port for
+  the RTP stream, 0 = off). Independent of `audio.enabled`.
+- **Fixed before merge:** long tones drifted out of tune (a float angle
+  lost precision past a few seconds; the phase is now reduced in integers),
+  and a WAV chunk size of 2^31 or more seeked backwards on 32-bit targets,
+  which a crafted file could turn into an endless loop inside the HTTP
+  handler; `file=` opens regular files only, non-blocking, so a FIFO or a
+  device path cannot stall the API; an over-long `file=` or a negative
+  number is refused instead of cut short; the device closed up to 80 ms
+  before the end of a clip had played; `stop` during a clip let a stream
+  behind it come back; a device that refused a frame was still drained.
+- **Dashboard:** the five `audio.speaker*` keys are in the Audio section.
+- **Shape:** `src/audio_out.c` is SoC-neutral (WAV reader, tone generator,
+  playback thread, amplifier pin, routes). The SDK sits behind three
+  link-time hooks, `audio_out_hw_open/write/close`, implemented for CV610
+  in `src/cv610_audio_out.c` -- the `venc_jpeg_backend_*` arrangement.
+  Another SoC adds one file with those three functions.
+- **Loader:** `CV610_AUDIO_OUT=1` loads `open_ao` (with `open_aio` and
+  `open_acodec`). Default 0: the module set of an existing boot does not
+  change. Cold-booted twice on a Hi3516CV610 + IMX662 board.
+- **Measured on a Hi3516CV610 + IMX335 camera, no speaker or microphone
+  attached** (so nothing below was judged by ear):
+  - Capture on: the AO device runs at a 20 ms frame time with no empty
+    buffer; the amplifier pin is active for exactly the clip. The
+    microphone RTP stream, watched on the receiver, lost no packet and
+    showed no late one across 16 open/close cycles in 20 s (1001 packets,
+    worst spacing 37 ms against 39 ms with no playback).
+  - Capture off: `ss_mpi_ao_set_pub_attr` answers `OT_ERR_AO_NOT_READY`
+    until the process calls `ss_mpi_audio_init()`. The output file now
+    brings the module up for each clip and takes it down after.
+  - `kill -9` in the middle of a clip, capture on: the next start plays
+    again; `cv610_audio_preclean()`'s exit/init pair clears the AO claim
+    too. Capture off: the next clip was refused with `OT_ERR_AO_NOT_PERM`
+    until the output file did the same exit/init pair itself; with it the
+    first clip after the restart plays.
+  - A hard kill leaves the amplifier pin at its active level until the next
+    start parks it.
+  - Fresh boot with capture off: the AO device played while
+    `/proc/umap/acodec` showed the codec's sample rate unset, because only
+    capture sets it. The output file now sets the 48 kHz rate itself when
+    capture is off.
+- **Heard afterwards with a speaker attached** (capture off, fresh boot):
+  1 kHz tones from 5 % volume up and a voice clip; a clean tone at 10 %,
+  clear playback at 70 %, no reset and no kernel message in 13 clips. The
+  speaker's impedance is unknown, so the test started low.
+- **Opus heard on a Hi3516CV610 + IMX662 board** (WAV, Ogg Opus and the RTP
+  stream over a LAN), from a bare speaker with no amplifier: loud material at
+  100 % volume is audible there, the built-in tone at 10..100 % is not.
+- **Not verified yet:** pops or hiss when a clip starts or ends, that the
+  speaker is silent with the amplifier pin at its idle level,
+  speaker-to-microphone feedback, and the stream's delay and behaviour over
+  Wi-Fi.
+- Contract 0.47.0.
+
 ## [0.96.17] - 2026-12-11
 
 `src/main.c` follows the formatting rules (tabs, `T *x`), and the stale

@@ -277,6 +277,12 @@ typedef struct {
 	char codec[16];         /* "pcm", "g711a", "g711u", "opus" */
 	int volume;             /* 0..100 */
 	bool mute;
+	/* Speaker playback (src/audio_out.c), independent of capture above. */
+	bool speaker;
+	int speaker_volume;     /* 0..100 */
+	int speaker_gpio;       /* amplifier enable pin, -1 = none */
+	bool speaker_gpio_inverted; /* true = the pin is active low */
+	int speaker_port;       /* UDP port for an RTP Opus stream, 0 = off */
 } VencConfigAudio;
 
 typedef struct {

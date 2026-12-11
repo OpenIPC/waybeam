@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.46.0`
+- `contract_version`: `0.47.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -37,6 +37,7 @@
 | `outgoing.fec` | true | true (**from 0.89.0**) | true (**from 0.88.0**) |
 | `image.mirror` / `image.flip` | true | true | true (**from 0.75.0**) |
 | `image.rotate` | true | true | **false** |
+| `audio.speaker` / `speakerVolume` / `speakerGpio` / `speakerGpioInverted` / `speakerPort` | **false** | **false** | true (**from 0.96.18**) |
 | `fpv.roiEnabled` / `roiQp` / `roiSteps` / `roiCenter` | true | true | true (**from 0.25.0**) |
 | `isp.gainMax` / `isp.shutterMaxUs` | true | true | true (**from 0.78.0**) |
 | `isp.sensorBin` | true | true | true (**from 0.81.0**, PQTools `.bin` via libbin.so) |
@@ -109,8 +110,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.17",
-    "contract_version": "0.46.0",
+    "app_version": "0.96.18",
+    "contract_version": "0.47.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -1150,6 +1151,107 @@ not registered):
 {"ok":false,"error":{"code":"not_implemented","message":"audio status not available on this backend"}}
 ```
 
+### `GET /api/v1/audio/play`
+
+Speaker playback (CV610 only). Registered only when `audio.speaker=true`;
+otherwise, and on Star6E and Maruko, the three playback routes answer `404`.
+
+Play a WAV file, an Ogg Opus file or a sine tone through the camera's speaker.
+One clip plays at
+a time: a new request replaces the clip that is playing. The reply is sent as
+soon as the request is accepted, not when the clip ends.
+
+| Query | Meaning |
+|---|---|
+| `file=<path>` | A regular file on the camera: mono 16-bit PCM WAV (CV610 plays 48000 Hz only), or Ogg Opus (`.opus`, mono or stereo, any rate: it decodes to 48 kHz mono). Told apart by the first bytes, not the name. Opus needs `libopus.so` on the camera. A FIFO or device is refused. |
+| `tone=<hz>` | Sine tone, 20..20000 Hz. Used when `file` is absent. |
+| `ms=<n>` | Tone length, 1..60000. Default 1000. |
+| `volume=<0..100>` | This clip only. Default `audio.speakerVolume`. |
+
+```bash
+curl "http://<device-ip>/api/v1/audio/play?tone=1000&ms=1000"
+curl "http://<device-ip>/api/v1/audio/play?file=/mnt/mmcblk0p1/clips/hello.wav&volume=60"
+```
+
+Response `200`:
+```json
+{"ok":true,"data":{"queued":true}}
+```
+
+Error `400 invalid_request`: neither a file nor a tone in range, a value that
+is not a number, `volume` above 100, a file that cannot be opened, or a file
+that is not mono 16-bit PCM WAV or mono/stereo Ogg Opus, or an Opus file with
+no `libopus.so` on the camera. The message names the cause. A WAV at a
+sample rate the device does not take is accepted here and reported in
+`error` by `/api/v1/audio/playback`.
+
+### RTP Opus stream (`audio.speakerPort`)
+
+With `audio.speakerPort` set (restart-only, 0 = off, the default), the camera
+listens on that UDP port for an RTP Opus stream (RFC 7587, dynamic payload
+type 96..127, mono or stereo) and plays it, for example talkback from the
+ground station. No route starts it: packets arriving is what starts it. Other
+datagrams on the port are ignored.
+
+- The stream plays whenever no clip is playing. A `play` request cuts it off;
+  when the clip ends the stream carries on from the packets arriving then.
+- The stream follows the sender (SSRC) of its first packet; packets from any
+  other sender are ignored until it ends. A jump in sequence numbers of more
+  than 6 ahead (5 lost) or 64 back (a sender that restarted) is picked up, not dropped.
+- 60 ms is buffered before the first sample. Up to 5 lost packets in a row
+  are covered: the last one rebuilt from the next packet's forward error
+  correction when the sender sends it (ffmpeg: `-fec:a 1 -packet_loss:a 10`;
+  a bare `-fec 1` goes to ffmpeg's RTP muxer, which then refuses to open),
+  the others concealed. Late and repeated packets are dropped. A packet
+  still missing when the device has 10 ms left to play is concealed then
+  (up to 5 in a row), so a burst does not empty the output. If it was only
+  late it still plays when it comes, and the delay grows by what was
+  concealed for it. That added delay is not shed until the stream pauses.
+- 500 ms without a packet ends the stream; the device closes and the
+  amplifier pin goes back to idle. The next packet starts it again. Up to
+  100 ms of fading concealment plays after the last packet first.
+- The sender must send in real time. A burst is cut to the newest 120 ms
+  (plus the packet being decoded), so the delay cannot build up without
+  bound; to play a whole recording use `play?file=`. The delay on the camera
+  is at most that plus the output device's buffers (240 ms), about 380 ms with
+  20 ms packets. After delay spikes it can stay near that bound until the
+  stream pauses.
+- If the stream cannot play (no `libopus.so` with a decoder, or the output
+  device refuses), the reason goes to `error` once and the stream is ignored
+  until it pauses for 500 ms.
+- Volume is `audio.speakerVolume` (restart-only).
+- The port is not authenticated: anyone who can reach it can play sound
+  through the camera, as anyone who can reach the HTTP API can.
+
+```bash
+ffmpeg -f alsa -i default -ac 1 -c:a libopus -b:a 32k -f rtp rtp://<device-ip>:<speakerPort>
+```
+
+### `GET /api/v1/audio/stop`
+
+Stop the clip that is playing and drop one that is waiting. An RTP stream
+that is running, also behind that clip, is muted until it pauses for 500 ms.
+Always `200`:
+```json
+{"ok":true,"data":{"stopped":true}}
+```
+
+### `GET /api/v1/audio/playback`
+
+Playback state.
+
+```json
+{"ok":true,"data":{"playing":true,"source":"tone 1000 Hz","position_ms":520,"duration_ms":1000,"clips":3,"error":""}}
+```
+
+| Field | Meaning |
+|---|---|
+| `playing` | A clip is playing or waiting to start |
+| `source` | The file path, `tone <hz> Hz` or `stream udp/<port>` of the current or last clip |
+| `position_ms` / `duration_ms` | Progress of that clip; `duration_ms` is 0 when the length is not known up front (an Opus file, the stream, a streamed WAV) |
+| `clips` | Clips handled since start, including failed ones |
+| `error` | Why the last clip did not play; empty when it did |
+
 ### `GET /metrics/isp`
 
 Return a compact Prometheus-style ISP metrics snapshot.
@@ -1842,6 +1944,7 @@ in Notes. As of `contract_version: 0.29.0`:
 | `/api/v1/record/status` | live counters | live counters | Both backends register a status callback against the live `Star6eTsRecorderState`; Maruko reflects daemon-config-driven recording (mirror/dual). **CV610 from 0.20.0** registers the same callback. |
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
+| `/api/v1/audio/play`, `/stop`, `/playback` | **404** | **404** | **CV610-only from 0.96.18**, and only with `audio.speaker=true`. Speaker playback of WAV and Ogg Opus clips, tones and an RTP Opus stream. |
 | `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,channel,bitrate,fps,gop` when on).  `/dual/idr` returns 200 when active, 404 when not. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
 | `/api/v1/dual/set` | yes | **501** | Star6E-only: the underlying `MI_VENC_*ChnAttr` write path binds to `i6_venc_chn`, but Maruko's venc library expects `i6c_venc_chn` (different layout). Maruko returns 501 until the call path is ported. |
 | `/api/v1/iq` and `/api/v1/iq/set` | full (≈45 params) | full (parity in `maruko_iq.c`) | Star6E/Maruko share one IQ table schema. **CV610 also serves these from 0.18.4, in a DIFFERENT shape** — see "CV610 IQ response shape" below. `/api/v1/iq/import` stays Star6E/Maruko-only and 501s on CV610 (advertised as `routes.iq_import:false`). |
@@ -1860,6 +1963,13 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`), programmed through `pipeline_common_roi_region`. `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **A negative `roi_qp` only ever raises QP (from 0.96.12).** The whole map is lifted by `|roi_qp|`: the innermost band is programmed at delta 0, the outer bands at `|roi_qp|` minus their taper, and a full-frame region at index 0 puts everything outside the bands at `+|roi_qp|` (so `roi_steps + 1` regions, at most 5). The centre is still `|roi_qp|` sharper than the edges, but CBR now pays for it by *lowering* the frame QP instead of raising it. Before 0.96.12 the delta was subtracted from the frame QP, CBR raised the base QP roughly 1:1 to compensate and pinned at the RC ceiling once `base_qp + |roi_qp|` passed it, and the target was missed by multiples: on CV610 (OS02K10 1080p100, `roiQp -20`) **25x** a 1000 kbps target with every frame at QP 51, and 1.4x / 5.8x / 12.0x with `max_qp` 45/40/35. With the lift the same bench held 98-100% of target at 1000, 4000, 10000 and 20000 kbps while the frame QP fell by 2-3 (45.5 -> 42.7 at 1000 kbps). `video0.max_qp` no longer interacts with `roi_qp` that way: a frame QP already at the ceiling only leaves the edges no room to get coarser. Since 0.80.0 a sustained overrun from any cause is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.47.0` (additive; from venc 0.96.18): speaker playback on CV610.
+  `GET /api/v1/audio/play`, `/api/v1/audio/stop` and
+  `/api/v1/audio/playback`, registered when `audio.speaker=true`; files are
+  WAV or Ogg Opus. New restart-only config fields `audio.speaker`,
+  `audio.speakerVolume`, `audio.speakerGpio`, `audio.speakerGpioInverted`
+  and `audio.speakerPort` (RTP Opus stream input); Star6E and Maruko report
+  them unsupported.
 - `0.46.0` (**breaking**, narrower validation; from venc 0.96.9):
   `audio.enabled` + `outgoing.enabled` + `outgoing.audioPort=0` with a
   `frame-shm://` server: an `/api/v1/set` that would create it returns

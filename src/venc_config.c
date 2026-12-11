@@ -148,6 +148,11 @@ void venc_config_defaults(VencConfig *cfg)
 	safe_strcpy(cfg->audio.codec, sizeof(cfg->audio.codec), "opus");
 	cfg->audio.volume = 80;
 	cfg->audio.mute = false;
+	cfg->audio.speaker = false;
+	cfg->audio.speaker_volume = 80;
+	cfg->audio.speaker_gpio = -1;
+	cfg->audio.speaker_gpio_inverted = true;
+	cfg->audio.speaker_port = 0;
 	cfg->outgoing.audio_port = 5601;
 	cfg->outgoing.sidecar_port = 5602;
 
@@ -779,6 +784,15 @@ static void load_audio(const cJSON *root, VencConfigAudio *a)
 	if (a->volume < 0) a->volume = 0;
 	if (a->volume > 100) a->volume = 100;
 	a->mute = json_get_bool(obj, "mute", a->mute);
+	a->speaker = json_get_bool(obj, "speaker", a->speaker);
+	a->speaker_volume = json_get_int(obj, "speakerVolume", a->speaker_volume);
+	if (a->speaker_volume < 0) a->speaker_volume = 0;
+	if (a->speaker_volume > 100) a->speaker_volume = 100;
+	a->speaker_gpio = json_get_int(obj, "speakerGpio", a->speaker_gpio);
+	a->speaker_gpio_inverted = json_get_bool(obj, "speakerGpioInverted",
+		a->speaker_gpio_inverted);
+	a->speaker_port = json_get_int(obj, "speakerPort", a->speaker_port);
+	if (a->speaker_port < 0 || a->speaker_port > 65535) a->speaker_port = 0;
 }
 
 static void load_record(const cJSON *root, VencConfigRecord *s)
@@ -1372,7 +1386,13 @@ static void render_audio(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_field_uint(p,   2, "channels",   cfg->audio.channels,    0);
 	pp_field_string(p, 2, "codec",      cfg->audio.codec,       0);
 	pp_field_int(p,    2, "volume",     cfg->audio.volume,      0);
-	pp_field_bool(p,   2, "mute",       cfg->audio.mute,        1);
+	pp_field_bool(p,   2, "mute",       cfg->audio.mute,        0);
+	pp_field_bool(p,   2, "speaker",    cfg->audio.speaker,     0);
+	pp_field_int(p,    2, "speakerVolume", cfg->audio.speaker_volume, 0);
+	pp_field_int(p,    2, "speakerGpio", cfg->audio.speaker_gpio, 0);
+	pp_field_bool(p,   2, "speakerGpioInverted",
+		cfg->audio.speaker_gpio_inverted, 0);
+	pp_field_int(p,    2, "speakerPort", cfg->audio.speaker_port, 1);
 	pp_section_close(p, 1, is_last);
 }
 
@@ -1588,6 +1608,13 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 		cJSON_AddStringToObject(aud, "codec", cfg->audio.codec);
 		cJSON_AddNumberToObject(aud, "volume", cfg->audio.volume);
 		cJSON_AddBoolToObject(aud, "mute", cfg->audio.mute);
+		cJSON_AddBoolToObject(aud, "speaker", cfg->audio.speaker);
+		cJSON_AddNumberToObject(aud, "speakerVolume",
+			cfg->audio.speaker_volume);
+		cJSON_AddNumberToObject(aud, "speakerGpio", cfg->audio.speaker_gpio);
+		cJSON_AddBoolToObject(aud, "speakerGpioInverted",
+			cfg->audio.speaker_gpio_inverted);
+		cJSON_AddNumberToObject(aud, "speakerPort", cfg->audio.speaker_port);
 	}
 
 	/* record */

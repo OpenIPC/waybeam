@@ -104,7 +104,8 @@ SIGMASTAR_SRC := src/audio_codec.c src/detect_wire.c src/isp_runtime.c \
 MARUKO_ONLY_SRC := src/maruko_mi.c src/maruko_config.c src/maruko_video.c src/maruko_controls.c src/maruko_output.c src/maruko_pipeline.c src/maruko_runtime.c src/maruko_iq.c src/maruko_cus3a.c src/maruko_ts_recorder.c src/maruko_recorder.c src/maruko_audio.c src/maruko_jpeg.c src/maruko_ipu_yolo.c src/maruko_scl_ports.c
 STAR6E_ONLY_SRC := src/star6e_output.c src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_video.c src/star6e_pipeline.c src/star6e_controls.c src/star6e_runtime.c src/star6e_cus3a.c src/star6e_iq.c src/star6e_jpeg.c src/star6e_ipu.c src/star6e_ipu_yolo.c src/star6e_vpe_ports.c src/star6e_awb.c
 CV610_SRC := src/backend_cv610.c src/cv610_runtime.c \
-	src/cv610_audio.c \
+	src/cv610_audio.c src/audio_out.c src/cv610_audio_out.c \
+	src/audio_opus_dec.c src/ogg_opus.c \
 	src/cv610_encoder_config.c \
 	src/cv610_iq.c \
 	src/cv610_modes.c \
@@ -439,7 +440,9 @@ TEST_SRCS    := tests/test_runner.c tests/test_venc_config.c \
                 tests/test_detect_wire.c \
                 tests/test_star6e_vpe_ports.c \
                 tests/test_maruko_scl_ports.c \
-                tests/test_cv610_pq_bin_load.c
+                tests/test_cv610_pq_bin_load.c \
+                tests/test_audio_out.c \
+                tests/test_ogg_opus.c
 # Compiled into the test binary: the shared files, minus main() and debug_osd.c
 # (device only), plus the backend files the tests cover.
 # sensor_select.c's MI_SNR_* deps are stubbed in test_sensor_select.c.
@@ -447,6 +450,7 @@ TEST_LIB_SRCS := \
 	$(filter-out src/main.c src/debug_osd.c,$(SHARED_SRC)) \
 	$(SIGMASTAR_SRC) \
 	src/cv610_pq_bin_load.c src/detect_dequant.c \
+	src/audio_out.c src/audio_opus_dec.c src/ogg_opus.c \
 	src/maruko_audio.c src/maruko_config.c src/maruko_output.c \
 	src/maruko_scl_ports.c src/maruko_video.c \
 	src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_output.c \

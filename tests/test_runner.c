@@ -49,6 +49,8 @@ extern int test_detect_wire(void);
 extern int test_star6e_vpe_ports(void);
 extern int test_maruko_scl_ports(void);
 extern int test_cv610_pq_bin_load(void);
+extern int test_audio_out(void);
+extern int test_ogg_opus(void);
 
 int main(void)
 {
@@ -183,6 +185,11 @@ int main(void)
 	printf("\n--- test_cv610_pq_bin_load ---\n");
 	failures += test_cv610_pq_bin_load();
 
+	printf("\n--- test_ogg_opus ---\n");
+	failures += test_ogg_opus();
+
+	printf("\n--- test_audio_out ---\n");
+	failures += test_audio_out();
 
 	printf("\n=== Results: %d passed, %d failed ===\n",
 		g_test_pass_count, g_test_fail_count);

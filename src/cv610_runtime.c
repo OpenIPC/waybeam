@@ -1,5 +1,6 @@
 #include "cv610_runtime.h"
 
+#include "audio_out.h"
 #include "cv610_audio.h"
 #include "cv610_encoder_config.h"
 #include "pipeline_common.h"
@@ -160,6 +161,7 @@ typedef struct {
 	uint16_t payload_used;
 	DebugOsdState *debug_osd;
 	Cv610AudioState *audio;
+	AudioOut *audio_out;
 	HevcRtpStats rtp_stats;
 	uint32_t frame_ticks;
 	/* PTS (us) of the last frame sent, so the RTP clock follows the
@@ -2889,6 +2891,9 @@ static int cv610_init(void *opaque)
 				"WARNING: CV610 audio did not start; continuing without it "
 				"(cause reported above)\n");
 	}
+	/* After capture.  A running capture owns the audio module (its init, exit
+	 * and pre-clean); without one the output side brings it up per clip. */
+	ctx->audio_out = audio_out_start(&ctx->config, ctx->audio);
 	star6e_recorder_init(&ctx->recorder);
 	pthread_mutex_init(&ctx->rec_writer_lock, NULL);
 	audio_ring_init(&ctx->audio_ring);
@@ -3506,6 +3511,9 @@ static void cv610_teardown(void *opaque)
 	 * the VENC/VPSS teardown below must not race a writer still holding a
 	 * descriptor. */
 	cv610_record_stop(ctx, 0);
+	/* Before cv610_audio_stop(), which takes the audio module down. */
+	audio_out_stop(ctx->audio_out);
+	ctx->audio_out = NULL;
 	cv610_audio_stop(ctx->audio);
 	ctx->audio = NULL;
 	/* AFTER cv610_audio_stop(), which is what joins the capture thread.

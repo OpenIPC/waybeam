@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.17","backend":"star6e","contract_version":"0.46.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.18","backend":"star6e","contract_version":"0.47.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -548,6 +548,21 @@ field reference.
 
 ```sh
 curl http://<device-ip>:<port>/api/v1/audio/status
+```
+
+#### GET /api/v1/audio/play, /stop, /playback
+
+Speaker playback of WAV and Ogg Opus clips and tones (CV610, with
+`audio.speaker=true`). A new clip replaces the one playing. Files are mono
+16-bit PCM WAV at 48 kHz, or Ogg Opus:
+`ffmpeg -i voice.mp3 -ac 1 -c:a libopus -b:a 24k voice.opus`. With
+`audio.speakerPort` set, an RTP Opus stream sent to that UDP port plays too.
+
+```sh
+curl "http://<device-ip>:<port>/api/v1/audio/play?tone=1000&ms=1000"
+curl "http://<device-ip>:<port>/api/v1/audio/play?file=/mnt/mmcblk0p1/hello.wav"
+curl http://<device-ip>:<port>/api/v1/audio/stop
+curl http://<device-ip>:<port>/api/v1/audio/playback
 ```
 
 #### GET /api/v1/transport/status

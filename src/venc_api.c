@@ -607,6 +607,11 @@ static const FieldDesc g_fields[] = {
 	FIELD(audio, codec,        FT_STRING, MUT_RESTART),
 	FIELD(audio, volume,       FT_INT,    MUT_RESTART),
 	FIELD(audio, mute,         FT_BOOL,   MUT_LIVE),
+	FIELD(audio, speaker,      FT_BOOL,   MUT_RESTART),
+	FIELD(audio, speaker_volume, FT_INT,  MUT_RESTART),
+	FIELD(audio, speaker_gpio, FT_INT,    MUT_RESTART),
+	FIELD(audio, speaker_gpio_inverted, FT_BOOL, MUT_RESTART),
+	FIELD(audio, speaker_port, FT_INT,    MUT_RESTART),
 
 	FIELD(fpv, roi_enabled,  FT_BOOL,   MUT_LIVE),
 	FIELD(fpv, roi_qp,       FT_INT,    MUT_LIVE),
@@ -735,6 +740,10 @@ static const FieldAlias g_field_aliases[] = {
 	{ "isp.keepAspect", "isp.keep_aspect" },
 	{ "isp.shutterRule180", "isp.shutter_rule_180" },
 	{ "audio.sampleRate", "audio.sample_rate" },
+	{ "audio.speakerVolume", "audio.speaker_volume" },
+	{ "audio.speakerGpio", "audio.speaker_gpio" },
+	{ "audio.speakerGpioInverted", "audio.speaker_gpio_inverted" },
+	{ "audio.speakerPort", "audio.speaker_port" },
 	{ "record.maxSeconds", "record.max_seconds" },
 	{ "record.maxMB", "record.max_mb" },
 	{ "record.gopSize", "record.gop_size" },
@@ -981,6 +990,10 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 			 * mutability widening here. */
 			"outgoing.sidecar_port",
 			"audio.enabled", "audio.mute",
+			/* Speaker playback, read once by audio_out_start(). */
+			"audio.speaker", "audio.speaker_volume",
+			"audio.speaker_gpio", "audio.speaker_gpio_inverted",
+			"audio.speaker_port",
 			/* Snapshot: the JPEG channel is a second bind target on
 			 * the main stream's VPSS output, so it inherits that
 			 * geometry.  snapshot.width/height are deliberately NOT
@@ -1038,6 +1051,10 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 	    strcmp(canonical_key, "video0.low_latency") == 0)
 		return 0;
 
+	/* Speaker playback (src/audio_out.c) has a CV610 output file only. */
+	if (backend_name && strcmp(backend_name, "cv610") != 0 &&
+	    strncmp(canonical_key, "audio.speaker", 13) == 0)
+		return 0;
 	/* isp.awb_fps paces the Star6E userspace AWB loop (src/star6e_awb.c),
 	 * which exists because the i6e ISP-internal AWB does not converge.
 	 * Maruko has no such loop — its AWB is driven by the SDK's own 3A via
@@ -1210,6 +1227,14 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		if (strcmp(cfg->isp.awb_mode, "auto") != 0 &&
 		    strcmp(cfg->isp.awb_mode, "ct_manual") != 0)
 			return "awb_mode must be 'auto' or 'ct_manual'";
+	}
+	if (strcmp(key, "audio.speaker_volume") == 0) {
+		if (cfg->audio.speaker_volume < 0 || cfg->audio.speaker_volume > 100)
+			return "audio.speaker_volume must be in range [0, 100]";
+	}
+	if (strcmp(key, "audio.speaker_port") == 0) {
+		if (cfg->audio.speaker_port < 0 || cfg->audio.speaker_port > 65535)
+			return "audio.speaker_port must be in range [0, 65535]";
 	}
 	if (strcmp(key, "isp.sensor_bin") == 0) {
 		/* Empty string opts into the /etc/sensors/<sensor>.bin fallback on
