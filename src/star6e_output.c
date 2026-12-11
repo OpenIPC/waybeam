@@ -299,15 +299,21 @@ static int resolve_cached_audio_target(Star6eAudioOutput *ao,
 	if (resolve_audio_target(ao, target) != 0)
 		return -1;
 
-	/* Cache only a consistent read: no writer active and none finished
-	 * in between.  A torn read is still used, uncached, for this send. */
+	/* Use and cache only a consistent read: no writer active and none
+	 * finished in between.  A torn read may pair a just-closed fd with a
+	 * stale address, so this send is dropped instead.  The fence keeps the plain target reads above ordered before the
+	 * re-read of the generation (seqlock reader rule).  GCC rejects
+	 * fences under -fsanitize=thread, which does not model them. */
+#ifndef __SANITIZE_THREAD__
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
 	gen_after = __atomic_load_n(&ao->video_output->transport_gen,
 		__ATOMIC_ACQUIRE);
-	if (gen_after == gen && !(gen & 1)) {
-		ao->cached_target = *target;
-		ao->cached_gen = gen;
-		ao->cache_valid = 1;
-	}
+	if (gen_after != gen || (gen & 1))
+		return -1;
+	ao->cached_target = *target;
+	ao->cached_gen = gen;
+	ao->cache_valid = 1;
 	return 0;
 }
 
@@ -432,60 +438,11 @@ int star6e_output_frame_ring_fill(
 
 void star6e_output_observe_pressure(Star6eOutput *output)
 {
-	uint8_t fill_pct = 0;
-	uint32_t full_drops = 0;
-	uint32_t writes = 0;
-	uint32_t oversize_drops = 0;
-	int have_fill = 0;
-
 	if (!output)
 		return;
-
-	/* Pick the fill source based on the active transport:
-	 *   frame-shm://  frame ring fill (write_idx - read_idx) / slot_count
-	 *   unix://       SIOCOUTQ / SO_SNDBUF
-	 *   udp://        same.  link_controller / external schedulers consume
-	 *                 the resulting in_pressure flag via the sidecar trailer
-	 *                 and adapt with bitrate / fps writes upstream of encode. */
-	if (output->frame_ring) {
-		venc_frame_ring_fill_t fill;
-		if (venc_frame_ring_get_fill(output->frame_ring, &fill) == 0) {
-			fill_pct = fill.fill_pct;
-			full_drops = (uint32_t)fill.full_drops;
-			writes = (uint32_t)fill.writes;
-			oversize_drops = (uint32_t)fill.oversize_drops;
-			have_fill = 1;
-		}
-	} else if ((output->transport == VENC_OUTPUT_URI_UNIX ||
-	            output->transport == VENC_OUTPUT_URI_UDP) &&
-	           output->socket_handle >= 0) {
-		if (output_socket_get_fill_pct(output->socket_handle,
-		    &output->send_queue, &fill_pct) == 0) {
-			full_drops = __atomic_load_n(&output->socket_drops,
-				__ATOMIC_RELAXED);
-			writes = __atomic_load_n(&output->socket_writes,
-				__ATOMIC_RELAXED);
-			have_fill = 1;
-		}
-	}
-
-	if (!have_fill) {
-		/* No transport configured or query failed — clear flag so we
-		 * don't get stuck reporting pressure across teardown / a
-		 * transient ioctl error.  Cached fill_pct stays at its last
-		 * value; trailer readers will see in_pressure=0 either way. */
-		__atomic_store_n(&output->in_pressure, 0, __ATOMIC_RELAXED);
-		return;
-	}
-
-	venc_observe_pressure(fill_pct,
-		&output->in_pressure, &output->pressure_drops);
-
-	__atomic_store_n(&output->last_fill_pct, fill_pct, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->last_full_drops, full_drops, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->last_writes, writes, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->last_oversize_drops, oversize_drops,
-		__ATOMIC_RELAXED);
+	venc_pressure_observe(&output->pressure, output->frame_ring,
+		output->transport, output->socket_handle, &output->send_queue,
+		&output->socket_drops, &output->socket_writes);
 }
 
 uint32_t star6e_output_drain_send_errors(Star6eOutput *output)
@@ -1107,19 +1064,21 @@ int star6e_audio_output_send_rtp(Star6eAudioOutput *audio_output,
 	uint32_t frame_ticks)
 {
 	Star6eAudioSendTarget target;
+	int ret = -1;
 
 	if (!audio_output || !data || len == 0 || !rtp_state)
 		return -1;
-	if (resolve_cached_audio_target(audio_output, &target) != 0)
-		return -1;
-
-	if (rtp_packetizer_send_packet(rtp_state, send_audio_rtp, &target,
-	    data, len, NULL, 0, 0) != 0) {
-		return -1;
-	}
-
+	/* RTP time follows capture cadence: a dropped frame (send failure, no
+	 * target, or a retarget in progress) still advances the timestamp, and
+	 * the sequence too, so the receiver sees a gap instead of later audio
+	 * shifted against video.  Same rule as cv610_audio.c. */
+	if (resolve_cached_audio_target(audio_output, &target) == 0)
+		ret = rtp_packetizer_send_packet(rtp_state, send_audio_rtp,
+			&target, data, len, NULL, 0, 0);
+	if (ret != 0)
+		rtp_state->seq++;
 	rtp_state->timestamp += frame_ticks;
-	return 0;
+	return ret;
 }
 
 void star6e_audio_output_teardown(Star6eAudioOutput *audio_output)

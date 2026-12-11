@@ -65,7 +65,7 @@ static void maruko_service_record_control(MarukoBackendContext *ctx);
 static void maruko_report_frame_gate_setup(FrameGateSetupStatus st,
 	const FrameGate *g, uint32_t slot_count);
 
-static void maruko_scene_request_idr(void *ctx_ptr);
+static void maruko_output_request_idr(void *ctx_ptr);
 
 /* Grace for a mid-run record/stop.  Waiting out a stalled disk on the encode
  * loop would put the stall straight back on the live video path, which is the
@@ -2838,7 +2838,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 
 	/* After the init above, whose reset would clear it.  Rate-limited,
 	 * so forced IDRs coalesce through one 100 ms window. */
-	ctx->output.request_idr = maruko_scene_request_idr;
+	ctx->output.request_idr = maruko_output_request_idr;
 	ctx->output.idr_ctx = ctx;
 
 	/* Adaptive frame gate — set up after the output exists so the ring's
@@ -3690,7 +3690,7 @@ int maruko_pipeline_configure_graph(MarukoBackendContext *ctx)
 
 /* ── Encoded-frame decoders (i6c_venc_strm) ──────────────────────────── */
 
-static uint32_t maruko_scene_frame_size(const i6c_venc_strm *s)
+static uint32_t maruko_stream_frame_size(const i6c_venc_strm *s)
 {
 	uint32_t t = 0;
 	unsigned int i;
@@ -3699,7 +3699,7 @@ static uint32_t maruko_scene_frame_size(const i6c_venc_strm *s)
 	return t;
 }
 
-static uint8_t maruko_scene_is_idr(const i6c_venc_strm *s, int codec)
+static uint8_t maruko_stream_is_idr(const i6c_venc_strm *s, int codec)
 {
 	unsigned int i;
 	if (!s || !s->packet) return 0;
@@ -3747,7 +3747,7 @@ static uint8_t maruko_scene_is_idr(const i6c_venc_strm *s, int codec)
 	return 0;
 }
 
-static void maruko_scene_request_idr(void *ctx_ptr)
+static void maruko_output_request_idr(void *ctx_ptr)
 {
 	MarukoBackendContext *ctx = ctx_ptr;
 	if (idr_rate_limit_allow(ctx->venc_channel))
@@ -4794,8 +4794,8 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 		? stream.packet[0].timestamp : 0;
 
 	int codec = (ctx->cfg.rc_codec == PT_H265) ? 1 : 0;
-	uint32_t frame_size = maruko_scene_frame_size(&stream);
-	uint8_t is_idr = maruko_scene_is_idr(&stream, codec);
+	uint32_t frame_size = maruko_stream_frame_size(&stream);
+	uint8_t is_idr = maruko_stream_is_idr(&stream, codec);
 	g_osd_enc_bytes += frame_size;
 	RtpSidecarEncInfo enc_info;
 	rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
@@ -4933,20 +4933,10 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 
 		/* Producer already cached fill_pct + lifetime stats inside
 		 * maruko_output_observe_pressure() above — read the cache
-		 * instead of re-querying.  One SIOCOUTQ ioctl / ring-fill
-		 * load per frame, not two. */
-		if (ctx->output.frame_ring ||
-		    ((ctx->output.transport == VENC_OUTPUT_URI_UNIX ||
-		      ctx->output.transport == VENC_OUTPUT_URI_UDP) &&
-		     ctx->output.socket_handle >= 0)) {
-			memset(&tinfo, 0, sizeof(tinfo));
-			tinfo.fill_pct = ctx->output.last_fill_pct;
-			tinfo.in_pressure = ctx->output.in_pressure ? 1 : 0;
-			tinfo.pressure_drops = ctx->output.pressure_drops;
-			tinfo.transport_drops = ctx->output.last_full_drops;
-			tinfo.packets_sent = ctx->output.last_writes;
-			tinfo_ptr = &tinfo;
-		}
+		 * instead of re-querying. */
+		tinfo_ptr = venc_pressure_transport_info(&ctx->output.pressure,
+			ctx->output.frame_ring, ctx->output.transport,
+			ctx->output.socket_handle, &tinfo);
 		if (vcfg && vcfg->detect.enabled) {
 			MarukoDetectSnapshot snap;
 			if (maruko_ipu_yolo_snapshot(ctx, &snap)) {

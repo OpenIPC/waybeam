@@ -1712,7 +1712,7 @@ static char *query_transport_status(void)
 	/* `pressure_drops` accumulates while a sidecar probe is subscribed
 	 * (the only time observation runs).  Off-thread RELAXED load —
 	 * naturally aligned, no ordering needed for telemetry. */
-	pressure_drops = __atomic_load_n(&ps->output.pressure_drops,
+	pressure_drops = __atomic_load_n(&ps->output.pressure.pressure_drops,
 		__ATOMIC_RELAXED);
 
 	if (ps->output.frame_ring) {

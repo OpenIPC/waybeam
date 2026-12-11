@@ -102,21 +102,21 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 			.stats = &frame_packetizer, /* slice sizes, every frame */
 		};
 
-		/* Sidecar work — poll, timestamp snapshot, send — is only
-		 * meaningful when the sidecar socket is configured.  Gating
-		 * on sidecar.fd >= 0 avoids one recvfrom syscall, one
-		 * wb_monotonic_us() read, and the sidecar send argument setup
-		 * per frame when the sidecar feature is disabled.  Mirrors
-		 * the Maruko gate from PR #37. */
-		int sidecar_active = (state->sidecar.fd >= 0);
+		/* The sidecar socket is polled every frame it exists -- that
+		 * is how SUBSCRIBE datagrams arrive -- but the timestamp
+		 * snapshot and the send only run for a live subscriber, as on
+		 * Maruko and CV610.  The ENC_INFO frames_since_idr counter is
+		 * advanced by the caller every frame, outside this gate. */
+		int sidecar_active = 0;
 
 		uint32_t frame_rtp_ts = 0;
 		uint16_t seq_before = 0;
 		uint64_t ready_us = 0;
 		uint64_t capture_us = 0;
 
+		rtp_sidecar_poll(&state->sidecar);
+		sidecar_active = rtp_sidecar_is_subscribed(&state->sidecar);
 		if (sidecar_active) {
-			rtp_sidecar_poll(&state->sidecar);
 			frame_rtp_ts = state->rtp_state.timestamp;
 			seq_before = state->rtp_state.seq;
 			ready_us = wb_monotonic_us();
@@ -134,32 +134,13 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 
 		if (sidecar_active) {
 			RtpSidecarTransportInfo tinfo;
-			const RtpSidecarTransportInfo *tinfo_ptr = NULL;
-
-			/* Producer thread already populated output->last_*
-			 * fields and the in_pressure / pressure_drops state
-			 * inside star6e_output_observe_pressure() at the top
-			 * of the frame.  Read those instead of re-querying —
-			 * one SIOCOUTQ ioctl / ring-fill load per frame
-			 * instead of two.  Trailer is only emitted when the
-			 * runtime decided to observe (i.e. a probe is
-			 * subscribed); same thread, no atomic load needed. */
-			if (output->frame_ring ||
-			    ((output->transport == VENC_OUTPUT_URI_UNIX ||
-			      output->transport == VENC_OUTPUT_URI_UDP) &&
-			     output->socket_handle >= 0)) {
-				memset(&tinfo, 0, sizeof(tinfo));
-				tinfo.fill_pct = output->last_fill_pct;
-				tinfo.in_pressure = output->in_pressure ? 1 : 0;
-				tinfo.pressure_drops = output->pressure_drops;
-				/* For socket transports these carry the
-				 * congestion drops / successful sends counted
-				 * in the batch flush; for the frame-shm ring
-				 * they carry the ring's lifetime counters. */
-				tinfo.transport_drops = output->last_full_drops;
-				tinfo.packets_sent = output->last_writes;
-				tinfo_ptr = &tinfo;
-			}
+			/* Read the cache star6e_output_observe_pressure() filled
+			 * at the top of the frame (output->pressure.last_*): one
+			 * SIOCOUTQ ioctl / ring-fill load per frame, not two. */
+			const RtpSidecarTransportInfo *tinfo_ptr =
+				venc_pressure_transport_info(&output->pressure,
+					output->frame_ring, output->transport,
+					output->socket_handle, &tinfo);
 
 			rtp_sidecar_send_frame_detect(&state->sidecar,
 				state->rtp_state.ssrc, frame_rtp_ts,

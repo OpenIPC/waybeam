@@ -1451,28 +1451,53 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 	return NULL;
 }
 
-/* outgoing.fec couples three outgoing keys, so it is checked once on the
- * whole staged config, never per key: `fec=true&maxPayloadSize=1400` must
- * pass in either order.  Parity rides the udp:// / unix:// RTP path and must
- * fit 3800 B; on frame-shm it would cost 1/5 of the encoder rate and send
- * nothing.  Every backend sends parity. */
-static const char *validate_fec_cfg(const VencConfig *cfg)
+typedef enum {
+	COUPLED_OK = 0,
+	COUPLED_FEC,
+	COUPLED_AUDIO_DEST,
+} CoupledRule;
+
+/* Rules that couple several keys, checked once on the whole staged config,
+ * never per key: `fec=true&maxPayloadSize=1400` must pass in either order.
+ * Returns the first rule that fails and its message in *err.
+ *
+ * outgoing.fec: parity rides the udp:// / unix:// RTP path and must fit
+ * 3800 B; on frame-shm it would cost 1/5 of the encoder rate and send
+ * nothing.  Every backend sends parity.
+ *
+ * outgoing.audioPort=0 (with audio and output on) sends audio to the video
+ * destination, which only a udp:// or unix:// socket has: frame-shm://
+ * carries video frames and nothing else.  An unparseable server is left to
+ * the backend's own URI check. */
+static CoupledRule validate_coupled_cfg(const VencConfig *cfg,
+	const char **err)
 {
 	VencOutputUri uri;
 
-	if (!cfg->outgoing.fec)
-		return NULL;
-	if (cfg->outgoing.max_payload_size > VENC_FEC_MAX_PAYLOAD_BYTES)
-		return "outgoing.fec requires outgoing.max_payload_size <= 3780";
-	if (cfg->outgoing.server[0] &&
-	    (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0 ||
-	     (uri.type != VENC_OUTPUT_URI_UDP &&
-	      uri.type != VENC_OUTPUT_URI_UNIX)))
-		return "outgoing.fec requires a udp:// or unix:// server";
-	return NULL;
+	*err = NULL;
+	if (cfg->outgoing.fec) {
+		if (cfg->outgoing.max_payload_size > VENC_FEC_MAX_PAYLOAD_BYTES)
+			*err = "outgoing.fec requires outgoing.max_payload_size <= 3780";
+		else if (cfg->outgoing.server[0] &&
+		    (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0 ||
+		     (uri.type != VENC_OUTPUT_URI_UDP &&
+		      uri.type != VENC_OUTPUT_URI_UNIX)))
+			*err = "outgoing.fec requires a udp:// or unix:// server";
+		if (*err)
+			return COUPLED_FEC;
+	}
+	if (cfg->audio.enabled && cfg->outgoing.enabled &&
+	    cfg->outgoing.audio_port == 0 &&
+	    venc_config_parse_output_uri(cfg->outgoing.server, &uri) == 0 &&
+	    uri.type != VENC_OUTPUT_URI_UDP && uri.type != VENC_OUTPUT_URI_UNIX) {
+		*err = "outgoing.audioPort=0 shares the video destination and "
+			"requires a udp:// or unix:// server";
+		return COUPLED_AUDIO_DEST;
+	}
+	return COUPLED_OK;
 }
 
-const char *venc_api_validate_loaded_config(const VencConfig *cfg)
+const char *venc_api_validate_loaded_config(VencConfig *cfg)
 {
 	/* Keys with rules in validate_field_cfg().  Backend-coupled checks
 	 * (validate_backend_config) intentionally excluded — g_backend is
@@ -1509,7 +1534,16 @@ const char *venc_api_validate_loaded_config(const VencConfig *cfg)
 		if (err)
 			return err;
 	}
-	err = validate_fec_cfg(cfg);
+	/* The audio-destination rule only costs the audio stream, so a file
+	 * carrying it (hub and link bench scripts write it directly) must still
+	 * bring up video: warn, and the backends run audio record-only
+	 * (venc_audio_record_only).  cfg is left as loaded, so a later save
+	 * does not persist an override. */
+	if (validate_coupled_cfg(cfg, &err) == COUPLED_AUDIO_DEST) {
+		fprintf(stderr, "[venc_config] WARNING: %s; audio is recorded "
+			"but not streamed\n", err);
+		err = NULL;
+	}
 	if (err)
 		return err;
 #if HAVE_BACKEND_CV610
@@ -2455,10 +2489,19 @@ static int collect_live_groups(SetQueryParam *params, size_t param_count,
 static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 	size_t param_count, int *status_code, char **response_json)
 {
+	const char *err;
+	CoupledRule rule, carried;
 	size_t i;
 
 	if (!cfg || !params || !status_code || !response_json)
 		return -1;
+
+	/* cfg is still the live config here.  A file can already carry the
+	 * audio-destination combination (load accepts it and runs audio
+	 * record-only), so only a set that CREATES it is refused: otherwise
+	 * every unrelated set on that craft, a link's bitrate writes
+	 * included, would answer 409 until someone fixed audioPort. */
+	carried = validate_coupled_cfg(cfg, &err);
 
 	for (i = 0; i < param_count; i++) {
 		const char *field_err;
@@ -2477,16 +2520,15 @@ static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 		}
 	}
 
-	{
-		const char *err = validate_fec_cfg(cfg);
-
-		if (!err)
-			err = validate_backend_config(g_backend, cfg);
-		if (err) {
-			*status_code = 409;
-			return make_error_json("validation_failed", err,
-				response_json) == 0 ? 1 : -1;
-		}
+	rule = validate_coupled_cfg(cfg, &err);
+	if (rule == COUPLED_AUDIO_DEST && carried == COUPLED_AUDIO_DEST)
+		rule = COUPLED_OK;
+	if (rule == COUPLED_OK)
+		err = validate_backend_config(g_backend, cfg);
+	if (err) {
+		*status_code = 409;
+		return make_error_json("validation_failed", err,
+			response_json) == 0 ? 1 : -1;
 	}
 
 	return 0;

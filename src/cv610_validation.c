@@ -86,16 +86,11 @@ const char *cv610_validate_config(const VencConfig *cfg)
 	if (cfg->video0.low_latency &&
 		uri.type != VENC_OUTPUT_URI_UDP && uri.type != VENC_OUTPUT_URI_UNIX)
 		return "CV610 video0.low_latency requires a udp:// or unix:// server";
-	/* Port 0 shares the video destination, so it needs a socket transport;
-	 * the same rule as cv610_audio_derive_output(). */
-	if (cfg->audio.enabled && cfg->outgoing.audio_port == 0 &&
-		uri.type != VENC_OUTPUT_URI_UDP && uri.type != VENC_OUTPUT_URI_UNIX)
-		return "CV610 audio port 0 requires a udp:// or unix:// video destination";
 	return NULL;
 }
 
 #ifndef HAVE_CV610_HTTP_API
-const char *venc_api_validate_loaded_config(const VencConfig *cfg)
+const char *venc_api_validate_loaded_config(VencConfig *cfg)
 {
 	return cv610_validate_config(cfg);
 }

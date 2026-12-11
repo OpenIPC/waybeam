@@ -93,16 +93,9 @@ typedef struct {
 	uint32_t fec_lost0;
 	uint32_t slice_avg;
 	uint16_t payload_used;
-	/* Transport-pressure observation cache.  Mirrors Star6eOutput; see
-	 * the docstring there.  Populated once per frame by
-	 * maruko_output_observe_pressure, read by the sidecar emit and by
-	 * /api/v1/transport/status on the HTTP thread. */
-	int in_pressure;
-	uint32_t pressure_drops;
-	uint8_t last_fill_pct;
-	uint32_t last_full_drops;
-	uint32_t last_writes;
-	uint32_t last_oversize_drops;
+	/* Transport-pressure observation cache, populated by
+	 * maruko_output_observe_pressure(); see VencPressureCache. */
+	VencPressureCache pressure;
 	int gdr_active;
 	int svct_active;
 	uint8_t gdr_cycle_len;
@@ -137,12 +130,7 @@ int maruko_output_init(MarukoOutput *output, const VencOutputUri *uri,
 /** Initialize frame-level SHM output: create frame ring buffer. */
 int maruko_output_init_frame_shm(MarukoOutput *output, const char *shm_name);
 
-/** Observe transport pressure for telemetry.  Mirrors
- *  star6e_output_observe_pressure: hysteresis flag + in-pressure counter,
- *  caches fill_pct and transport lifetime stats for the sidecar emit /
- *  /api/v1/transport/status to read without a second query.  Should
- *  only be called when there is a sidecar subscriber — the data has
- *  no other live consumer on the producer hot path. */
+/** venc_pressure_observe() here; call only with a sidecar subscriber. */
 void maruko_output_observe_pressure(MarukoOutput *output);
 
 /* Snapshot the frame-shm ring occupancy for the low-water measurement.

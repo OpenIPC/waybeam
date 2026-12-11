@@ -26,7 +26,6 @@ Audio is configured via the `audio` section in `venc.json`, plus the
   },
   "outgoing": {
     "server": "udp://192.168.1.2:5600",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "audioPort": 5601
   }
@@ -101,9 +100,10 @@ vendor library when encoding is enabled.
 
 ## Transport modes
 
-Audio follows the video stream mode set in `outgoing.streamMode`.
+Audio is always RTP, on every backend and transport (`outgoing.streamMode`
+was removed in 0.96.3).
 
-### RTP mode (`"streamMode": "rtp"`)
+### RTP
 
 Standard RTP packetization with 12-byte header:
 
@@ -115,7 +115,7 @@ Standard RTP packetization with 12-byte header:
 | Timestamp | +960 per frame for Opus (48kHz nominal); +`sampleRate/50` for others |
 | Clock rate | 48kHz for Opus (RFC 7587); `sampleRate` for PCM/G.711 |
 
-### Compact mode (`"streamMode": "compact"`)
+### Compact mode (removed)
 
 > Historical: compact mode and the 0xAA framing were removed in 0.96.3/0.96.7.
 

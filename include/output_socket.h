@@ -1,7 +1,9 @@
 #ifndef OUTPUT_SOCKET_H
 #define OUTPUT_SOCKET_H
 
+#include "rtp_sidecar.h"
 #include "venc_config.h"
+#include "venc_frame_ring.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -186,28 +188,15 @@ void output_socket_note_saturation(int socket_handle, OutputSocketQueue *queue);
  * the whole struct is zeroed). */
 int output_socket_capture_capacity(int socket_handle, OutputSocketQueue *queue);
 
-/* Hysteresis watermarks for transport-pressure observation.  Hardcoded
- * (not configurable) — the prior `outgoing.{backpressure,highWaterPct,
- * lowWaterPct}` config knobs were dropped because the value never lived
- * outside the sidecar trailer (frame-skip was rolled back in v0.9.2)
- * and exposing tuning knobs for a passive telemetry signal was more
- * noise than useful.  75/50 matches the values that shipped during the
- * v0.9.2 hardware-bench. */
+/* Hysteresis watermarks (fill %) for transport-pressure observation.
+ * Fixed: the signal is passive telemetry in the sidecar trailer. */
 #define VENC_PRESSURE_HIGH_WATER_PCT 75u
 #define VENC_PRESSURE_LOW_WATER_PCT  50u
 
-/* Observe transport pressure for telemetry only (NOT a skip directive).
- *
- * History: this function used to return 1 to mean "skip-this-frame", and
- * star6e_runtime / maruko_pipeline used that return value to bypass
- * the encoder output for backpressure-driven frames.  That was wrong:
- * H.264/H.265 inter-frame coding requires the reference chain to be
- * intact, so dropping a P-frame post-encode left every following P-frame
- * in the GOP undecodable at the receiver.  Adaptation belongs upstream
- * of encode (lower bitrate, lower fps) — driven by link_controller
- * reading the trailer.  This helper just maintains the hysteresis flag
- * and the "frames observed in pressure" counter (wire field name
- * `pressure_drops` retained for ABI stability across the rollback). */
+/* Observe transport pressure for telemetry only: never a reason to skip a
+ * frame (dropping an encoded P-frame breaks the reference chain; adapt
+ * upstream of encode instead).  Maintains the hysteresis flag and counts
+ * frames observed in pressure (wire name `pressure_drops`). */
 static inline void venc_observe_pressure(uint8_t fill_pct,
 	int *in_pressure, uint32_t *pressure_drops)
 {
@@ -225,5 +214,49 @@ static inline void venc_observe_pressure(uint8_t fill_pct,
 	if (*in_pressure)
 		(*pressure_drops)++;
 }
+
+/* Transport-pressure observation cache (telemetry only -- never gates frame
+ * transmission), one per Star6E / Maruko output.  Populated once per frame
+ * by venc_pressure_observe() on the producer thread and read by the sidecar
+ * emit path on the same thread (one query/frame instead of two) and by the
+ * HTTP /api/v1/transport/status callback on a separate thread.
+ *
+ * in_pressure / pressure_drops: see venc_observe_pressure() above.  uint32_t
+ * fields are read with __atomic_load_n RELAXED off-thread; naturally aligned
+ * on ARMv7 so single-load atomic in practice.
+ *
+ * last_full_drops / last_writes / last_oversize_drops carry the lifetime
+ * counters cached at observation time so the sidecar trailer can report
+ * transport_drops / packets_sent without a second ring fill query.  Sourced
+ * from the ring for frame-shm://, and from the socket counters for udp://
+ * and unix:// (which have no oversize concept, so that one stays 0). */
+typedef struct {
+	int in_pressure;
+	uint32_t pressure_drops;
+	uint8_t last_fill_pct;
+	uint32_t last_full_drops;
+	uint32_t last_writes;
+	uint32_t last_oversize_drops;
+} VencPressureCache;
+
+/* Sample the active transport's fill -- the frame ring when there is one,
+ * else SIOCOUTQ for a udp:// / unix:// socket -- feed venc_observe_pressure()
+ * and refresh the cache.  With no fill source (no transport, or the query
+ * failed) only in_pressure is cleared, so teardown or a transient ioctl
+ * error cannot latch pressure; the cached last_* values are kept.
+ * socket_drops / socket_writes are the output's producer-thread counters. */
+void venc_pressure_observe(VencPressureCache *cache,
+	const venc_frame_ring_t *ring, VencOutputUriType transport,
+	int socket_handle, const OutputSocketQueue *queue,
+	const uint32_t *socket_drops, const uint32_t *socket_writes);
+
+/* Fill the sidecar TRANSPORT_INFO trailer from the cache, on the thread that
+ * runs venc_pressure_observe().  Returns `out`, or NULL when the output has
+ * no fill source (no ring, no open udp:// / unix:// socket), so the trailer
+ * is omitted. */
+const RtpSidecarTransportInfo *venc_pressure_transport_info(
+	const VencPressureCache *cache, const venc_frame_ring_t *ring,
+	VencOutputUriType transport, int socket_handle,
+	RtpSidecarTransportInfo *out);
 
 #endif /* OUTPUT_SOCKET_H */

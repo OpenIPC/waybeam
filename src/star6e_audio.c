@@ -337,7 +337,8 @@ static int start_ai_capture(Star6eAudioState *state, const VencConfig *vcfg)
 static int start_audio_output_and_thread(Star6eAudioState *state,
 	const Star6eOutput *output, const VencConfig *vcfg)
 {
-	state->stream_disabled = (vcfg->outgoing.audio_port < 0);
+	state->stream_disabled = venc_audio_record_only(
+		vcfg->outgoing.audio_port, output->transport);
 	if (state->stream_disabled) {
 		/* Record-only: capture+encode thread still runs to feed rec_ring,
 		 * but no UDP output socket is created and no packets are sent. */

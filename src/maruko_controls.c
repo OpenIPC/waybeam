@@ -1490,7 +1490,7 @@ static char *maruko_query_transport_status(void)
 		return NULL;
 	transport = maruko_output_transport_name(&backend->output);
 
-	pressure_drops = __atomic_load_n(&backend->output.pressure_drops,
+	pressure_drops = __atomic_load_n(&backend->output.pressure.pressure_drops,
 		__ATOMIC_RELAXED);
 
 	if (backend->output.frame_ring) {

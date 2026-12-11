@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.45.0"
+#define VENC_CONTRACT_VERSION "0.46.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -146,8 +146,11 @@ int venc_api_field_supported_for_backend(const char *backend_name,
  * already-parsed config (e.g. just loaded from disk).  Returns NULL when
  * every validated field is in range, or a static error message string
  * pointing at the first offender.  Used by venc_config_load() to refuse
- * boot on configs that would crash MI_VENC_CreateChn or similar. */
-const char *venc_api_validate_loaded_config(const VencConfig *cfg);
+ * boot on configs that would crash MI_VENC_CreateChn or similar.  The one
+ * exception is audioPort=0 on frame-shm://, which /api/v1/set refuses:
+ * here it logs a warning and clears cfg->audio.enabled instead, so video
+ * still starts. */
+const char *venc_api_validate_loaded_config(VencConfig *cfg);
 
 /* Pipeline reinit request flag (shared between API and backend).
  * One path: full teardown + reload from disk + start.  SIGHUP,

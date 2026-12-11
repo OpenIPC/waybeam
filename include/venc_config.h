@@ -418,6 +418,19 @@ int venc_config_parse_server_uri(const char *uri, char *host, size_t host_len,
 /* Parse outgoing.server into a transport-aware structure. */
 int venc_config_parse_output_uri(const char *uri, VencOutputUri *out);
 
+/* True when audio is captured and recorded but not streamed: audioPort < 0,
+ * or audioPort 0 (share the video destination) on a video transport that
+ * has no socket (frame-shm://).  /api/v1/set refuses to create the second
+ * case, but a config file can carry it; leaving frame-shm:// needs a
+ * restart on every backend, so the answer holds for the audio's lifetime. */
+static inline int venc_audio_record_only(int audio_port,
+	VencOutputUriType video_transport)
+{
+	return audio_port < 0 || (audio_port == 0 &&
+		video_transport != VENC_OUTPUT_URI_UDP &&
+		video_transport != VENC_OUTPUT_URI_UNIX);
+}
+
 /* Serialize config to a newly allocated JSON string.  Caller must free(). */
 char *venc_config_to_json_string(const VencConfig *cfg);
 

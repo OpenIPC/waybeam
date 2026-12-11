@@ -2383,6 +2383,105 @@ static int test_outgoing_fec_live(void)
 	return failures;
 }
 
+/* audioPort=0 shares the video destination, which frame-shm:// does not
+ * have.  At load the config is accepted unchanged (video must survive an
+ * audio misconfig, and a later save must not persist an override) and the
+ * backends run audio record-only; /api/v1/set refuses to create it (409).
+ * Audio off, output off or a dedicated port are the controls. */
+static int test_audio_port_zero_needs_socket(void)
+{
+	static const struct {
+		const char *name, *server;
+		bool audio, outgoing;
+		int port;
+		bool record_only;
+	} c[] = {
+		{ "audio0 udp", "udp://127.0.0.1:5600", true, true, 0, false },
+		{ "audio0 unix", "unix://now-video", true, true, 0, false },
+		{ "audio0 frame-shm: starts, record-only, cfg kept", "frame-shm://x", true, true, 0, true },
+		{ "audio0 frame-shm, audio off", "frame-shm://x", false, true, 0, true },
+		{ "audio0 frame-shm, output off", "frame-shm://x", true, false, 0, true },
+		{ "audio5601 frame-shm", "frame-shm://x", true, true, 5601, false },
+		{ "audio-1 frame-shm", "frame-shm://x", true, true, -1, true },
+		{ "audio-1 udp", "udp://127.0.0.1:5600", true, true, -1, true },
+	};
+	VencOutputUri uri;
+	static const char *const backends[] = { "star6e", "cv610", "maruko" };
+	VencConfig cfg;
+	VencApplyCallbacks cb;
+	int failures = 0, status = 0;
+	char response[1024];
+	size_t i;
+
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		venc_config_defaults(&cfg);
+		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
+			c[i].server);
+		cfg.audio.enabled = c[i].audio;
+		cfg.outgoing.enabled = c[i].outgoing;
+		cfg.outgoing.audio_port = c[i].port;
+		CHECK(c[i].name, venc_api_validate_loaded_config(&cfg) == NULL &&
+			cfg.audio.enabled == c[i].audio &&
+			cfg.outgoing.audio_port == c[i].port &&
+			venc_config_parse_output_uri(cfg.outgoing.server, &uri) == 0 &&
+			venc_audio_record_only(cfg.outgoing.audio_port, uri.type) ==
+				c[i].record_only);
+	}
+
+	for (i = 0; i < sizeof(backends) / sizeof(backends[0]); i++) {
+		const char *const be = backends[i];
+
+		venc_config_defaults(&cfg);
+		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
+			"udp://127.0.0.1:5600");
+		cfg.outgoing.enabled = true;
+		cfg.audio.enabled = true;
+		cfg.outgoing.audio_port = 0;
+		reset_api_cb_state();
+		memset(&cb, 0, sizeof(cb));
+		cb.apply_server = test_apply_server;
+		CHECK("audio0 live: frame-shm server rejected",
+			apply_set_query_http(&cfg, be, &cb,
+				"outgoing.server=frame-shm://x", &status, response,
+				sizeof(response)) == 0 && status == 409 &&
+			g_api_cb_state.apply_server_calls == 0 &&
+			strncmp(cfg.outgoing.server, "udp://", 6) == 0);
+		CHECK("audio0 live: unix server accepted",
+			apply_set_query_http(&cfg, be, &cb,
+				"outgoing.server=unix://now-video", &status, response,
+				sizeof(response)) == 0 && status == 200 &&
+			g_api_cb_state.apply_server_calls == 1);
+		venc_api_clear_reinit();
+
+		/* A config that already carries the combination (loaded from a
+		 * file, audio record-only) must not block unrelated sets: only
+		 * a set that creates it is refused. */
+		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
+			"frame-shm://x");
+		cfg.audio.enabled = true;
+		cfg.outgoing.audio_port = 0;
+		CHECK("audio0 live: carried combination, unrelated set accepted",
+			apply_set_query_http(&cfg, be, &cb,
+				"outgoing.sidecar_port=5603", &status, response,
+				sizeof(response)) == 0 && status == 200 &&
+			cfg.outgoing.sidecar_port == 5603);
+		venc_api_clear_reinit();
+
+		/* Audio off on frame-shm: turning it on creates the combination
+		 * and must be refused. */
+		snprintf(cfg.outgoing.server, sizeof(cfg.outgoing.server), "%s",
+			"frame-shm://x");
+		cfg.audio.enabled = false;
+		CHECK("audio0 live: audio.enabled on frame-shm rejected",
+			apply_set_query_http(&cfg, be, &cb, "audio.enabled=true",
+				&status, response, sizeof(response)) == 0 &&
+			status == 409 && !cfg.audio.enabled &&
+			strstr(response, "audioPort=0") != NULL);
+		venc_api_clear_reinit();
+	}
+	return failures;
+}
+
 static int test_resilience_preset_preserves_intra_refresh_qp(void)
 {
 	int failures = 0;
@@ -2906,6 +3005,7 @@ int test_venc_api(void)
 	failures += test_field_support_by_backend();
 	failures += test_outgoing_fec_validation();
 	failures += test_outgoing_fec_live();
+	failures += test_audio_port_zero_needs_socket();
 	failures += test_cv610_restart_only_mutability();
 	failures += test_multi_set_live_success();
 	failures += test_detect_model_path_live_reload();

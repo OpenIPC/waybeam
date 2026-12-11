@@ -1,5 +1,71 @@
 # History
 
+## [0.96.9] - 2026-12-04
+
+Post-removal cleanups; one validation change.
+
+- **Behaviour change (all backends):** `audio.enabled` +
+  `outgoing.enabled` + `outgoing.audioPort=0` with a `frame-shm://` server
+  has no audio destination — `audioPort=0` sends audio to the video
+  destination and the frame ring has none. Star6E and Maruko loaded it and
+  silently sent no audio; CV610 refused to start. All three now apply one
+  shared rule (moved from `cv610_validate_config()` into `venc_api.c`),
+  only with audio and output enabled and only for a server that parses as
+  something other than `udp://` / `unix://`:
+  - **config load:** venc starts video normally and runs audio
+    record-only (captured into recordings, not streamed), printing
+    `[venc_config] WARNING: outgoing.audioPort=0 shares the video
+    destination and requires a udp:// or unix:// server; audio is recorded
+    but not streamed`. The loaded config is not changed, so a later save
+    persists nothing new. An FPV craft must not lose video over an audio
+    setting, and the hub and link bench scripts write the file directly.
+    CV610 exited 1 here before; Star6E and Maruko already recorded audio
+    and failed each send.
+  - **`/api/v1/set`** that would create the combination (a `frame-shm://`
+    server, `audio.enabled=true`, `audioPort=0`) answers 409
+    `validation_failed` and changes nothing. A set on a config that already
+    carries it (loaded from a file) is not refused, so a link's bitrate
+    writes keep working on that craft.
+
+  Use a nonzero `audioPort` (dedicated local UDP) or `-1` (record only).
+  HTTP contract 0.46.0 (`/api/v1/set` gains a 409).
+- **Fix (Star6E, Maruko): a dropped audio frame no longer shifts later
+  audio against video.** The RTP timestamp advanced only after a successful
+  send, so each frame lost to a full `unix://` queue, a missing target or a
+  retarget in progress moved every later packet 20 ms earlier against video.
+  Now, as on CV610, a dropped frame still advances the timestamp and the
+  sequence number (the receiver sees a gap). A target read while a retarget
+  is in progress is dropped instead of being used, since it can pair a
+  just-closed socket with a stale address. Old code; it matters more now
+  that Maruko audio shares the `unix://` video socket.
+- **Performance (Star6E):** with a sidecar port configured but nobody
+  subscribed, each frame no longer takes the RTP/seq snapshot and the
+  capture timestamp only to discard them (one clock read remains: the
+  subscription expiry check); the socket is still polled
+  every frame so `SUBSCRIBE` arrives, and the ENC_INFO `frames_since_idr`
+  counter still advances every frame. Maruko and CV610 already worked this
+  way. No wire change.
+- **Refactor, no behaviour change:** the scene-detector-era helper names are
+  gone (`*_scene_frame_size` / `*_scene_is_idr` / `*_scene_request_idr` are
+  now `*_stream_frame_size` / `*_stream_is_idr` / `*_output_request_idr`);
+  Maruko's `maruko_send_frame_rtp()` lost its unused codec argument; and the
+  identical Star6E / Maruko transport-pressure observers now share
+  `venc_pressure_observe()` and a `VencPressureCache` in `output_socket.c`,
+  plus one `venc_pressure_transport_info()` that fills the sidecar
+  TRANSPORT_INFO trailer from it; the FEC and audio-destination rules are
+  one `validate_coupled_cfg()` shared by the load and `/api/v1/set` paths.
+- **Tests:** `race_closed_ms_bounded` (frame gate) checked the reader's
+  result against a clock loaded before the read, so a reader preempted
+  mid-read failed a correct gate (about 1 in 60 runs on a contended CPU).
+  It now bounds against the clock loaded after the read. New tests cover
+  the `audioPort=0` rule at load (starts, record-only, config unchanged) and on
+  `/api/v1/set` (409) for every backend.
+
+Closes the 0.96 streamline series (0.96.0-0.96.9): eight removals with no
+consumer — Maruko bench probes, `isp.ae_engine`, packet `shm://`, compact
+stream mode, the scene detector, the attitude estimator, QR scanning and the
+BMI270 IMU — plus Maruko audio as RTP on every transport (0.96.7).
+
 ## [0.96.8] - 2026-12-04
 
 The BMI270 IMU is removed from every backend.
