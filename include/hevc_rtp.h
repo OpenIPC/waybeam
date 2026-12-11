@@ -18,8 +18,8 @@ typedef struct {
 } HevcRtpStats;
 
 /** Send one HEVC NAL: single-NAL packet when it fits, else FU-A fragments.
- *  NALs are never aggregated (no RTP Aggregation Packets) so the wire stays
- *  compatible with receivers that only implement single-NAL + FU-A.
+ *  This never aggregates; only CV610 builds Aggregation Packets, with
+ *  hevc_rtp_ap_add() below.
  *  If is_last is non-zero, the final packet carries the RTP marker bit. */
 size_t hevc_rtp_send_nal(const uint8_t *data, size_t len,
 	RtpPacketizerState *rtp, RtpPacketizerWriteFn write_cb, void *opaque,
@@ -53,5 +53,26 @@ size_t hevc_rtp_send_annexb(const uint8_t *data, size_t len,
 	H26xParamSets *params, RtpPacketizerState *rtp,
 	RtpPacketizerWriteFn write_cb, void *opaque, int is_last,
 	size_t max_payload, HevcRtpStats *stats);
+
+/** An RFC 7798 Aggregation Packet (NAL type 48) being filled: buf holds the
+ *  two-byte AP header, then each NAL as a 16-bit size and the NAL.  len and
+ *  count start at 0. */
+typedef struct {
+	size_t len;
+	unsigned count;
+	uint8_t buf[RTP_BUFFER_MAX];
+} HevcRtpAp;
+
+/** Add one NAL to ap.  Returns 0, ap unchanged, when the AP would no longer
+ *  fit in max_payload. */
+int hevc_rtp_ap_add(HevcRtpAp *ap, const uint8_t *nal, size_t nal_len,
+	size_t max_payload);
+
+/** Send what ap holds, without the marker, and empty it: one NAL as a
+ *  single-NAL packet, two or more as one Aggregation Packet.  Returns the
+ *  bytes sent; 0 when ap was empty or the write failed. */
+size_t hevc_rtp_ap_send(HevcRtpAp *ap, RtpPacketizerState *rtp,
+	RtpPacketizerWriteFn write_cb, void *opaque, size_t max_payload,
+	HevcRtpStats *stats);
 
 #endif /* HEVC_RTP_H */

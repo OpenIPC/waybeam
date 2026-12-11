@@ -1,5 +1,53 @@
 # History
 
+## [0.96.13] - 2026-12-05
+
+CV610: the small non-VCL NALs ahead of a picture go out as one RTP
+Aggregation Packet (RFC 7798, NAL type 48) instead of one datagram each.
+
+- **Why:** under preset `sweep` every GOP start (one sweep, 8 frames at
+  720p50) carries VPS, SPS, PPS and two prefix SEI ahead of its first
+  slice: five datagrams, each a radio frame of its own, before the picture
+  starts. As one packet that is four datagrams fewer per GOP start (17 ->
+  13 packets at the sender), 4.2 % of all video packets at 720p50
+  (621 -> 595 packets/s).
+- **Measured on the bench CV610** (IMX662 720p50 `sweep`, 6 slices, over a
+  radio link to a ground receiver at -36 dBm; two interleaved runs per
+  arm). The GOP-start picture compared with the pictures around it, p50:
+
+  | | before | AP |
+  |---|---|---|
+  | its first slice arrives later by | +2.86 / +2.19 ms | +0.49 / +0.61 ms |
+  | its last slice arrives later by | +1.64 / +2.09 ms | +0.97 / +1.27 ms |
+  | packets in the GOP-start picture | 16 / 18 | 14 |
+
+  Decode was the same in both arms (0-1 errors per capture).
+- **This reverses 0.17.0 for CV610, on purpose.** 0.17.0 dropped AP for two
+  reasons:
+  - *A lost AP loses the whole parameter set.* So does a lost VPS, SPS or
+    PPS sent alone: a decoder needs all three. As three datagrams the set
+    is lost if any of them is, about three times as often as the one AP,
+    a short packet like each of them. On CV610 the sets are
+    also repeated, unchanged, at every GOP start, so a receiver that
+    started earlier has them already, and venc FEC parity covers the AP
+    like any other packet.
+  - *Receivers that implement only single-NAL + FU-A packets.* Such a
+    receiver drops or garbles a type-48 packet, so on CV610 it would lose
+    the parameter sets and the recovery-point SEI. The receivers known to
+    consume this stream all handle AP: GStreamer's `rtph265depay`, the
+    ground station's own depayloader, an Android receiver and a desktop
+    viewer. Star6E and Maruko still never aggregate.
+- `hevc_rtp`: `hevc_rtp_ap_add()` builds the AP (header F/LayerId/TID per
+  RFC 7798 4.4.2, bounded by the payload size), `hevc_rtp_ap_send()` sends
+  it, or a lone NAL as a single-NAL packet. `hevc_rtp_send_nal()` still
+  never aggregates.
+- `src/cv610_runtime.c`: VPS, SPS, PPS, AUD and prefix SEI are held until
+  the next NAL that is not one of them, unless it is the access unit's last
+  NAL (that one carries the marker). A failed AP write is a loss gap and
+  ends the access unit, as for a failed NAL. VPS/SPS/PPS in the AP count as
+  sent in band, so they are not prepended again.
+- No API or config change. frame-shm output is unchanged.
+
 ## [0.96.12] - 2026-12-05
 
 ROI (`fpv.roiEnabled`) no longer overruns the bitrate target. A negative

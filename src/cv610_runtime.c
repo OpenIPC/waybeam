@@ -178,7 +178,12 @@ typedef struct {
 		uint32_t slice_bytes;
 		uint16_t max_payload;
 		int status;
+		/* hevc_rtp_param_sets_sent() types of the NALs in ap */
+		uint8_t ap_inband;
 	} txf;
+	/* Prefix non-VCL NALs held for one aggregation packet, see
+	 * cv610_rtp_ap_send(); emptied at every frame begin. */
+	HevcRtpAp ap;
 	/* RTP timestamp and seq when the current frame opened
 	 * (cv610_frame_open), before any of its packets: the sidecar's. */
 	uint32_t frame_rtp_ts;
@@ -1858,6 +1863,52 @@ static void cv610_rtp_frame_begin(Cv610RunnerContext *ctx)
 	memset(&ctx->txf, 0, sizeof(ctx->txf));
 	ctx->txf.max_payload = max_payload;
 	ctx->txf.drops0 = __atomic_load_n(&ctx->output_drops, __ATOMIC_RELAXED);
+	ctx->ap.len = 0;
+	ctx->ap.count = 0;
+}
+
+/* Hold a prefix non-VCL NAL (VPS, SPS, PPS, AUD, prefix SEI) for an
+ * aggregation packet.  Returns 0 for any other type, or when it does not
+ * fit; the caller then sends what is held and this NAL the usual way. */
+static int cv610_rtp_ap_hold(Cv610RunnerContext *ctx, const uint8_t *nal,
+	size_t nal_len, uint8_t type)
+{
+	if (type < 32 || (type > 35 && type != 39))
+		return 0;
+	if (!hevc_rtp_ap_add(&ctx->ap, nal, nal_len, ctx->txf.max_payload))
+		return 0;
+	h26x_param_sets_update(&ctx->param_sets, PT_H265, type, nal, nal_len);
+	if (type <= 34)
+		ctx->txf.ap_inband |= (uint8_t)(1u << (type - 32));
+	return 1;
+}
+
+/* Send the held prefix NALs: one alone as a single-NAL packet, more as one
+ * RFC 7798 aggregation packet (type 48).  A sweep restart's VPS, SPS, PPS
+ * and two SEI were five datagrams ahead of its first slice, and are one. */
+static void cv610_rtp_ap_send(Cv610RunnerContext *ctx)
+{
+	uint8_t types = ctx->txf.ap_inband;
+
+	if (!ctx->ap.count)
+		return;
+	ctx->txf.ap_inband = 0;
+	if (ctx->txf.status != 0) {  /* the AU is already broken: drop them */
+		ctx->ap.len = 0;
+		ctx->ap.count = 0;
+		return;
+	}
+	if (!hevc_rtp_ap_send(&ctx->ap, &ctx->rtp, cv610_video_write, ctx,
+		ctx->txf.max_payload, &ctx->rtp_stats)) {
+		/* as for a failed NAL below: a loss gap, and nothing more of
+		 * this AU */
+		ctx->rtp.seq++;
+		ctx->txf.status = -1;
+		return;
+	}
+	for (uint8_t t = 32; t <= 34; t++)
+		if (types & (1u << (t - 32)))
+			hevc_rtp_param_sets_sent(&ctx->param_sets, t);
 }
 
 /* Packetize the Annex-B NALs in buf.  ends_frame marks the last NAL of buf
@@ -1875,6 +1926,13 @@ static void cv610_rtp_send_nals(Cv610RunnerContext *ctx, const uint8_t *buf,
 		size_t sent;
 
 		nal_type = h26x_util_hevc_nalu_type(nal, nal_len);
+		/* The AU's last NAL carries the marker: never held. */
+		if (!(ends_frame && cursor == len) &&
+		    cv610_rtp_ap_hold(ctx, nal, nal_len, nal_type))
+			continue;
+		cv610_rtp_ap_send(ctx);
+		if (ctx->txf.status != 0)
+			break;
 		(void)hevc_rtp_param_sets_before(&ctx->param_sets, nal_type,
 			nal, nal_len, &ctx->rtp, cv610_video_write, ctx,
 			ctx->txf.max_payload, &ctx->rtp_stats);
@@ -1900,6 +1958,7 @@ static void cv610_rtp_send_nals(Cv610RunnerContext *ctx, const uint8_t *buf,
 /* Close the access unit: parity, then the RTP clock step. */
 static void cv610_rtp_frame_end(Cv610RunnerContext *ctx, uint64_t pts)
 {
+	cv610_rtp_ap_send(ctx);  /* only if the AU lost its last NAL */
 	ctx->slice_avg = venc_fec_slice_avg(ctx->slice_avg, ctx->txf.slices,
 		ctx->txf.slice_bytes);
 	__atomic_store_n(&ctx->payload_used, ctx->txf.max_payload,

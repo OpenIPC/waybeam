@@ -41,7 +41,8 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
 ## Features
 
 - H.265 (HEVC) encoding with CBR / VBR / AVBR / FIXQP rate control
-- RTP packetization (single-NAL + FU-A, fixed `maxPayloadSize`)
+- RTP packetization (single-NAL + FU-A, fixed `maxPayloadSize`; CV610 also
+  aggregates the small non-VCL NALs ahead of a picture)
 - Built-in web dashboard at `/` for configuration, API docs, and IQ tuning
 - HTTP API for live parameter tuning without pipeline restart
 - ISP IQ parameter system: 60+ params, multi-field structs, JSON export/import
@@ -377,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.12","backend":"star6e","contract_version":"0.46.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.13","backend":"star6e","contract_version":"0.46.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
