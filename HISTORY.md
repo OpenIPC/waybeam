@@ -1,5 +1,35 @@
 # History
 
+## [0.96.11] - 2026-12-05
+
+CV610: an IDR request restarts the rate control from the last P-frame's QP.
+
+- **Why:** an IDR request resets the CBR rate control, and with
+  `first_frame_start_qp` at the SDK default (-1) the encoder guesses the next
+  P-frame's QP itself. After a bitrate raise the guess is far too low. At
+  1080p100 with preset `racing` (IMX662), 8 of 8 IDRs requested after a
+  bitrate change were followed by a P-frame of 26-138 kB at QP 25-30, about
+  ten times the usual ~9 kB, and the encoder fell one to two frames behind
+  its input. Over two interleaved rounds, capture-to-ready p50 was
+  22.0 / 15.0 ms without the seed and 13.9 / 13.8 ms with it; the largest
+  P-frame was 14-17 kB. Preset `sweep` never showed the spike, and the seed
+  changes nothing there (p50 13.3 ms both ways).
+- `src/cv610_runtime.c`: the producer thread keeps the last P-frame's
+  `start_qp`; `cv610_request_idr()` writes it, clamped to the rc param's
+  I-frame QP range (the SDK requires it), into `first_frame_start_qp` before
+  `ss_mpi_venc_request_idr()`. The IDR itself keeps its intra-refresh
+  `request_i_qp`. The recorder's forced IDR (producer thread) seeds too, so
+  no IDR restarts from a seed left by an earlier request at another
+  bitrate; a mutex serializes the seed with `cv610_apply_qp_bounds()`,
+  which read-modify-writes the same rc param.
+- The seed stays in the rc param until the next IDR request replaces it. A
+  rate-control reset that is not an IDR request (possibly a bitrate change)
+  starts from that last seed, not from the SDK's own guess; that case is
+  untested either way.
+- From henkwiedig/waybeam_venc `712e2f3` (its seed half; the encoder-backlog
+  drain in that commit is not taken).
+- No API or config change.
+
 ## [0.96.10] - 2026-12-05
 
 The Star6E and Maruko init script writes the pidfile the CV610 one does.
