@@ -1521,7 +1521,8 @@ static int apply_output_enabled(bool on)
 		 * sets.  Firing the un-coalescible IDR on it turned an
 		 * unchanged re-POST into an ungated keyframe at the caller's
 		 * request rate, and a forced IDR re-arms the spacing anchor,
-		 * starving the scene detector for the duration.
+		 * starving every other IDR request (e.g. malformed-AU
+		 * recovery) for the duration.
 		 *
 		 * The guard belongs HERE, not above the branch: the disable
 		 * arm has side effects beyond the flag — it captures

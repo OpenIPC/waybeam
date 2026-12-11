@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.41.0`
+- `contract_version`: `0.42.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -109,8 +109,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.3",
-    "contract_version": "0.41.0",
+    "app_version": "0.96.4",
+    "contract_version": "0.42.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -135,7 +135,7 @@ Response `200`:
       "sensor": { "index": -1, "mode": -1 },
       "isp": { "sensorBin": "/etc/sensors/imx415_greg_fpvXVIII-gpt200.bin", "aeFps": 15, "gainMax": 0, "awbMode": "auto", "awbCt": 5500, "keepAspect": true },
       "image": { "mirror": false, "flip": false, "rotate": 0 },
-      "video0": { "rcMode": "cbr", "fps": 90, "size": "auto", "bitrate": 8192, "gopSize": 1.0, "qpDelta": 0, "sceneThreshold": 0, "sceneHoldoff": 2, "sliceCount": 1, "resilience": "off", "intraRefreshQp": 0, "zoomX": 0.5, "zoomY": 0.5, "framing": "off", "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0 },
+      "video0": { "rcMode": "cbr", "fps": 90, "size": "auto", "bitrate": 8192, "gopSize": 1.0, "qpDelta": 0, "sliceCount": 1, "resilience": "off", "intraRefreshQp": 0, "zoomX": 0.5, "zoomY": 0.5, "framing": "off", "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0 },
       "outgoing": { "enabled": true, "server": "udp://192.168.2.20:5600", "maxPayloadSize": 1400, "connectedUdp": false, "allowUnixEncoderStall": false },
       "fpv": { "roiEnabled": false, "roiQp": -20, "roiSteps": 2, "roiCenter": 0.4, "noiseLevel": 0 },
       "record": { "enabled": false, "mode": "off", "dir": "/tmp/sdcard", "format": "ts", "maxSeconds": 300, "maxMB": 500 },
@@ -186,8 +186,6 @@ Response `200`:
       "video0.gop_size": { "mutability": "live", "supported": true },
       "video0.qp_delta": { "mutability": "live", "supported": true },
       "video0.size": { "mutability": "restart_required", "supported": true },
-      "video0.scene_threshold": { "mutability": "restart_required", "supported": true },
-      "video0.scene_holdoff": { "mutability": "restart_required", "supported": true },
       "video0.slice_count": { "mutability": "restart_required", "supported": true },
       "video0.low_latency": { "mutability": "restart_required", "supported": false },
       "video0.resilience": { "mutability": "restart_required", "supported": true },
@@ -264,7 +262,7 @@ Absent `routes` means an older build: treat every route as possibly present
 and fall back to calling it.
 
 `supported` is backend-specific. Current Star6E and Maruko builds both expose
-scene detection and digital zoom fields, and drive intra refresh from the
+the digital zoom fields, and drive intra refresh from the
 `video0.resilience` preset — but `video0.intraRefreshQp` is advertised on
 CV610 only, because the SigmaStar encoder stores it and ignores it. See the
 per-backend table above.
@@ -338,7 +336,6 @@ including `fpv.roiQp`, `fpv.roiEnabled`, `fpv.roiSteps`, `fpv.roiCenter`,
 `fpv.noiseLevel`, `isp.sensorBin`, `isp.awbMode`, `isp.awbCt`,
 `isp.keepAspect`, `isp.shutterRule180`,
 `video0.rcMode`, `video0.gopSize`, `video0.qpDelta`,
-`video0.sceneThreshold`, `video0.sceneHoldoff`,
 `video0.intraRefreshMode`, `video0.intraRefreshLines`,
 `video0.intraRefreshQp`, `video0.zoomX`, `video0.zoomY`, `video0.framing`,
 `outgoing.maxPayloadSize`,
@@ -376,9 +373,6 @@ curl "http://<device-ip>/api/v1/set?video0.bitrate=4096&system.verbose=true"
 curl "http://<device-ip>/api/v1/set?video0.fps=30&video0.gopSize=1.0"
 ```
 
-When `video0.scene_threshold` is non-zero, the inline scene detector tracks
-frame size EMA and requests IDR after scene change spikes settle.
-
 If a `GET /api/v1/set` request contains multiple `key=value` pairs joined by
 `&`, every field must be live. Mixed live + restart requests are rejected.
 Duplicate fields are also rejected after alias canonicalization, so
@@ -408,9 +402,6 @@ curl "http://<device-ip>/api/v1/set?video0.size=auto"
 curl "http://<device-ip>/api/v1/set?video0.size=720p"
 curl "http://<device-ip>/api/v1/set?video0.size=1080p"
 
-# Enable scene-change IDR control
-curl "http://<device-ip>/api/v1/set?video0.scene_threshold=150"
-
 # Enable 2x digital zoom (encoded resolution becomes half width/height)
 curl "http://<device-ip>/api/v1/set?video0.framing=zoom-2x"
 ```
@@ -423,21 +414,6 @@ Response `200` (includes `"reinit_pending": true`):
 Restart/reinit writes stay single-field by design. Even though the main loop
 debounces reinit requests, clients should send restart-required changes one at
 a time and let each accepted write schedule the pipeline rebuild.
-
-Adaptive control usage notes:
-- Keep `video0.scene_threshold=0` for fixed-GOP workflows and drive keyframe
-  interval through `video0.gop_size`.
-- On the current Star6E IMX335 bench, a practical starting point is:
-  `video0.sceneThreshold=150`, `video0.sceneHoldoff=2`.
-- Tune threshold first, holdoff second. In practice, threshold changes are
-  a safer first response than raising holdoff.
-
-Example Star6E tuning sequence:
-
-```bash
-curl "http://<device-ip>/api/v1/set?video0.sceneThreshold=150"
-curl "http://<device-ip>/api/v1/set?video0.sceneHoldoff=2"
-```
 
 **Validation errors** — some values are rejected before being applied:
 
@@ -1490,9 +1466,10 @@ Response `200`:
 {"ok":true,"data":{"idr":true}}
 ```
 
-If `outgoing.sidecar_port` is enabled at the same time, Star6E also appends
-the scene-detector telemetry trailer to sidecar `FRAME` packets. That
-is the intended external interface for per-frame size/type/complexity observations.
+If `outgoing.sidecar_port` is enabled at the same time, the sidecar `FRAME`
+packets carry the ENC_INFO trailer (per-frame size, type and
+frames-since-IDR). That is the intended external interface for per-frame
+observations.
 
 ### `GET /api/v1/dual/status`
 
@@ -1566,7 +1543,7 @@ Error `404` — dual VENC not active.
 
 Return per-channel IDR-rate-limit counters.  The encoder enforces a minimum
 spacing between honored IDRs to keep bitrate predictable when many sources
-(scene detector, HTTP `/request/idr` and `/api/v1/dual/idr`, recorder
+(HTTP `/request/idr` and `/api/v1/dual/idr`, recorder
 segment rotation) ask for keyframes simultaneously.  This endpoint reports
 how many requests were honored vs. coalesced (dropped) per channel.
 
@@ -2034,11 +2011,10 @@ in Notes. As of `contract_version: 0.29.0`:
 | `isp.sensorBin` (`.bin` import) | live, `MI_ISP_*CmdLoadBinFile` | live, same | **CV610 from 0.81.0**, but a DIFFERENT format and library: HiSilicon PQ images via `OT_PQ_BIN_ImportBinData`. The two families are not interchangeable despite the shared field and extension. On CV610 an empty value is a no-op — there is no `/etc/sensors/<sensor>.bin` fallback. |
 | `/api/v1/awb` | live | live | All three backends register `query_awb_info`. CV610 serves `ot_isp_wb_info` plus `ot_isp_exp_info` (the AE's own applied `exp_time`, `a_gain`, `isp_d_gain`, `ave_lum`) — a different payload from the SigmaStar one, and the instrument the `isp.gainMax`/`isp.shutterMaxUs` mapping was verified against. |
 | `/api/v1/ae` | live + `runtime.active_precrop` | live + `runtime.active_precrop` | Both backends now include `runtime.active_precrop` in the AE response (Maruko parity landed in `0.8.4`). |
-| RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no IMU and no detector, so ATTITUDE and DETECT trailers are never appended; ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change` **and `idr_inserted`** stay 0 because the shared scene detector is not compiled in on this backend. **`idr_inserted` is deliberately not produced here** (corrected in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and on the SigmaStar backends the only writer is the scene detector, so there it is disjoint from `frame_type == IDR`. CV610 has no such controller, so setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second while an identically configured SigmaStar craft reported zero; `gop_state` is 0 on all three backends, as nothing in the tree writes it. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is seeded for every transport. The trailer carries the ring state. |
+| RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no IMU and no detector, so ATTITUDE and DETECT trailers are never appended; ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change`, `gop_state` **and `idr_inserted`** are 0 on all three backends since 0.96.4, when the SigmaStar scene detector (their only writer) was removed; Star6E and Maruko now fill ENC_INFO the same way CV610 does, minus `qp`. **`idr_inserted` is deliberately not produced** (corrected on CV610 in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and no backend has such a controller. Setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is seeded for every transport. The trailer carries the ring state. |
 | `/api/v1/transport/status` | yes | yes | Two distinct field sets by transport: `frame-shm://` (ring fields plus `ringLowWaterSlots`/`otherDrops`) and UDP/Unix (socket subset). `badAuDrops` appears on every transport. **CV610** serves the same endpoint but emits no `badAuDrops` (no packet-table validation in its stream path); its `frame-shm` branch does carry `ringLowWaterSlots` and `otherDrops`, and from 0.88.0 its `udp`/`unix` branch carries `fecParityPkts`, `fecUnprotected` and `rtpPayload`. **Maruko** carries those three from 0.89.0. |
 | `/api/v1/idr/stats` | yes | yes | Identical schema; values reflect each backend's IDR rate-limit. |
 | `video0.codec=h264` | 404 unknown_field | 404 unknown_field | Field retired in 0.10.12; codec is hardcoded H.265 on both backends. |
-| `video0.scene_threshold` / `scene_holdoff` | yes | yes | Restart-required fields; both backends run the shared scene detector. |
 | `video0.framing` / `zoom_x` / `zoom_y` | yes | partial | `framing` requires reinit; zoom presets work on both backends, the `stab` preset is Star6E-only (no-op on Maruko); `zoom_x/y` are live pan controls (ignored under `stab`). |
 | `detect.model_path` / `model_id` / `conf_thresh` / `nms_iou` | **live** | **live** | Both backends hot-swap the NPU detector on the pipeline thread without respawning video. Star6E uses VPE port 1; Maruko uses SCL port 3 and its drain-while-disable teardown. A model whose reported input geometry disagrees with the configured tap is refused and leaves detection off. |
 | `detect.net_width` / `net_height` | restart | restart | Tap geometry is fixed when the VPE/SCL detector port is created. |
@@ -2046,6 +2022,15 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`). `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **`roi_qp` and `video0.max_qp` interact**: the delta is subtracted from the frame QP, so CBR raises the base QP roughly 1:1 to pay for it and pins at the RC ceiling once `base_qp + |roi_qp|` passes it — at which point the target is missed by multiples. The `±20` bound is calibrated for the *default* ceiling; measured on CV610 at a fixed `roiQp -20`, `max_qp` 45/40/35 delivered 1.4x / **5.8x** / **12.0x** of target with the frame QP pinned at the configured ceiling. Star6E's default ceiling is **48**, not 51 (`/proc/mi_modules/mi_venc/mi_venc0`: `MaxQp 48 MinQp 12`), so it has three fewer QP of margin than CV610. Since 0.80.0 a sustained overrun is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.42.0` (**breaking**, scene detector removed; from venc 0.96.4):
+  `video0.scene_threshold` / `video0.scene_holdoff`, their
+  `video0.sceneThreshold` / `video0.sceneHoldoff` aliases and their
+  capabilities entries are gone. `/api/v1/set` of any of them returns 404
+  and the keys in a config file are ignored. A live `video0.fps` /
+  `video0.gop_size` write now always re-derives the GOP (it was skipped
+  while `scene_threshold > 0`). Sidecar ENC_INFO `complexity`,
+  `scene_change` and `idr_inserted` are always 0; `frames_since_idr` is
+  produced on all three backends.
 - `0.41.0` (**breaking**, `outgoing.stream_mode` removed; from venc 0.96.3):
   the field, its `outgoing.streamMode` alias and its capabilities entry are
   gone, along with the `compact` raw-NAL video mode it selected; video is

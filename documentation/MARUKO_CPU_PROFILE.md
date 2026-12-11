@@ -83,8 +83,6 @@ only 13%. **The ISP, not the encoder, is the CPU story.**
 - **IMU** (`imu_bmi270.c`): default is FIFO mode with **no polling thread** —
   drained once per frame (2 I2C transactions). Avoids the known 1600 Hz
   I2C death-spiral. Only the *fallback* path (FIFO init failed) spins at ODR.
-- **Scene detector** (`scene_detector.c`): integer EMA over encoded byte
-  counts, no pixel/histogram work. Negligible.
 - **Verbose log + CPU sample**: gated to ~1 Hz / 500 ms. Negligible.
 
 ## Recommendations (prioritised)

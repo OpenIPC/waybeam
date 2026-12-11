@@ -17,7 +17,7 @@ several places (see "Surprises vs docs" below).
 | HTTP API callbacks | `star6e_controls.c:1130-1149` vs `maruko_controls.c:1042-1061` — identical except `apply_mute=NULL` on Maruko |
 | Codec / rate control | `star6e_pipeline.c:521-552`, `maruko_pipeline.c:638-776` — H.264/H.265 + CBR/VBR/AVBR both sides |
 | Sensor unlock (IMX415/IMX335 cold-boot latch) | `maruko_pipeline.c:930-933` |
-| Scene detector + IDR insert | `maruko_runtime.c:27-28`, sidecar telemetry wired (`maruko_pipeline.c:1295,1489`) |
+| Scene detector + IDR insert | removed from both backends in 0.96.4 |
 | RTP sidecar / transport telemetry | `query_transport_status` bound on both |
 | IQ system (AE/AWB tuning) | `maruko_iq.c` (736 lines) ≈ `star6e_iq.c` (800 lines) parity |
 | Frame-lost overshoot protection | shared `pipeline_common_frame_lost_threshold()` |

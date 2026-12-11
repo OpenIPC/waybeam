@@ -2,6 +2,7 @@
 #define RTP_SIDECAR_H
 
 #include <stdint.h>
+#include <string.h>
 #include <netinet/in.h>
 
 /* ── Wire protocol constants ─────────────────────────────────────────── */
@@ -129,7 +130,9 @@ typedef struct {
  * Appended immediately after RtpSidecarFrame when
  * RTP_SIDECAR_FLAG_ENC_INFO is set.
  *
- * Values come from the inline scene detector's per-frame telemetry.
+ * Producers fill frame_size_bytes, frame_type and frames_since_idr;
+ * complexity, scene_change, gop_state and idr_inserted have no producer
+ * since 0.96.4 and are always 0 (kept for wire compatibility).
  */
 typedef struct {
 	uint32_t frame_size_bytes; /* encoded frame bytes                        */
@@ -316,6 +319,27 @@ typedef struct {
 	uint8_t  idr_inserted;
 	uint16_t frames_since_idr;
 } RtpSidecarEncInfo;
+
+/* Advance the per-stream frames-since-IDR counter (0 on IDR, saturating
+ * ++) and fill the fields every backend knows: size, type and that count.
+ * Call once per encoded frame, subscribed or not, so the count is since the
+ * IDR rather than since the subscription.  idr_inserted, complexity,
+ * scene_change and gop_state have no producer and stay 0; the wire has no
+ * "absent" sentinel, so a consumer reads them as a real 0.  idr_inserted
+ * means "an IDR was REQUESTED after this frame": mirroring frame_type would
+ * only duplicate FLAG_KEYFRAME.  qp is left 0 for the caller. */
+static inline void rtp_sidecar_enc_info_fill(RtpSidecarEncInfo *out,
+	uint16_t *frames_since_idr, uint32_t frame_size, int is_idr)
+{
+	if (is_idr)
+		*frames_since_idr = 0;
+	else if (*frames_since_idr < UINT16_MAX)
+		(*frames_since_idr)++;
+	memset(out, 0, sizeof(*out));
+	out->frame_size_bytes = frame_size;
+	out->frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR : RTP_SIDECAR_FRAME_P;
+	out->frames_since_idr = *frames_since_idr;
+}
 
 /* Host-order transport snapshot passed to rtp_sidecar_send_frame_transport(). */
 typedef struct {

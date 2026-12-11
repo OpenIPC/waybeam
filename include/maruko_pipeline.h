@@ -7,7 +7,6 @@
 #include "maruko_config.h"
 #include "maruko_output.h"
 #include "pipeline_common.h"
-#include "scene_detector.h"
 #include "sensor_select.h"
 #include "frame_gate.h"
 #include "star6e_recorder.h"
@@ -58,7 +57,7 @@ typedef struct {
   MI_SYS_ChnPort_t venc_port;
   SensorSelectResult sensor;
   MarukoBackendConfig cfg;
-  SceneDetector scene;
+  uint16_t frames_since_idr;        /* sidecar ENC_INFO; reset on IDR */
   PipelineRateWatch rate_watch;
   struct DebugOsdState *debug_osd;  /* NULL if debug OSD disabled */
   ImuState *imu;                    /* NULL if IMU disabled or init failed */

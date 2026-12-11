@@ -1,5 +1,36 @@
 # History
 
+## [0.96.4] - 2026-12-04
+
+0.96 streamline series: the scene detector and its two keys are removed.
+
+- **Removed:** `src/scene_detector.c` / `include/scene_detector.h` and the
+  `video0.scene_threshold` / `video0.scene_holdoff` fields (file keys
+  `video0.sceneThreshold` / `sceneHoldoff`) with their aliases, holdoff
+  validation, Maruko backend-config copies, dashboard controls, default
+  config lines and `api_test_suite.sh` save/restore. It shipped off
+  (`sceneThreshold: 0`) and nothing in the ecosystem enabled its IDR
+  insertion.
+- **Telemetry change:** with the threshold at 0 the detector still computed
+  `complexity` on every frame, so Star6E and Maruko on 0.94.x sent a
+  non-zero ENC_INFO `complexity`. It is now always 0; a ground consumer
+  that charts it (waybeam-hub pipeline stats / link-log CSV) sees a flat
+  zero column. waybeam-now does not read it.
+- **Changed:** Star6E and Maruko now fill sidecar ENC_INFO directly, like
+  CV610: `frame_size_bytes`, `frame_type` and a per-backend
+  `frames_since_idr` counter (reset on IDR). `complexity`, `scene_change`
+  and `idr_inserted` are always 0 (`idr_inserted` for CV610's reason: no
+  controller requests a per-frame IDR, and mirroring `frame_type` would
+  double-count). A live `video0.fps` / `video0.gop_size` write now always
+  re-derives the GOP; it was skipped while `scene_threshold > 0`.
+- **Kept:** `*_scene_frame_size`, `*_scene_is_idr` and
+  `*_scene_request_idr` — they feed the OSD byte count, the rate watch and
+  `output.request_idr` malformed-AU recovery.
+- **Compatibility:** `sceneThreshold` / `sceneHoldoff` in an existing
+  `/etc/waybeam.json` load silently and are dropped at the next save.
+  `/api/v1/set` of either key (canonical or alias) returns 404. Sidecar wire
+  layout unchanged. HTTP contract 0.42.0 (breaking: fields removed).
+
 ## [0.96.3] - 2026-12-04
 
 0.96 streamline series: the `compact` stream mode and the

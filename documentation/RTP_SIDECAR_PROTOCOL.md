@@ -58,7 +58,12 @@ trailers keep computable offsets.
 
 **ENC_INFO (0x02), 12 B**: `frame_size_bytes u32`, `frame_type u8`
 (0=P 1=I 2=IDR), `qp u8`, `complexity u8`, `scene_change u8`, `gop_state u8`,
-`idr_inserted u8`, `frames_since_idr u16`.
+`idr_inserted u8`, `frames_since_idr u16`. All three backends fill
+`frame_size_bytes`, `frame_type` and `frames_since_idr` (reset to 0 on an IDR);
+`qp` is CV610-only. `complexity`, `scene_change`, `gop_state` and
+`idr_inserted` have no producer and are always 0 since 0.96.4, when the
+Star6E/Maruko scene detector that fed them was removed; the bytes stay for
+wire compatibility.
 
 **TRANSPORT_INFO (0x04), 16 B**: `fill_pct u8`, `in_pressure u8`, `_pad u8[2]`,
 `transport_drops u32`, `pressure_drops u32`, `packets_sent u32`.

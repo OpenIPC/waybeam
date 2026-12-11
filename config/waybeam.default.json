@@ -35,8 +35,6 @@
     "qpDelta": -12,
     "minQp": 0,
     "maxQp": 0,
-    "sceneThreshold": 0,
-    "sceneHoldoff": 2,
     "sliceCount": 1,
     "lowLatency": false,
     "frameGateCloseSlots": 0,

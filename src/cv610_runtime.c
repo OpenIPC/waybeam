@@ -3109,15 +3109,14 @@ static int cv610_run(void *opaque)
 				}
 			}
 			VencFrameMeta frame_meta;
+			RtpSidecarEncInfo enc;
 
 			is_idr = cv610_frame_is_idr(frame, frame_len);
 			/* Outside the sidecar gate on purpose: a counter that only
 			 * advances while a probe is subscribed would report the
 			 * frames since the subscription, not since the IDR. */
-			if (is_idr)
-				ctx->frames_since_idr = 0;
-			else if (ctx->frames_since_idr < UINT16_MAX)
-				ctx->frames_since_idr++;
+			rtp_sidecar_enc_info_fill(&enc, &ctx->frames_since_idr,
+				(uint32_t)frame_len, is_idr);
 			if (!ctx->slice_census_done &&
 			    ctx->requested_slice_count > 1) {
 				uint32_t vcl_nals = cv610_frame_vcl_nal_count(frame,
@@ -3250,33 +3249,9 @@ static int cv610_run(void *opaque)
 			}
 
 			if (sc_send) {
-				RtpSidecarEncInfo enc;
 				RtpSidecarTransportInfo tinfo;
 				const RtpSidecarTransportInfo *tinfo_ptr = NULL;
 
-				/* Only what CV610 genuinely knows at this point.
-				 * complexity and scene_change stay 0: both come from
-				 * the shared scene detector, which this backend does
-				 * not compile in.  gop_state stays 0 because
-				 * nothing in this tree ever writes it — no backend
-				 * produces it, so this is not a CV610 gap.  Note the
-				 * spec reserves no "absent" sentinel for these, so a
-				 * consumer cannot tell a real 0 from an unproduced
-				 * one; see the follow-up on protocols/rtp-sidecar.md. */
-				memset(&enc, 0, sizeof(enc));
-				enc.frame_size_bytes = (uint32_t)frame_len;
-				enc.frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR
-					: RTP_SIDECAR_FRAME_P;
-				/* Left 0 deliberately, like complexity/scene_change/
-				 * gop_state just below: the field means "the controller
-				 * REQUESTED an IDR after this frame", and this backend has
-				 * no such controller.  Setting it on every IDR made it a
-				 * duplicate of frame_type and FLAG_KEYFRAME, and a ground
-				 * consumer that sums it as "IDR insertions" would read a
-				 * once-per-GOP static scene as one insertion per second
-				 * while an identically configured SigmaStar craft reports
-				 * zero. */
-				enc.idr_inserted = 0;
 				/* start_qp is the encoder's own per-frame value and is
 				 * exactly what the contract asks for ("start QP /
 				 * closest available per-frame QP").  The struct is
@@ -3284,7 +3259,6 @@ static int cv610_run(void *opaque)
 				 * h265_info.ref_type from it. */
 				enc.qp = stream.h265_info.start_qp > 255u
 					? 255u : (uint8_t)stream.h265_info.start_qp;
-				enc.frames_since_idr = ctx->frames_since_idr;
 
 				if (sc_have_ts) {
 					const Cv610TransportSample *ts = &sc_ts;

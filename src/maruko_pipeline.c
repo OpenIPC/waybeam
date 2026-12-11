@@ -60,8 +60,7 @@ static void mk_mirror_record_locks_init(MarukoBackendContext *ctx);
 static void maruko_recorder_start_idr(MarukoBackendContext *ctx);
 static void maruko_service_record_control(MarukoBackendContext *ctx);
 
-/* Rate-limited forced IDR — defined next to the scene detector that was its
- * first caller, and also wired as MarukoOutput::request_idr in
+/* Rate-limited forced IDR — wired as MarukoOutput::request_idr in
  * bind_maruko_pipeline(). */
 static void maruko_report_frame_gate_setup(FrameGateSetupStatus st,
 	const FrameGate *g, uint32_t slot_count);
@@ -2837,9 +2836,8 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 			return -1;
 	}
 
-	/* After the init above, whose reset would clear it.  Same
-	 * rate-limited primitive the scene detector uses, so both producers
-	 * of forced IDRs coalesce through one 100 ms window. */
+	/* After the init above, whose reset would clear it.  Rate-limited,
+	 * so forced IDRs coalesce through one 100 ms window. */
 	ctx->output.request_idr = maruko_scene_request_idr;
 	ctx->output.idr_ctx = ctx;
 
@@ -3737,7 +3735,7 @@ int maruko_pipeline_configure_graph(MarukoBackendContext *ctx)
 	return 0;
 }
 
-/* ── Scene-detector stream decoders (i6c_venc_strm) ──────────────────── */
+/* ── Encoded-frame decoders (i6c_venc_strm) ──────────────────────────── */
 
 static uint32_t maruko_scene_frame_size(const i6c_venc_strm *s)
 {
@@ -4853,10 +4851,9 @@ static int maruko_pipeline_process_stream(MarukoBackendContext *ctx,
 	uint32_t frame_size = maruko_scene_frame_size(&stream);
 	uint8_t is_idr = maruko_scene_is_idr(&stream, codec);
 	g_osd_enc_bytes += frame_size;
-	scene_update(&ctx->scene, frame_size, is_idr,
-		maruko_scene_request_idr, ctx);
-	RtpSidecarEncInfo enc_info = {0};
-	scene_fill_sidecar(&ctx->scene, &enc_info);
+	RtpSidecarEncInfo enc_info;
+	rtp_sidecar_enc_info_fill(&enc_info, &ctx->frames_since_idr,
+		frame_size, is_idr);
 	pipeline_common_rate_watch(&ctx->rate_watch, maruko_controls_vcfg(),
 		frame_size, ready_us);
 

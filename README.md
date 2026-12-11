@@ -62,7 +62,6 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
   ring backs up — no IDR, unlike a bitrate write (all three backends, automatic
   on frame-shm outputs)
 - Intra-refresh (GDR-style rolling stripe) for fast loss recovery on FPV links
-- Scene-change-triggered IDR (Star6E) for clean stream join under packet loss
 - Inline QR scanning (Star6E): overlay-free VPE port1 luma tap + isolated
   `/usr/bin/qr_decode` helper, so a craft reads a pairing marker itself
   without a workstation in the loop
@@ -265,7 +264,6 @@ omitted fields keep their compiled-in defaults.
     "rcMode": "cbr", "fps": 60,
     "bitrate": 8192, "gopSize": 1.0,
     "qpDelta": -12,
-    "sceneThreshold": 0, "sceneHoldoff": 2,
     "sliceCount": 1,
     "lowLatency": false,
     "frameGateCloseSlots": 0, "frameGateMaxClosedMs": 0,
@@ -317,8 +315,7 @@ omitted fields keep their compiled-in defaults.
   only — it is not reachable through `/api/v1/set`.
 - **`video0`** — rate control, fps, resolution, bitrate, GOP,
   per-section QP delta. Video codec is hardcoded H.265 (HEVC).
-  Scene-change-triggered IDR (`sceneThreshold`,
-  `sceneHoldoff`) is on Star6E and Maruko. Intra-refresh and whole-access-unit H.265
+  Intra-refresh and whole-access-unit H.265
   slicing are on Star6E, Maruko and CV610. The
   `framing` knob expands to either digital zoom (Star6E and Maruko) or image
   stabilization (`stab` HW-crop / `stab-fill` floating-image, Star6E only;
@@ -392,7 +389,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.3","backend":"star6e","contract_version":"0.41.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.4","backend":"star6e","contract_version":"0.42.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -407,8 +404,8 @@ curl http://<device-ip>:<port>/api/v1/config
 
 Returns every field with its mutability (`live` or `restart_required`)
 and support status. Support is backend-specific; for example, Star6E
-reports `video0.scene_threshold` / `video0.scene_holdoff` as supported,
-while Maruko reports them as unsupported. Use this to discover which
+reports `isp.awb_fps` (its userspace AWB loop) as supported, while Maruko
+reports it as unsupported. Use this to discover which
 fields can be changed at runtime.
 
 A field MAY also carry an optional `ui` object (data-driven field schema):
@@ -1108,29 +1105,6 @@ zoom  3.00x 640x352
 crop  640x352+640+364
 ```
 
-#### Adaptive Encoder Control (Star6E + Maruko)
-
-| Field | Type | Mutability | Description |
-|-------|------|------------|-------------|
-| `video0.scene_threshold` | uint16 | restart | Scene spike threshold ratio x100 (0=off, 150=1.5x EMA spike detection) |
-| `video0.scene_holdoff` | uint8 | restart | Consecutive spike frames required (default 2) |
-
-CamelCase aliases: `video0.sceneThreshold`, `video0.sceneHoldoff`.
-
-When `scene_threshold` is non-zero, the inline scene detector tracks frame
-size EMA, computes complexity, and requests an IDR after a spike above the
-threshold settles. Use `/api/v1/capabilities` to check backend support
-before writing these fields.
-
-Typical usage:
-- Leave `video0.scene_threshold=0` for fixed-GOP behavior controlled by
-  `video0.gop_size`.
-- Set `video0.scene_threshold=150` for FPV/live links where
-  scene-change-triggered IDRs improve stream recovery.
-- Pair scene detection with `outgoing.sidecar_port>0` when an external
-  controller needs per-frame `frame_type`, `complexity`, `scene_change`,
-  `idr_inserted`, and `frames_since_idr` telemetry on the sidecar.
-
 #### Encoder thread priority (Star6E)
 
 The Star6E encode path — `MI_VENC_GetStream` → RTP packetize → `sendto`, plus
@@ -1826,9 +1800,8 @@ capture_us → [encode] → frame_ready_us → [packetise+send] → last_pkt_sen
 
 This enables measurement of encode duration, send spread, one-way
 latency, frame interval jitter, RTP packet counts and gaps, and
-optionally — when Star6E adaptive encoder control is active — per-frame
-size, QP, complexity, scene-change flag, IDR decision, and
-frames-since-IDR.
+per-frame encoded size, frame type and frames-since-IDR (plus QP on
+CV610).
 
 The sender supports up to 4 concurrent subscribers (keyed by
 addr:port, per-slot 5 s TTL) so a vehicle-local hub consumer, the wfb
@@ -2042,7 +2015,7 @@ the two upstream projects. Across the current ~37 kLoC of `src/` +
 |---|---:|---|
 | OpenIPC/divinus | **~3 %** | `include/sigmastar_types.h` MI ABI structs/enums; IMX sensor unlock register tables in `sensor_select.c`. |
 | OpenIPC/research/venc | **~5 %** | Initial `dlopen` symbol loader pattern; first sketch of the Star6E VENC channel start/stop loop, now substantially refactored. |
-| New to Waybeam | **~92 %** | Maruko backend (entire); dual-backend pipeline architecture; HTTP API + WebUI; ISP/IQ system; custom 3A; recording (MPEG-TS mux, dual VENC, adaptive bitrate); RTP timing sidecar; intra-refresh; scene detection; snapshot channel; IMU driver + ring; SIGHUP-respawn handoff; audio capture (Opus/G.711/PCM RTP + TS). |
+| New to Waybeam | **~92 %** | Maruko backend (entire); dual-backend pipeline architecture; HTTP API + WebUI; ISP/IQ system; custom 3A; recording (MPEG-TS mux, dual VENC, adaptive bitrate); RTP timing sidecar; intra-refresh; snapshot channel; IMU driver + ring; SIGHUP-respawn handoff; audio capture (Opus/G.711/PCM RTP + TS). |
 
 Both upstream projects are MIT licensed (so is Waybeam) — reuse is
 explicit and welcome.  The numbers above are a transparent inventory,

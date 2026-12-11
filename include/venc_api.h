@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.41.0"
+#define VENC_CONTRACT_VERSION "0.42.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -148,8 +148,8 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 void venc_api_set_config_path(const char *path);
 
 /* Return 1 if a config field is supported on the named backend.
- * field_key may be canonical (video0.scene_threshold) or an accepted
- * alias (video0.sceneThreshold). */
+ * field_key may be canonical (video0.gop_size) or an accepted
+ * alias (video0.gopSize). */
 int venc_api_field_supported_for_backend(const char *backend_name,
 	const char *field_key);
 
