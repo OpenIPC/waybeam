@@ -182,6 +182,7 @@ stream on `audio.speakerPort`; `src/audio_out.c` with the SDK calls in
 `src/cv610_audio_out.c`). It works with capture on or off.
 `audio.speakerGpio` names the amplifier enable pin and
 `audio.speakerGpioInverted` its polarity; -1 means the board has no such pin.
+The TipoMan H5SVX board's values, from its stock firmware, are 12 and `true`.
 Design, measurements and what is still unverified:
 `documentation/AUDIO_OUT_PLAN.md`.
 
