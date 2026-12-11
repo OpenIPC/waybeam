@@ -2114,7 +2114,7 @@ static void star6e_runner_teardown(void *opaque)
 			/* Rename so /proc/<pid>/comm reads "waybeam-wd"
 			 * instead of "waybeam".  Required for SIGHUP-respawn
 			 * flow: the new instance spawned by
-			 * star6e_runtime_respawn_after_exit() runs the
+			 * venc_respawn_after_exit() runs the
 			 * comm-based duplicate check at startup; without this
 			 * rename the still-alive watchdog (kept around to
 			 * SIGKILL/sysrq-b a hung parent) reads as "waybeam"

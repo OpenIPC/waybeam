@@ -1,5 +1,11 @@
 # History
 
+## [0.96.17] - 2026-12-11
+
+`src/main.c` follows the formatting rules (tabs, `T *x`), and the stale
+respawn comments and `SIGHUP_REINIT.md` steps are corrected. No behaviour
+change.
+
 ## [0.96.16] - 2026-12-11
 
 Makefile: the sources every backend links are listed once, in `SHARED_SRC`
