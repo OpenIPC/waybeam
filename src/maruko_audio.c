@@ -178,7 +178,7 @@ static int maruko_audio_send(MarukoAudioOutput *ao, const uint8_t *data,
 		return 0;
 	}
 
-	/* Compact (raw): tiny 4-byte preamble, mirrors Star6E format. */
+	/* Raw framing when video is not udp://: AA 01 len_hi len_lo + data. */
 	uint8_t hdr[4];
 	uint16_t max_chunk = ao->max_payload_size > 4 ?
 		(uint16_t)(ao->max_payload_size - 4) : 0;

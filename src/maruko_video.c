@@ -309,87 +309,6 @@ static size_t maruko_send_frame_rtp(const i6c_venc_strm *stream,
 	return total_bytes;
 }
 
-static size_t maruko_send_udp_chunks(const uint8_t *data, size_t length,
-	int socket_handle, const struct sockaddr_storage *dst,
-	socklen_t dst_len, int connected_udp, uint32_t max_size)
-{
-	size_t total_sent = 0;
-	size_t chunk_cap;
-
-	if (!data || length == 0 || socket_handle < 0)
-		return 0;
-	if (!connected_udp && (!dst || dst_len == 0))
-		return 0;
-
-	chunk_cap = max_size ? max_size : 1400;
-	while (total_sent < length) {
-		size_t remaining = length - total_sent;
-		size_t chunk = remaining > chunk_cap ? chunk_cap : remaining;
-		ssize_t rc;
-
-		if (connected_udp) {
-			/* Connected UDP socket: destination was set at
-			 * connect() time. Passing a sockaddr here would
-			 * return EISCONN on some kernels. */
-			rc = send(socket_handle, data + total_sent, chunk, 0);
-		} else {
-			rc = sendto(socket_handle, data + total_sent, chunk, 0,
-				(const struct sockaddr *)dst, dst_len);
-		}
-
-		if (rc < 0)
-			break;
-		total_sent += chunk;
-	}
-	return total_sent;
-}
-
-static size_t maruko_send_frame_compact(const i6c_venc_strm *stream,
-	int socket_handle, const struct sockaddr_storage *dst,
-	socklen_t dst_len, int connected_udp, uint32_t max_size)
-{
-	size_t total_bytes = 0;
-	unsigned int i;
-
-	if (!stream)
-		return 0;
-	if (!connected_udp && !dst)
-		return 0;
-
-	for (i = 0; i < stream->count; ++i) {
-		const i6c_venc_pack *pack = &stream->packet[i];
-
-		if (!pack->data)
-			continue;
-
-		if (pack->packNum > 0) {
-			unsigned int nal_count = (unsigned int)pack->packNum;
-			unsigned int k;
-
-			for (k = 0; k < nal_count; ++k) {
-				MI_U32 length = pack->packetInfo[k].length;
-				MI_U32 offset = pack->packetInfo[k].offset;
-
-				if (length == 0 || offset >= pack->length ||
-				    length > (pack->length - offset))
-					continue;
-				total_bytes += maruko_send_udp_chunks(
-					pack->data + offset, length,
-					socket_handle, dst, dst_len,
-					connected_udp, max_size);
-			}
-		} else if (pack->length > pack->offset) {
-			MI_U32 length = pack->length - pack->offset;
-
-			total_bytes += maruko_send_udp_chunks(pack->data +
-				pack->offset, length, socket_handle, dst,
-				dst_len, connected_udp, max_size);
-		}
-	}
-
-	return total_bytes;
-}
-
 void maruko_video_init_rtp_state(MarukoRtpState *rtp,
 	PAYLOAD_TYPE_E codec, uint32_t sensor_fps)
 {
@@ -526,8 +445,6 @@ size_t maruko_video_send_frame(const i6c_venc_strm *stream,
 	MarukoOutput *output, MarukoRtpState *rtp,
 	H26xParamSets *params, MarukoBackendConfig *cfg, HevcRtpStats *stats)
 {
-	size_t total_bytes;
-
 	if (!stream || !output || !cfg)
 		return 0;
 	if (maruko_video_reject_incomplete_access_unit(stream, output))
@@ -539,14 +456,6 @@ size_t maruko_video_send_frame(const i6c_venc_strm *stream,
 	if (output->socket_handle < 0)
 		return 0;
 
-	if (cfg->stream_mode == MARUKO_STREAM_RTP) {
-		total_bytes = maruko_send_frame_rtp(stream, output, rtp, params,
-			cfg->rc_codec, cfg->rtp_payload_size, stats);
-	} else {
-		total_bytes = maruko_send_frame_compact(stream,
-			output->socket_handle, &output->dst, output->dst_len,
-			output->connected_udp, cfg->max_frame_size);
-	}
-
-	return total_bytes;
+	return maruko_send_frame_rtp(stream, output, rtp, params,
+		cfg->rc_codec, cfg->rtp_payload_size, stats);
 }

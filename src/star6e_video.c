@@ -38,8 +38,10 @@ void star6e_video_reset(Star6eVideoState *state)
 }
 
 void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
-	uint32_t sensor_framerate, const Star6eOutput *output)
+	uint32_t sensor_framerate)
 {
+	RtpSessionState session;
+
 	if (!state || !vcfg)
 		return;
 
@@ -52,20 +54,15 @@ void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
 	rtp_sidecar_sender_close(&state->sidecar);
 	memset(state, 0, sizeof(*state));
 	state->sensor_framerate = sensor_framerate;
-	state->max_frame_size = vcfg->outgoing.max_payload_size;
 	state->rtp_payload_size = vcfg->outgoing.max_payload_size;
 
-	if (output && star6e_output_is_rtp(output)) {
-		RtpSessionState session;
-
-		rtp_session_init(&session, rtp_session_payload_type(PT_H265),
-			sensor_framerate);
-		state->rtp_state.seq = session.seq;
-		state->rtp_state.timestamp = session.timestamp;
-		state->rtp_state.ssrc = session.ssrc;
-		state->rtp_state.payload_type = session.payload_type;
-		state->rtp_frame_ticks = session.frame_ticks;
-	}
+	rtp_session_init(&session, rtp_session_payload_type(PT_H265),
+		sensor_framerate);
+	state->rtp_state.seq = session.seq;
+	state->rtp_state.timestamp = session.timestamp;
+	state->rtp_state.ssrc = session.ssrc;
+	state->rtp_state.payload_type = session.payload_type;
+	state->rtp_frame_ticks = session.frame_ticks;
 
 	if (vcfg->system.verbose) {
 		struct timespec now;
@@ -129,8 +126,8 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 		}
 
 		total_bytes = star6e_output_send_frame(output, stream,
-			state->max_frame_size, send_frame_output_rtp, &rtp_frame);
-		if (frame_packetizer.rtp_packets) /* not frame-shm, compact, dropped AU */
+			send_frame_output_rtp, &rtp_frame);
+		if (frame_packetizer.rtp_packets) /* not frame-shm, dropped AU */
 			__atomic_store_n(&state->payload_used, payload,
 				__ATOMIC_RELAXED);
 		state->slice_avg = venc_fec_slice_avg(state->slice_avg,
@@ -178,13 +175,11 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 		return total_bytes;
 
 	stream_metrics_record_frame(&state->verbose_metrics, total_bytes);
-	if (star6e_output_is_rtp(output)) {
-		state->verbose_packetizer_interval.total_nals += frame_packetizer.total_nals;
-		state->verbose_packetizer_interval.single_packets += frame_packetizer.single_packets;
-		state->verbose_packetizer_interval.fu_packets += frame_packetizer.fu_packets;
-		state->verbose_packetizer_interval.rtp_packets += frame_packetizer.rtp_packets;
-		state->verbose_packetizer_interval.rtp_payload_bytes += frame_packetizer.rtp_payload_bytes;
-	}
+	state->verbose_packetizer_interval.total_nals += frame_packetizer.total_nals;
+	state->verbose_packetizer_interval.single_packets += frame_packetizer.single_packets;
+	state->verbose_packetizer_interval.fu_packets += frame_packetizer.fu_packets;
+	state->verbose_packetizer_interval.rtp_packets += frame_packetizer.rtp_packets;
+	state->verbose_packetizer_interval.rtp_payload_bytes += frame_packetizer.rtp_payload_bytes;
 
 	{
 		StreamMetricsSample sample;
@@ -197,7 +192,7 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 			dprintf(ofd, "[verbose] %lds | %u fps | %u kbps | frame %u | avg %u B/frame | %u packs\n",
 				sample.uptime_s, sample.fps, sample.kbps,
 				state->frame_counter, sample.avg_bytes, stream->count);
-			if (star6e_output_is_rtp(output)) {
+			{
 				unsigned int avg_rtp_payload =
 					state->verbose_packetizer_interval.rtp_packets > 0
 					? (unsigned int)(state->verbose_packetizer_interval.rtp_payload_bytes /

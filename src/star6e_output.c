@@ -16,7 +16,6 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#define STAR6E_RTP_HEADER_SIZE 12
 /* STAR6E_REFTYPE_ENHANCE_P_NOTFORREF (=5) is defined in star6e.h. */
 
 /* Walk the pack list once per pass: size, then copy.  Two passes rather than
@@ -212,31 +211,6 @@ static void star6e_output_abort_oversize(Star6eOutput *output)
 			VENC_FRAME_META_SIZE));
 }
 
-static uint16_t star6e_read_be16(const uint8_t *data)
-{
-	return (uint16_t)((uint16_t)data[0] << 8 | (uint16_t)data[1]);
-}
-
-static uint32_t star6e_read_be32(const uint8_t *data)
-{
-	return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
-		((uint32_t)data[2] << 8) | (uint32_t)data[3];
-}
-
-static void star6e_write_be16(uint8_t *data, uint16_t value)
-{
-	data[0] = (uint8_t)(value >> 8);
-	data[1] = (uint8_t)(value & 0xff);
-}
-
-static void star6e_write_be32(uint8_t *data, uint32_t value)
-{
-	data[0] = (uint8_t)(value >> 24);
-	data[1] = (uint8_t)((value >> 16) & 0xff);
-	data[2] = (uint8_t)((value >> 8) & 0xff);
-	data[3] = (uint8_t)(value & 0xff);
-}
-
 /* Classify a failed send.  Congestion — the peer's datagram queue stayed
  * full for the whole SO_SNDTIMEO window, or the device queue is full — is a
  * transport drop, not a fault, and the EAGAIN case also calibrates the
@@ -369,23 +343,13 @@ void star6e_output_reset(Star6eOutput *output)
 	output->transport = VENC_OUTPUT_URI_UDP;
 }
 
-static Star6eStreamMode star6e_output_stream_mode_from_name(
-	const char *stream_mode_name)
-{
-	if (stream_mode_name && strcmp(stream_mode_name, "compact") == 0)
-		return STAR6E_STREAM_MODE_COMPACT;
-
-	return STAR6E_STREAM_MODE_RTP;
-}
-
 int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
-	const char *stream_mode_name, int connected_udp)
+	int connected_udp)
 {
 	if (!setup)
 		return -1;
 
 	star6e_output_setup_reset(setup);
-	setup->stream_mode = star6e_output_stream_mode_from_name(stream_mode_name);
 	setup->requested_connected_udp = connected_udp ? 1 : 0;
 
 	if (!server_uri || !server_uri[0])
@@ -398,11 +362,6 @@ int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
 	return 0;
 }
 
-int star6e_output_setup_is_rtp(const Star6eOutputSetup *setup)
-{
-	return setup && setup->stream_mode == STAR6E_STREAM_MODE_RTP;
-}
-
 int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 {
 	if (!output)
@@ -412,7 +371,6 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 	if (!setup)
 		return -1;
 
-	output->stream_mode = setup->stream_mode;
 	output->requested_connected_udp = setup->requested_connected_udp;
 	output->allow_unix_encoder_stall = setup->allow_unix_encoder_stall;
 	/* RS parity rides the udp:// / unix:// RTP batch only; no server yet
@@ -456,16 +414,11 @@ int star6e_output_set_fec(Star6eOutput *output, int on)
 {
 	if (!output)
 		return -1;
-	if (on && !output->fec.arena && (!star6e_output_is_rtp(output) ||
-	    (output->transport != VENC_OUTPUT_URI_UDP &&
-	     output->transport != VENC_OUTPUT_URI_UNIX)))
+	if (on && !output->fec.arena &&
+	    output->transport != VENC_OUTPUT_URI_UDP &&
+	    output->transport != VENC_OUTPUT_URI_UNIX)
 		return -1;
 	return venc_fec_set(&output->fec, on);
-}
-
-int star6e_output_is_rtp(const Star6eOutput *output)
-{
-	return output && output->stream_mode == STAR6E_STREAM_MODE_RTP;
 }
 
 int star6e_output_frame_ring_fill(
@@ -904,7 +857,7 @@ static int star6e_output_send_parts(Star6eOutput *output,
 		star6e_batch_flush(output);
 	}
 
-	/* Fallback: either batching inactive (probe/audio/compact paths) or
+	/* Fallback: either batching inactive (probe/audio paths) or
 	 * a packet too big for scratch — send immediately. */
 	if (output_socket_send_parts(output->socket_handle, &output->dst,
 	    output->dst_len, output->connected_udp,
@@ -915,135 +868,6 @@ static int star6e_output_send_parts(Star6eOutput *output,
 	}
 	__atomic_fetch_add(&output->socket_writes, 1, __ATOMIC_RELAXED);
 	return 0;
-}
-
-int star6e_output_send_compact_packet(Star6eOutput *output,
-	const uint8_t *packet, uint32_t packet_size, uint32_t max_size)
-{
-	uint32_t payload_offset = STAR6E_RTP_HEADER_SIZE;
-	uint32_t payload_size;
-	const uint8_t *payload;
-	uint32_t offset = 0;
-	uint8_t marker;
-	uint16_t sequence;
-	uint32_t timestamp;
-	uint32_t ssrc_id;
-	uint32_t max_fragment;
-
-	if (!output || output->socket_handle < 0 ||
-	    !packet || packet_size == 0) {
-		return -1;
-	}
-
-	if (packet_size <= max_size) {
-		ssize_t sent = sendto(output->socket_handle, packet, packet_size, 0,
-			(const struct sockaddr *)&output->dst, output->dst_len);
-
-		if (sent < 0) {
-			star6e_account_send_failure(output,
-				output->socket_handle, 1);
-			return -1;
-		}
-		__atomic_fetch_add(&output->socket_writes, 1,
-			__ATOMIC_RELAXED);
-		return 0;
-	}
-
-	if (max_size <= payload_offset || packet_size <= payload_offset)
-		return 0;
-
-	payload_size = packet_size - payload_offset;
-	payload = packet + payload_offset;
-	marker = packet[1] & 0x80;
-	sequence = star6e_read_be16(packet + 2);
-	timestamp = star6e_read_be32(packet + 4);
-	ssrc_id = star6e_read_be32(packet + 8);
-	max_fragment = max_size - payload_offset;
-
-	while (offset < payload_size) {
-		uint8_t fragment_header[STAR6E_RTP_HEADER_SIZE];
-		struct iovec vec[2];
-		struct msghdr msg;
-		uint32_t fragment_size = payload_size - offset;
-
-		if (fragment_size > max_fragment)
-			fragment_size = max_fragment;
-
-		memcpy(fragment_header, packet, STAR6E_RTP_HEADER_SIZE);
-		fragment_header[1] = (uint8_t)((packet[1] & 0x7f) |
-			((offset + fragment_size >= payload_size) ? marker : 0));
-		star6e_write_be16(fragment_header + 2, sequence++);
-		star6e_write_be32(fragment_header + 4, timestamp);
-		star6e_write_be32(fragment_header + 8, ssrc_id);
-
-		vec[0].iov_base = fragment_header;
-		vec[0].iov_len = sizeof(fragment_header);
-		vec[1].iov_base = (void *)(payload + offset);
-		vec[1].iov_len = fragment_size;
-
-		memset(&msg, 0, sizeof(msg));
-		msg.msg_name = (void *)&output->dst;
-		msg.msg_namelen = output->dst_len;
-		msg.msg_iov = vec;
-		msg.msg_iovlen = 2;
-		if (sendmsg(output->socket_handle, &msg, 0) < 0) {
-			star6e_account_send_failure(output,
-				output->socket_handle, 1);
-			return -1;
-		}
-		__atomic_fetch_add(&output->socket_writes, 1,
-			__ATOMIC_RELAXED);
-		offset += fragment_size;
-	}
-
-	return 0;
-}
-
-size_t star6e_output_send_compact_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size)
-{
-	size_t total_bytes = 0;
-	unsigned int i;
-
-	if (!output || !stream)
-		return 0;
-
-	for (i = 0; i < stream->count; ++i) {
-		const MI_VENC_Pack_t *pack = &stream->packet[i];
-
-		if (!pack->data)
-			continue;
-
-		if (pack->packNum > 0) {
-			unsigned int nal_count = (unsigned int)pack->packNum;
-			unsigned int k;
-
-			for (k = 0; k < nal_count; ++k) {
-				MI_U32 length = pack->packetInfo[k].length;
-				MI_U32 offset = pack->packetInfo[k].offset;
-
-				if (length == 0 || offset >= pack->length ||
-				    length > (pack->length - offset)) {
-					continue;
-				}
-
-				total_bytes += length;
-				(void)star6e_output_send_compact_packet(output,
-					pack->data + offset, length, max_size);
-			}
-			continue;
-		}
-
-		if (pack->length > pack->offset) {
-			MI_U32 length = pack->length - pack->offset;
-
-			total_bytes += length;
-			(void)star6e_output_send_compact_packet(output,
-				pack->data + pack->offset, length, max_size);
-		}
-	}
-
-	return total_bytes;
 }
 
 static size_t star6e_output_send_frame_ring(Star6eOutput *output,
@@ -1141,7 +965,7 @@ static size_t star6e_output_send_frame_ring(Star6eOutput *output,
 }
 
 size_t star6e_output_send_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size,
+	const MI_VENC_Stream_t *stream,
 	Star6eOutputRtpSendFn rtp_send, void *opaque)
 {
 	size_t total;
@@ -1154,16 +978,12 @@ size_t star6e_output_send_frame(Star6eOutput *output,
 	if (output->frame_ring)
 		return star6e_output_send_frame_ring(output, stream);
 
-	if (star6e_output_is_rtp(output)) {
-		if (!rtp_send)
-			return 0;
-		star6e_output_begin_frame(output);
-		total = rtp_send(output, stream, opaque);
-		star6e_output_end_frame(output);
-		return total;
-	}
-
-	return star6e_output_send_compact_frame(output, stream, max_size);
+	if (!rtp_send)
+		return 0;
+	star6e_output_begin_frame(output);
+	total = rtp_send(output, stream, opaque);
+	star6e_output_end_frame(output);
+	return total;
 }
 
 int star6e_output_apply_server(Star6eOutput *output, const char *uri)
@@ -1232,8 +1052,7 @@ void star6e_audio_output_reset(Star6eAudioOutput *audio_output)
 }
 
 int star6e_audio_output_init(Star6eAudioOutput *audio_output,
-	const Star6eOutput *video_output, uint16_t port_override,
-	uint16_t max_payload_size)
+	const Star6eOutput *video_output, uint16_t port_override)
 {
 	if (!audio_output)
 		return -1;
@@ -1244,7 +1063,6 @@ int star6e_audio_output_init(Star6eAudioOutput *audio_output,
 
 	audio_output->video_output = video_output;
 	audio_output->port_override = port_override;
-	audio_output->max_payload_size = max_payload_size;
 	if (port_override == 0) {
 		return 0;
 	}
@@ -1301,68 +1119,6 @@ int star6e_audio_output_send_rtp(Star6eAudioOutput *audio_output,
 
 	rtp_state->timestamp += frame_ticks;
 	return 0;
-}
-
-int star6e_audio_output_send_compact(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len)
-{
-	Star6eAudioSendTarget target;
-	uint16_t max_data;
-	size_t offset = 0;
-
-	if (!audio_output || !data || len == 0 ||
-	    resolve_cached_audio_target(audio_output, &target) != 0) {
-		return -1;
-	}
-
-	max_data = audio_output->max_payload_size > 4 ?
-		(uint16_t)(audio_output->max_payload_size - 4) : 0;
-	if (max_data == 0)
-		return 0;
-
-	while (offset < len) {
-		uint8_t hdr[4];
-		struct iovec vec[2];
-		struct msghdr msg;
-		size_t chunk = len - offset;
-
-		if (chunk > max_data)
-			chunk = max_data;
-
-		hdr[0] = 0xAA;
-		hdr[1] = 0x01;
-		hdr[2] = (uint8_t)((chunk >> 8) & 0xFF);
-		hdr[3] = (uint8_t)(chunk & 0xFF);
-
-		vec[0].iov_base = hdr;
-		vec[0].iov_len = sizeof(hdr);
-		vec[1].iov_base = (void *)(data + offset);
-		vec[1].iov_len = chunk;
-
-		memset(&msg, 0, sizeof(msg));
-		msg.msg_name = (void *)&target.dst;
-		msg.msg_namelen = target.dst_len;
-		msg.msg_iov = vec;
-		msg.msg_iovlen = 2;
-		if (sendmsg(target.socket_handle, &msg, 0) < 0)
-			return -1;
-		offset += chunk;
-	}
-
-	return 0;
-}
-
-int star6e_audio_output_send(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len, RtpPacketizerState *rtp_state,
-	uint32_t frame_ticks)
-{
-	if (audio_output && audio_output->video_output &&
-	    star6e_output_is_rtp(audio_output->video_output)) {
-		return star6e_audio_output_send_rtp(audio_output, data, len,
-			rtp_state, frame_ticks);
-	}
-
-	return star6e_audio_output_send_compact(audio_output, data, len);
 }
 
 void star6e_audio_output_teardown(Star6eAudioOutput *audio_output)

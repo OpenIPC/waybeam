@@ -632,9 +632,7 @@ const TOOLTIPS = {
 
 'outgoing.server':'Destination URI (e.g. udp://192.168.1.1:5600). Applied live',
 
-'outgoing.streamMode':'Transport protocol: rtp (standard). Requires restart',
-
-'outgoing.maxPayloadSize':'Max RTP/compact payload bytes (576..4000). 1400 is safe for most networks; raise for jumbo-frame links (e.g. 4000 for 3993-MTU Realtek). Applied live',
+'outgoing.maxPayloadSize':'Max RTP payload bytes (576..4000). 1400 is safe for most networks; raise for jumbo-frame links (e.g. 4000 for 3993-MTU Realtek). Applied live',
 
 'outgoing.connectedUdp':'Use connected UDP socket for lower kernel overhead. Default: on. Requires restart',
 
@@ -714,8 +712,7 @@ const ENUMS = {
 'isp.awbMode':['auto','ct_manual'],
 'audio.codec':['opus','pcm','g711a','g711u'],
 'record.format':['ts','hevc'],
-'record.mode':['off','mirror','dual','dual-stream'],
-'outgoing.streamMode':['rtp']
+'record.mode':['off','mirror','dual','dual-stream']
 };
 
 const NUMBER_ATTRS = {
@@ -744,7 +741,7 @@ const SECTIONS = [
 {id:'isp',title:'ISP',keys:['isp.sensorBin','isp.gainMax','isp.shutterMaxUs','isp.awbMode','isp.awbCt','isp.aeFps','isp.keepAspect','isp.shutterRule180']},
 {id:'image',title:'Image',keys:['image.mirror','image.flip','image.rotate']},
 {id:'video0',title:'Video',keys:['video0.rcMode','video0.fps','video0.size','video0.bitrate','video0.gopSize','video0.qpDelta','video0.sceneThreshold','video0.sceneHoldoff','video0.resilience','video0.zoomX','video0.zoomY','video0.framing']},
-{id:'outgoing',title:'Outgoing',keys:['outgoing.enabled','outgoing.server','outgoing.streamMode','outgoing.maxPayloadSize','outgoing.connectedUdp','outgoing.allowUnixEncoderStall','outgoing.audioPort','outgoing.sidecarPort']},
+{id:'outgoing',title:'Outgoing',keys:['outgoing.enabled','outgoing.server','outgoing.maxPayloadSize','outgoing.connectedUdp','outgoing.allowUnixEncoderStall','outgoing.audioPort','outgoing.sidecarPort']},
 {id:'discovery',title:'Discovery',keys:['discovery.enabled','discovery.serviceType','discovery.name','discovery.bareAlias']},
 {id:'audio',title:'Audio',keys:['audio.enabled','audio.codec','audio.sampleRate','audio.channels','audio.volume','audio.mute']},
 {id:'fpv',title:'FPV',keys:['fpv.roiEnabled','fpv.roiQp','fpv.roiSteps','fpv.roiCenter','fpv.noiseLevel']},

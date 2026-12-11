@@ -606,7 +606,6 @@ static const FieldDesc g_fields[] = {
 	FIELD_UI(video0, max_qp,       FT_UINT,   MUT_LIVE, &ui_max_qp),
 	FIELD(outgoing, enabled,           FT_BOOL,   MUT_LIVE),
 	FIELD(outgoing, server,            FT_STRING, MUT_LIVE),
-	FIELD(outgoing, stream_mode,       FT_STRING, MUT_RESTART),
 	FIELD(outgoing, max_payload_size,  FT_UINT16, MUT_LIVE),
 	FIELD_UI(outgoing, fec,            FT_BOOL,   MUT_LIVE,    &ui_outgoing_fec),
 	FIELD(outgoing, connected_udp,     FT_BOOL,   MUT_RESTART),
@@ -816,7 +815,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "outgoing.sidecarPort", "outgoing.sidecar_port" },
 	{ "outgoing.connectedUdp", "outgoing.connected_udp" },
 	{ "outgoing.allowUnixEncoderStall", "outgoing.allow_unix_encoder_stall" },
-	{ "outgoing.streamMode", "outgoing.stream_mode" },
 	{ "discovery.serviceType", "discovery.service_type" },
 	{ "discovery.bareAlias", "discovery.bare_alias" },
 	{ "debug.showOsd", "debug.show_osd" },
@@ -1569,8 +1567,8 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 /* outgoing.fec couples three outgoing keys, so it is checked once on the
  * whole staged config, never per key: `fec=true&maxPayloadSize=1400` must
  * pass in either order.  Parity rides the udp:// / unix:// RTP path and must
- * fit 3800 B; on shm it would cost 1/5 of the encoder rate and send nothing.
- * Every backend sends parity. */
+ * fit 3800 B; on frame-shm it would cost 1/5 of the encoder rate and send
+ * nothing.  Every backend sends parity. */
 static const char *validate_fec_cfg(const VencConfig *cfg)
 {
 	VencOutputUri uri;
@@ -1579,8 +1577,6 @@ static const char *validate_fec_cfg(const VencConfig *cfg)
 		return NULL;
 	if (cfg->outgoing.max_payload_size > VENC_FEC_MAX_PAYLOAD_BYTES)
 		return "outgoing.fec requires outgoing.max_payload_size <= 3780";
-	if (strcmp(cfg->outgoing.stream_mode, "rtp") != 0)
-		return "outgoing.fec requires outgoing.stream_mode=rtp";
 	if (cfg->outgoing.server[0] &&
 	    (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0 ||
 	     (uri.type != VENC_OUTPUT_URI_UDP &&

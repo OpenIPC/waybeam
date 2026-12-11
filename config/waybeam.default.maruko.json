@@ -45,7 +45,6 @@
   "outgoing": {
     "enabled": false,
     "server": "",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "connectedUdp": true,
     "audioPort": 5601,

@@ -285,7 +285,6 @@ typedef struct {
 	bool enabled;
 	char server[VENC_CONFIG_STRING_MAX]; /* "udp://host:port", "unix://name",
 	                                      * or "frame-shm://name" */
-	char stream_mode[16];               /* "rtp" or "compact" */
 	uint16_t max_payload_size;
 	bool fec;                       /* RS parity, protocols/venc-fec.md */
 	bool connected_udp;             /* connect() socket (skip per-packet routing) */
