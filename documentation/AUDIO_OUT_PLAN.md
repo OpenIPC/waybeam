@@ -98,7 +98,7 @@ config keys do not change.
   `config/waybeam-cv610-platform.conf`**: `CV610_AUDIO_OUT=1` loads `open_ao`
   with `open_aio` and `open_acodec`. Default 0. `open_adec` is not needed for
   WAV. **Not hardware-tested** (see below).
-- **Docs**: `HTTP_API_CONTRACT.md` (contract 0.39.0), README,
+- **Docs**: `HTTP_API_CONTRACT.md` (contract 0.47.0), README,
   `docs/CV610_BACKEND.md`, `VERSION`, `HISTORY.md`.
 
 ## Behaviour

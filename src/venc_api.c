@@ -1,5 +1,4 @@
 #include "venc_api.h"
-#include "attitude_est.h"
 #include "device_id.h"
 #include "framing_stab_accuracy.h"
 #include "idr_rate_limit.h"
@@ -12,7 +11,6 @@
 #endif
 #if HAVE_BACKEND_STAR6E
 #include "star6e_pipeline.h"
-#include "star6e_luma_tap.h"
 #endif
 #if HAVE_BACKEND_MARUKO
 #include "maruko_pipeline.h"
@@ -42,15 +40,10 @@
 #include <unistd.h>
 
 /* Guard the live max_payload_size ceiling against future tightenings:
- * - RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
- *   truncates above it).
- * - SHM ring slot_data_size is uint32 in the header but published as
- *   uint16-fitting (slot_data + 12 must fit into the 65535 cap that
- *   venc_ring_create rejects). */
+ * RTP_BUFFER_MAX is the hard cap inside the packetizer (silently
+ * truncates above it). */
 _Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= RTP_BUFFER_MAX,
 	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES exceeds RTP_BUFFER_MAX cap");
-_Static_assert(VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12 <= 65535,
-	"VENC_OUTPUT_PAYLOAD_CEILING_BYTES would overflow SHM slot_data_size");
 
 /* ── Shared state (set by venc_api_register) ─────────────────────────── */
 
@@ -527,9 +520,8 @@ static const FieldUi ui_low_latency = {
  * purely from capabilities. */
 static const FieldUi ui_snapshot_enabled = {
 	"Snapshot", "Enabled", "toggle", 0, 0, 0, NULL,
-	"Gate for /api/v1/snapshot.jpg (MJPEG pulse-encode; also the QR-scan "
-	"source — qr_decode reads JPEG). Off means no MJPEG channel is "
-	"allocated and the endpoint answers 503."
+	"Gate for /api/v1/snapshot.jpg (MJPEG pulse-encode). Off means no MJPEG "
+	"channel is allocated and the endpoint answers 503."
 };
 static const FieldUi ui_snapshot_quality = {
 	"Snapshot", "JPEG quality", "number", 1, 99, 1, NULL,
@@ -556,27 +548,6 @@ static const FieldUi ui_outgoing_fec = {
 	"Live: a toggle re-programs the bitrate, which costs one IDR. "
 	"While on, the payload size follows the slice size, with "
 	"maxPayloadSize as its ceiling."
-};
-static const FieldUi ui_qr_tap_enabled = {
-	"QR", "Luma tap", "toggle", 0, 0, 0, NULL,
-	"Enable the overlay-free NV12 luma tap on VPE port1 (Star6E). Unlike the "
-	"MJPEG snapshot, this carries no OSD pixels. Requires port1 to be free: "
-	"turn off video0.framing=stab and detect.enabled first."
-};
-static const FieldUi ui_qr_tap_width = {
-	"QR", "Tap width", "number", 0, 4096, 16, NULL,
-	"Width of the port1 luma tap. 0 = inherit the main stream. A VPE port is "
-	"a real scaler, so this genuinely changes capture resolution."
-};
-static const FieldUi ui_qr_window_ms = {
-	"QR", "Scan window (ms)", "number", 1000, 60000, 500, NULL,
-	"How long a /api/v1/qr/scan holds VPE port1 before the supervisor closes "
-	"it and hands the port back to stab/detect. Re-scanning while a window is "
-	"open only extends the deadline; it never re-opens the port."
-};
-static const FieldUi ui_qr_tap_height = {
-	"QR", "Tap height", "number", 0, 4096, 2, NULL,
-	"Height of the port1 luma tap. 0 = inherit the main stream."
 };
 
 static const FieldDesc g_fields[] = {
@@ -611,7 +582,6 @@ static const FieldDesc g_fields[] = {
 	FIELD_UI(video0, max_qp,       FT_UINT,   MUT_LIVE, &ui_max_qp),
 	FIELD(outgoing, enabled,           FT_BOOL,   MUT_LIVE),
 	FIELD(outgoing, server,            FT_STRING, MUT_LIVE),
-	FIELD(outgoing, stream_mode,       FT_STRING, MUT_RESTART),
 	FIELD(outgoing, max_payload_size,  FT_UINT16, MUT_LIVE),
 	FIELD_UI(outgoing, fec,            FT_BOOL,   MUT_LIVE,    &ui_outgoing_fec),
 	FIELD(outgoing, connected_udp,     FT_BOOL,   MUT_RESTART),
@@ -626,7 +596,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(discovery, name,         FT_STRING, MUT_RESTART),
 	FIELD(discovery, bare_alias,   FT_BOOL,   MUT_RESTART),
 
-	FIELD(isp, ae_engine,         FT_STRING, MUT_RESTART),
 	FIELD(isp, ae_fps,            FT_UINT,   MUT_RESTART),
 	FIELD_UI(isp, awb_fps,        FT_UINT,   MUT_LIVE,    &ui_awb_fps),
 	FIELD(isp, keep_aspect,       FT_BOOL,   MUT_RESTART),
@@ -650,14 +619,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(fpv, roi_center,   FT_DOUBLE, MUT_LIVE),
 	FIELD(fpv, noise_level,  FT_INT,    MUT_RESTART),
 
-	FIELD(imu, enabled,        FT_BOOL,   MUT_RESTART),
-	FIELD(imu, i2c_device,     FT_STRING, MUT_RESTART),
-	FIELD(imu, i2c_addr,       FT_UINT8,  MUT_RESTART),
-	FIELD(imu, sample_rate_hz, FT_INT,    MUT_RESTART),
-	FIELD(imu, gyro_range_dps, FT_INT,    MUT_RESTART),
-	FIELD(imu, cal_file,       FT_STRING, MUT_RESTART),
-	FIELD(imu, cal_samples,    FT_INT,    MUT_RESTART),
-
 	FIELD(record, enabled,     FT_BOOL,   MUT_RESTART),
 	FIELD(record, dir,         FT_STRING, MUT_RESTART),
 	FIELD(record, format,      FT_STRING, MUT_RESTART),
@@ -674,8 +635,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(snapshot, channel,   FT_INT,    MUT_RESTART),
 	FIELD_UI(snapshot, width,  FT_UINT, MUT_RESTART, &ui_snapshot_width),
 	FIELD_UI(snapshot, height, FT_UINT, MUT_RESTART, &ui_snapshot_height),
-	FIELD(video0, scene_threshold,  FT_UINT16, MUT_RESTART),
-	FIELD(video0, scene_holdoff,   FT_UINT8,  MUT_RESTART),
 	FIELD_UI(video0, slice_count,  FT_UINT,   MUT_RESTART, &ui_slice_count),
 	FIELD_UI(video0, low_latency,  FT_BOOL,   MUT_RESTART, &ui_low_latency),
 	/* Frame gate: restart-required like resilience/sliceCount.  It is a
@@ -713,17 +672,6 @@ static const FieldDesc g_fields[] = {
 	 * row; it isn't in /api/v1/config). */
 	FIELD_UI(video0, pause_stab,       FT_BOOL,   MUT_LIVE, &ui_pause_stab),
 	FIELD(debug,  show_osd,    FT_BOOL,   MUT_RESTART),
-	/* Attitude export over the rtp_sidecar trailer (requires imu.enabled;
-	 * Star6E only). MUT_RESTART: the estimator + trailer wiring is set up
-	 * at pipeline init. */
-	FIELD(attitude, enabled,      FT_BOOL, MUT_RESTART),
-	FIELD(attitude, mount_deg,    FT_INT,  MUT_RESTART),
-	FIELD(attitude, invert_roll,  FT_BOOL, MUT_RESTART),
-	FIELD(attitude, invert_pitch, FT_BOOL, MUT_RESTART),
-	FIELD(attitude, axis_fwd,     FT_STRING, MUT_RESTART),
-	FIELD(attitude, axis_down,    FT_STRING, MUT_RESTART),
-	FIELD(attitude, trim_roll_deg,  FT_FLOAT, MUT_RESTART),
-	FIELD(attitude, trim_pitch_deg, FT_FLOAT, MUT_RESTART),
 
 	/* Live, NOT MUT_RESTART: a respawn triggered while detection is running
 	 * leaves the successor's pipeline permanently frameless (stuck ISP CMDQ —
@@ -747,14 +695,6 @@ static const FieldDesc g_fields[] = {
 	FIELD(detect, firmware_path,  FT_STRING, MUT_RESTART),
 	FIELD(detect, infer_interval, FT_INT,    MUT_RESTART),
 	FIELD(detect, osd,            FT_BOOL,   MUT_RESTART),
-	/* MUT_RESTART throughout: the tap port is programmed at graph configure
-	 * time, and reprogramming a live port is exactly what this design exists
-	 * to avoid (see documentation/QR_LUMA_TAP_PLAN.md). */
-	FIELD_UI(qr, tap_enabled, FT_BOOL, MUT_RESTART, &ui_qr_tap_enabled),
-	FIELD_UI(qr, tap_width,   FT_UINT, MUT_RESTART, &ui_qr_tap_width),
-	FIELD_UI(qr, tap_height,  FT_UINT, MUT_RESTART, &ui_qr_tap_height),
-	/* Live: read when a window opens, so a change takes effect next scan. */
-	FIELD_UI(qr, window_ms,   FT_UINT, MUT_LIVE,    &ui_qr_window_ms),
 };
 
 #define FIELD_COUNT (sizeof(g_fields) / sizeof(g_fields[0]))
@@ -795,7 +735,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "fpv.roiSteps", "fpv.roi_steps" },
 	{ "fpv.roiCenter", "fpv.roi_center" },
 	{ "fpv.noiseLevel", "fpv.noise_level" },
-	{ "isp.aeEngine", "isp.ae_engine" },
 	{ "isp.aeFps", "isp.ae_fps" },
 	{ "isp.awbFps", "isp.awb_fps" },
 	{ "isp.keepAspect", "isp.keep_aspect" },
@@ -805,17 +744,9 @@ static const FieldAlias g_field_aliases[] = {
 	{ "audio.speakerGpio", "audio.speaker_gpio" },
 	{ "audio.speakerGpioInverted", "audio.speaker_gpio_inverted" },
 	{ "audio.speakerPort", "audio.speaker_port" },
-	{ "imu.i2cDevice", "imu.i2c_device" },
-	{ "imu.i2cAddr", "imu.i2c_addr" },
-	{ "imu.sampleRateHz", "imu.sample_rate_hz" },
-	{ "imu.gyroRangeDps", "imu.gyro_range_dps" },
-	{ "imu.calFile", "imu.cal_file" },
-	{ "imu.calSamples", "imu.cal_samples" },
 	{ "record.maxSeconds", "record.max_seconds" },
 	{ "record.maxMB", "record.max_mb" },
 	{ "record.gopSize", "record.gop_size" },
-	{ "video0.sceneThreshold", "video0.scene_threshold" },
-	{ "video0.sceneHoldoff", "video0.scene_holdoff" },
 	{ "video0.sliceCount", "video0.slice_count" },
 	{ "video0.lowLatency", "video0.low_latency" },
 	{ "video0.frameGateCloseSlots", "video0.frame_gate_close_slots" },
@@ -832,17 +763,9 @@ static const FieldAlias g_field_aliases[] = {
 	{ "outgoing.sidecarPort", "outgoing.sidecar_port" },
 	{ "outgoing.connectedUdp", "outgoing.connected_udp" },
 	{ "outgoing.allowUnixEncoderStall", "outgoing.allow_unix_encoder_stall" },
-	{ "outgoing.streamMode", "outgoing.stream_mode" },
 	{ "discovery.serviceType", "discovery.service_type" },
 	{ "discovery.bareAlias", "discovery.bare_alias" },
 	{ "debug.showOsd", "debug.show_osd" },
-	{ "attitude.mountDeg", "attitude.mount_deg" },
-	{ "attitude.invertRoll", "attitude.invert_roll" },
-	{ "attitude.invertPitch", "attitude.invert_pitch" },
-	{ "attitude.axisFwd", "attitude.axis_fwd" },
-	{ "attitude.axisDown", "attitude.axis_down" },
-	{ "attitude.trimRollDeg", "attitude.trim_roll_deg" },
-	{ "attitude.trimPitchDeg", "attitude.trim_pitch_deg" },
 	{ "detect.modelPath", "detect.model_path" },
 	{ "detect.firmwarePath", "detect.firmware_path" },
 	{ "detect.inferInterval", "detect.infer_interval" },
@@ -851,10 +774,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "detect.netWidth", "detect.net_width" },
 	{ "detect.netHeight", "detect.net_height" },
 	{ "detect.modelId", "detect.model_id" },
-	{ "qr.tapEnabled", "qr.tap_enabled" },
-	{ "qr.tapWidth", "qr.tap_width" },
-	{ "qr.tapHeight", "qr.tap_height" },
-	{ "qr.windowMs", "qr.window_ms" },
 };
 
 static const char *canonicalize_field_key(const char *key)
@@ -884,7 +803,7 @@ static int cv610_field_is_restart_only(const char *canonical_key)
 		/* outgoing.enabled and outgoing.server LEFT this list in 0.77.0,
 		 * once cv610_apply_output_enabled() and cv610_apply_server()
 		 * existed to honour them.  Order matters and is not cosmetic:
-		 * live_group_supported_for_cfg() gates LIVE_GROUP_OUTGOING on
+		 * live_group_supported() gates LIVE_GROUP_OUTGOING on
 		 * those callbacks being present, so widening first would have
 		 * advertised `live` in /api/v1/capabilities while every write
 		 * was rejected -- the exact lie this list exists to prevent. */
@@ -1132,21 +1051,10 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 	    strcmp(canonical_key, "video0.low_latency") == 0)
 		return 0;
 
-	/* These controls have no Maruko implementation.  Keep them in the shared
-	 * schema so clients can render one dashboard, but advertise them honestly
-	 * and reject writes before they reach a missing callback or route.
-	 *
-	 * video0.min_qp/max_qp left this list when maruko_apply_qp_bounds()
-	 * landed; Maruko is the same MI VENC RC as Star6E, so the bounds are
-	 * the same u32MinQp/u32MaxQp write. */
 	/* Speaker playback (src/audio_out.c) has a CV610 output file only. */
 	if (backend_name && strcmp(backend_name, "cv610") != 0 &&
 	    strncmp(canonical_key, "audio.speaker", 13) == 0)
 		return 0;
-	if (backend_name && strcmp(backend_name, "maruko") == 0 &&
-	    strncmp(canonical_key, "qr.", 3) == 0)
-		return 0;
-
 	/* isp.awb_fps paces the Star6E userspace AWB loop (src/star6e_awb.c),
 	 * which exists because the i6e ISP-internal AWB does not converge.
 	 * Maruko has no such loop — its AWB is driven by the SDK's own 3A via
@@ -1328,10 +1236,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		if (cfg->audio.speaker_port < 0 || cfg->audio.speaker_port > 65535)
 			return "audio.speaker_port must be in range [0, 65535]";
 	}
-	if (strcmp(key, "isp.ae_engine") == 0) {
-		if (strcmp(cfg->isp.ae_engine, "sdk") != 0)
-			return "ae_engine must be 'sdk'";
-	}
 	if (strcmp(key, "isp.sensor_bin") == 0) {
 		/* Empty string opts into the /etc/sensors/<sensor>.bin fallback on
 		 * the SigmaStar backends -- on CV610 it is a no-op, and there is no
@@ -1400,32 +1304,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 			return "resilience must be one of: off, rescue, quality, "
 				"sprint, racing, sweep, endurance, patrol, rally, range, "
 				"fpv, ltr, ltr:<1-255>";
-	}
-	if (strcmp(key, "attitude.mount_deg") == 0) {
-		int v = cfg->attitude.mount_deg;
-		if (v != 0 && v != 90 && v != 180 && v != 270)
-			return "mount_deg must be 0, 90, 180, or 270";
-	}
-	if (strcmp(key, "attitude.trim_roll_deg") == 0) {
-		float v = cfg->attitude.trim_roll_deg;
-		if (!isfinite(v) || v < -180.0f || v > 180.0f)
-			return "trim_roll_deg must be finite, in range [-180, 180]";
-	}
-	if (strcmp(key, "attitude.trim_pitch_deg") == 0) {
-		float v = cfg->attitude.trim_pitch_deg;
-		if (!isfinite(v) || v < -180.0f || v > 180.0f)
-			return "trim_pitch_deg must be finite, in range [-180, 180]";
-	}
-	if (strcmp(key, "attitude.axis_fwd") == 0 ||
-	    strcmp(key, "attitude.axis_down") == 0) {
-		/* Reject unparseable or non-orthogonal fwd/down at set time —
-		 * otherwise the estimator silently falls back to identity at
-		 * init and reports a wrong-but-"valid" attitude. */
-		AttitudeAxisMap probe;
-		if (attitude_axis_map_init(&probe, cfg->attitude.axis_fwd,
-		        cfg->attitude.axis_down, 0.0f, 0.0f) != 0)
-			return "axis_fwd/axis_down must each be one of "
-				"+x,-x,+y,-y,+z,-z and be non-parallel";
 	}
 	if (strcmp(key, "video0.stab_crop_pct") == 0) {
 		uint32_t v = cfg->video0.stab_crop_pct;
@@ -1523,10 +1401,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 				return "video0.size height must be a multiple of 8";
 		}
 	}
-	if (strcmp(key, "video0.scene_holdoff") == 0 &&
-	    cfg->video0.scene_holdoff == 0 &&
-	    cfg->video0.scene_threshold > 0)
-		return "video0.scene_holdoff must be >= 1 when scene_threshold > 0";
 	if (strcmp(key, "video0.slice_count") == 0) {
 		/* 1 = split off.  The ceiling is a cross-backend sanity bound,
 		 * not necessarily the delivered count: row-based vendor APIs
@@ -1567,8 +1441,7 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		/* Lower bound keeps RTP/FU header overhead a small fraction of
 		 * payload; upper bound fits inside the per-slot scratch
 		 * (STAR6E_OUTPUT_BATCH_SLOT_SCRATCH/MARUKO_OUTPUT_BATCH_SLOT_SCRATCH
-		 * = 4096 minus 12-byte RTP header) and inside the SHM ring slot
-		 * sized at startup. Above that range UDP datagrams exceed any
+		 * = 4096 minus 12-byte RTP header). Above that range UDP datagrams exceed any
 		 * realistic single-hop MTU and IP fragmentation defeats the
 		 * point. */
 		if (v < VENC_OUTPUT_PAYLOAD_MIN_BYTES ||
@@ -1603,30 +1476,53 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 	return NULL;
 }
 
-/* outgoing.fec couples three outgoing keys, so it is checked once on the
- * whole staged config, never per key: `fec=true&maxPayloadSize=1400` must
- * pass in either order.  Parity rides the udp:// / unix:// RTP path and must
- * fit 3800 B; on shm it would cost 1/5 of the encoder rate and send nothing.
- * Every backend sends parity. */
-static const char *validate_fec_cfg(const VencConfig *cfg)
+typedef enum {
+	COUPLED_OK = 0,
+	COUPLED_FEC,
+	COUPLED_AUDIO_DEST,
+} CoupledRule;
+
+/* Rules that couple several keys, checked once on the whole staged config,
+ * never per key: `fec=true&maxPayloadSize=1400` must pass in either order.
+ * Returns the first rule that fails and its message in *err.
+ *
+ * outgoing.fec: parity rides the udp:// / unix:// RTP path and must fit
+ * 3800 B; on frame-shm it would cost 1/5 of the encoder rate and send
+ * nothing.  Every backend sends parity.
+ *
+ * outgoing.audioPort=0 (with audio and output on) sends audio to the video
+ * destination, which only a udp:// or unix:// socket has: frame-shm://
+ * carries video frames and nothing else.  An unparseable server is left to
+ * the backend's own URI check. */
+static CoupledRule validate_coupled_cfg(const VencConfig *cfg,
+	const char **err)
 {
 	VencOutputUri uri;
 
-	if (!cfg->outgoing.fec)
-		return NULL;
-	if (cfg->outgoing.max_payload_size > VENC_FEC_MAX_PAYLOAD_BYTES)
-		return "outgoing.fec requires outgoing.max_payload_size <= 3780";
-	if (strcmp(cfg->outgoing.stream_mode, "rtp") != 0)
-		return "outgoing.fec requires outgoing.stream_mode=rtp";
-	if (cfg->outgoing.server[0] &&
-	    (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0 ||
-	     (uri.type != VENC_OUTPUT_URI_UDP &&
-	      uri.type != VENC_OUTPUT_URI_UNIX)))
-		return "outgoing.fec requires a udp:// or unix:// server";
-	return NULL;
+	*err = NULL;
+	if (cfg->outgoing.fec) {
+		if (cfg->outgoing.max_payload_size > VENC_FEC_MAX_PAYLOAD_BYTES)
+			*err = "outgoing.fec requires outgoing.max_payload_size <= 3780";
+		else if (cfg->outgoing.server[0] &&
+		    (venc_config_parse_output_uri(cfg->outgoing.server, &uri) != 0 ||
+		     (uri.type != VENC_OUTPUT_URI_UDP &&
+		      uri.type != VENC_OUTPUT_URI_UNIX)))
+			*err = "outgoing.fec requires a udp:// or unix:// server";
+		if (*err)
+			return COUPLED_FEC;
+	}
+	if (cfg->audio.enabled && cfg->outgoing.enabled &&
+	    cfg->outgoing.audio_port == 0 &&
+	    venc_config_parse_output_uri(cfg->outgoing.server, &uri) == 0 &&
+	    uri.type != VENC_OUTPUT_URI_UDP && uri.type != VENC_OUTPUT_URI_UNIX) {
+		*err = "outgoing.audioPort=0 shares the video destination and "
+			"requires a udp:// or unix:// server";
+		return COUPLED_AUDIO_DEST;
+	}
+	return COUPLED_OK;
 }
 
-const char *venc_api_validate_loaded_config(const VencConfig *cfg)
+const char *venc_api_validate_loaded_config(VencConfig *cfg)
 {
 	/* Keys with rules in validate_field_cfg().  Backend-coupled checks
 	 * (validate_backend_config) intentionally excluded — g_backend is
@@ -1639,7 +1535,6 @@ const char *venc_api_validate_loaded_config(const VencConfig *cfg)
 		"video0.max_qp",
 		"video0.intra_refresh_qp",
 		"video0.size",
-		"video0.scene_holdoff",
 		"video0.slice_count",
 		"video0.frame_gate_close_slots",
 		"video0.frame_gate_max_closed_ms",
@@ -1664,7 +1559,16 @@ const char *venc_api_validate_loaded_config(const VencConfig *cfg)
 		if (err)
 			return err;
 	}
-	err = validate_fec_cfg(cfg);
+	/* The audio-destination rule only costs the audio stream, so a file
+	 * carrying it (hub and link bench scripts write it directly) must still
+	 * bring up video: warn, and the backends run audio record-only
+	 * (venc_audio_record_only).  cfg is left as loaded, so a later save
+	 * does not persist an override. */
+	if (validate_coupled_cfg(cfg, &err) == COUPLED_AUDIO_DEST) {
+		fprintf(stderr, "[venc_config] WARNING: %s; audio is recorded "
+			"but not streamed\n", err);
+		err = NULL;
+	}
 	if (err)
 		return err;
 #if HAVE_BACKEND_CV610
@@ -1825,7 +1729,6 @@ typedef enum {
 	LIVE_GROUP_PAUSE_STAB,
 	LIVE_GROUP_QP_BOUNDS,
 	LIVE_GROUP_DETECT,
-	LIVE_GROUP_QR_WINDOW,
 	LIVE_GROUP_COUNT
 } LiveApplyGroup;
 
@@ -2020,8 +1923,6 @@ static LiveApplyGroup live_group_for_key(const char *canonical_key)
 	    strcmp(canonical_key, "detect.conf_thresh") == 0 ||
 	    strcmp(canonical_key, "detect.nms_iou") == 0)
 		return LIVE_GROUP_DETECT;
-	if (strcmp(canonical_key, "qr.window_ms") == 0)
-		return LIVE_GROUP_QR_WINDOW;
 
 	return LIVE_GROUP_INVALID;
 }
@@ -2069,8 +1970,6 @@ static const char *live_group_name(LiveApplyGroup group)
 		return "video0.minQp/maxQp";
 	case LIVE_GROUP_DETECT:
 		return "detect.enabled/model_path/model_id/conf_thresh/nms_iou";
-	case LIVE_GROUP_QR_WINDOW:
-		return "qr.windowMs";
 	default:
 		return "unknown";
 	}
@@ -2180,8 +2079,8 @@ static int parse_query_params(const char *query, SetQueryParam *params,
 	return 0;
 }
 
-static int live_group_supported_for_cfg(const VencConfig *cfg,
-	LiveApplyGroup group, const LiveBatchTouched *touched)
+static int live_group_supported(LiveApplyGroup group,
+	const LiveBatchTouched *touched)
 {
 	if (!g_cb)
 		return 0;
@@ -2192,12 +2091,8 @@ static int live_group_supported_for_cfg(const VencConfig *cfg,
 	case LIVE_GROUP_VIDEO_TIMING:
 		if (touched && touched->video_fps && !g_cb->apply_fps)
 			return 0;
-		if (cfg && !(cfg->video0.scene_threshold > 0) &&
-		    touched && (touched->video_fps || touched->video_gop) &&
+		if (touched && (touched->video_fps || touched->video_gop) &&
 		    !g_cb->apply_gop)
-			return 0;
-		if (cfg && cfg->video0.scene_threshold > 0 &&
-		    touched && touched->video_gop)
 			return 0;
 		return 1;
 	case LIVE_GROUP_QP_DELTA:
@@ -2251,9 +2146,6 @@ static int live_group_supported_for_cfg(const VencConfig *cfg,
 		return g_cb->apply_qp_bounds != NULL;
 	case LIVE_GROUP_DETECT:
 		return g_cb->apply_detect_reload != NULL;
-	case LIVE_GROUP_QR_WINDOW:
-		/* No callback: a new scan snapshots qr.window_ms when it opens. */
-		return 1;
 	default:
 		return 0;
 	}
@@ -2361,9 +2253,6 @@ static void copy_live_group_fields(VencConfig *dst, const VencConfig *src,
 		dst->detect.conf_thresh = src->detect.conf_thresh;
 		dst->detect.nms_iou     = src->detect.nms_iou;
 		break;
-	case LIVE_GROUP_QR_WINDOW:
-		dst->qr.window_ms = src->qr.window_ms;
-		break;
 	default:
 		break;
 	}
@@ -2398,7 +2287,7 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 
 	if (!cfg || commit_config_locked(cfg) != 0)
 		return -1;
-	if (!live_group_supported_for_cfg(cfg, group, touched))
+	if (!live_group_supported(group, touched))
 		return -2;
 
 	switch (group) {
@@ -2410,8 +2299,7 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 			if (rc != 0)
 				return -1;
 		}
-		if (!(cfg->video0.scene_threshold > 0) &&
-		    touched && (touched->video_fps || touched->video_gop)) {
+		if (touched && (touched->video_fps || touched->video_gop)) {
 			/* Base the GOP frame count on the fps the encoder is
 			 * actually running at, not the committed request: a live
 			 * fps above the current sensor mode's max is clamped to
@@ -2509,9 +2397,6 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 		 * so the backend reads the new model_path/model_id/conf/iou from the
 		 * live config when it performs the swap on the pipeline thread. */
 		return g_cb->apply_detect_reload();
-	case LIVE_GROUP_QR_WINDOW:
-		/* Committed above; the next scan snapshots the new duration. */
-		return 0;
 	default:
 		return -2;
 	}
@@ -2629,10 +2514,19 @@ static int collect_live_groups(SetQueryParam *params, size_t param_count,
 static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 	size_t param_count, int *status_code, char **response_json)
 {
+	const char *err;
+	CoupledRule rule, carried;
 	size_t i;
 
 	if (!cfg || !params || !status_code || !response_json)
 		return -1;
+
+	/* cfg is still the live config here.  A file can already carry the
+	 * audio-destination combination (load accepts it and runs audio
+	 * record-only), so only a set that CREATES it is refused: otherwise
+	 * every unrelated set on that craft, a link's bitrate writes
+	 * included, would answer 409 until someone fixed audioPort. */
+	carried = validate_coupled_cfg(cfg, &err);
 
 	for (i = 0; i < param_count; i++) {
 		const char *field_err;
@@ -2651,16 +2545,15 @@ static int stage_params_into_cfg(VencConfig *cfg, const SetQueryParam *params,
 		}
 	}
 
-	{
-		const char *err = validate_fec_cfg(cfg);
-
-		if (!err)
-			err = validate_backend_config(g_backend, cfg);
-		if (err) {
-			*status_code = 409;
-			return make_error_json("validation_failed", err,
-				response_json) == 0 ? 1 : -1;
-		}
+	rule = validate_coupled_cfg(cfg, &err);
+	if (rule == COUPLED_AUDIO_DEST && carried == COUPLED_AUDIO_DEST)
+		rule = COUPLED_OK;
+	if (rule == COUPLED_OK)
+		err = validate_backend_config(g_backend, cfg);
+	if (err) {
+		*status_code = 409;
+		return make_error_json("validation_failed", err,
+			response_json) == 0 ? 1 : -1;
 	}
 
 	return 0;
@@ -2677,7 +2570,7 @@ static int preflight_live_group_callbacks(const VencConfig *cfg,
 		return -1;
 
 	for (i = 0; i < group_count; i++) {
-		if (!live_group_supported_for_cfg(cfg, group_order[i], touched)) {
+		if (!live_group_supported(group_order[i], touched)) {
 			*status_code = 501;
 			return make_error_json("not_implemented",
 				param_count == 1 ? "apply callback not available" :
@@ -2798,7 +2691,7 @@ static int apply_live_set_query(SetQueryParam *params, size_t param_count,
 	/* Snapshot g_cfg under the mutex, then drop it for the
 	 * validation/preflight pass.  field_from_string_cfg(),
 	 * validate_field_cfg(), validate_backend_config(), and
-	 * live_group_supported_for_cfg() all operate on the local copy and
+	 * live_group_supported() all operate on the local copy and
 	 * only read write-once globals (g_backend, g_cb function table) —
 	 * no shared mutable state, so they're safe outside the mutex.
 	 *
@@ -3147,121 +3040,6 @@ static int process_set_query(const char *query, int persist, int *status_code,
 }
 
 /* ── Route handlers ──────────────────────────────────────────────────── */
-
-#if HAVE_BACKEND_STAR6E
-/* GET /api/v1/qr/tap.pgm — one frame of the overlay-free VPE port1 luma tap as
- * a P5 PGM.  Debug-grade instrumentation for validating the tap (OSD-freedom,
- * geometry, stability); the port itself is enabled at pipeline bring-up and is
- * NOT touched here — this only asks the reader thread to copy a frame out. */
-static int handle_qr_tap_pgm(int fd, const HttpRequest *req, void *ctx)
-{
-	uint8_t *buf = NULL;
-	size_t   len = 0;
-	int rc;
-
-	(void)req; (void)ctx;
-
-	rc = star6e_luma_tap_grab_pgm(ctx, &buf, &len, 1000);
-	if (rc == -ENODEV)
-		return httpd_send_error(fd, 503, "tap_disabled",
-			"luma tap not running (qr.tap_enabled off, VPE port1 "
-			"held by stab/detect, or pipeline not running)");
-	if (rc == -EBUSY)
-		return httpd_send_error(fd, 409, "scan_decoding",
-			"a QR cascade is reading the latch; retry shortly");
-	if (rc == -ETIMEDOUT)
-		return httpd_send_error(fd, 504, "tap_timeout",
-			"timed out waiting for a frame from the VPE port1 tap");
-	if (rc != 0 || !buf || len == 0) {
-		star6e_luma_tap_free(buf);
-		return httpd_send_error(fd, 500, "tap_failed",
-			"luma tap capture failed");
-	}
-
-	rc = httpd_send_binary(fd, 200, "image/x-portable-graymap", buf,
-		(int)len);
-	star6e_luma_tap_free(buf);
-	return rc;
-}
-#endif
-
-#if HAVE_BACKEND_STAR6E
-/* GET /api/v1/qr/scan[?ms=N] — open a scan window on VPE port1, or extend the
- * one already running.  The port is closed automatically by the supervisor when
- * the window expires, so a client that dies mid-scan cannot strand it. */
-static int handle_qr_scan(int fd, const HttpRequest *req, void *ctx)
-{
-	char buf[192];
-	Star6eLumaTapStatus st;
-	char msbuf[16];
-	uint32_t ms = 0;
-	int rc;
-
-	(void)ctx;
-	if (req && httpd_query_param(req, "ms", msbuf, sizeof(msbuf)) == 0)
-		ms = (uint32_t)strtoul(msbuf, NULL, 10);
-
-	rc = star6e_luma_tap_scan(ctx, ms);
-	if (rc == -ENODEV)
-		return httpd_send_error(fd, 503, "tap_disabled",
-			"luma tap not armed (qr.tap_enabled off or pipeline "
-			"not running)");
-	if (rc == -EBUSY)
-		return httpd_send_error(fd, 409, "port1_busy",
-			"VPE port1 is held by stab or detect");
-	if (rc != 0)
-		return httpd_send_error(fd, 500, "scan_failed",
-			"could not program the VPE port1 tap");
-
-	star6e_luma_tap_status(ctx, &st);
-	snprintf(buf, sizeof(buf),
-		"{\"ok\":true,\"data\":{\"scanning\":true,\"window_ms\":%u,"
-		"\"remaining_ms\":%lld,\"capture\":\"%ux%u\"}}",
-		st.window_ms, (long long)st.remaining_ms, st.width, st.height);
-	return httpd_send_json(fd, 200, buf);
-}
-
-/* GET /api/v1/qr/stop — end the window now and hand port1 back.  Deliberately
- * NOT /qr/scan/stop: the router matches on prefix and accepts a '/'
- * continuation (venc_httpd.c), so a nested path would be swallowed by the
- * /qr/scan route unless registration order happened to save it. */
-static int handle_qr_scan_stop(int fd, const HttpRequest *req, void *ctx)
-{
-	(void)req; (void)ctx;
-	star6e_luma_tap_scan_stop(ctx);
-	return httpd_send_json(fd, 200,
-		"{\"ok\":true,\"data\":{\"scanning\":false}}");
-}
-
-/* GET /api/v1/qr/status — poll a running scan without disturbing it.
- *
- * The decode block survives the window closing and is cleared only by the next
- * /qr/scan, so a client polling at 1 Hz still sees the payload from a window
- * that both found its code and shut itself down between two polls. */
-static int handle_qr_status(int fd, const HttpRequest *req, void *ctx)
-{
-	char buf[512];
-	Star6eLumaTapStatus st;
-
-	(void)req; (void)ctx;
-	star6e_luma_tap_status(ctx, &st);
-	snprintf(buf, sizeof(buf),
-		"{\"ok\":true,\"data\":{\"armed\":%s,\"scanning\":%s,"
-		"\"window_ms\":%u,\"remaining_ms\":%lld,\"capture\":\"%ux%u\","
-		"\"frames\":%llu,\"grabs\":%llu,\"port1_owner\":\"%s\","
-		"\"decode\":{\"attempts\":%u,\"decoded\":%s,\"payload\":\"%s\","
-		"\"stage\":\"%s\",\"decode_ms\":%llu,\"last_ms\":%llu}}}",
-		st.armed ? "true" : "false", st.scanning ? "true" : "false",
-		st.window_ms, (long long)st.remaining_ms, st.width, st.height,
-		(unsigned long long)st.frames, (unsigned long long)st.grabs,
-		st.port1_owner,
-		st.attempts, st.decoded ? "true" : "false", st.payload,
-		st.stage,
-		(unsigned long long)(st.decode_us / 1000),
-		(unsigned long long)(st.last_us / 1000));
-	return httpd_send_json(fd, 200, buf);
-}
-#endif
 
 static int handle_version(int fd, const HttpRequest *req, void *ctx)
 {
@@ -3756,80 +3534,6 @@ static int handle_restart(int fd, const HttpRequest *req, void *ctx)
 	 * /api/v1/set level (LIVE and RESTART both now save per set). */
 	venc_api_request_reinit();
 	return httpd_send_ok(fd, "{\"reinit\":true}");
-}
-
-/* ── Attitude endpoints ──────────────────────────────────────────────── */
-
-static int handle_attitude(int fd, const HttpRequest *req, void *ctx)
-{
-	(void)req; (void)ctx;
-	if (!g_cb || !g_cb->query_attitude)
-		return httpd_send_error(fd, 501, "not_implemented",
-			"attitude not supported on this backend");
-	char *json = g_cb->query_attitude();
-	if (!json)
-		return httpd_send_error(fd, 500, "internal_error",
-			"out of memory");
-	size_t len = strlen(json) + 32;
-	char *buf = malloc(len);
-	if (!buf) {
-		free(json);
-		return httpd_send_error(fd, 500, "internal_error",
-			"out of memory");
-	}
-	snprintf(buf, len, "{\"ok\":true,\"data\":%s}", json);
-	int rc = httpd_send_json(fd, 200, buf);
-	free(buf);
-	free(json);
-	return rc;
-}
-
-/* GET /api/v1/attitude/calibrate_level — the "it's laying flat now"
- * calibration: average the level-pose accel (ODR-independent — completes
- * early at the sample target, else takes the <=2 s window's samples once
- * >=32 are in), solve the boresight trims, persist them through the
- * standard restart-set path (config file write; the running estimator
- * picks them up on the next restart). */
-static int handle_attitude_calibrate(int fd, const HttpRequest *req,
-	void *ctx)
-{
-	float roll = 0.0f, pitch = 0.0f;
-	char q[64], buf[192];
-	int status = 0;
-	char *resp = NULL;
-
-	(void)req; (void)ctx;
-	if (!g_cb || !g_cb->attitude_calibrate_level)
-		return httpd_send_error(fd, 501, "not_implemented",
-			"attitude calibration not supported on this backend");
-	if (g_cb->attitude_calibrate_level(&roll, &pitch) != 0)
-		return httpd_send_error(fd, 409, "calibration_failed",
-			"no IMU samples (attitude.enabled + imu.enabled?) "
-			"or implausible gravity — hold the camera still");
-
-	snprintf(q, sizeof(q), "attitude.trim_roll_deg=%.2f",
-		(double)roll);
-	if (process_set_query(q, 1, &status, &resp) != 0 || status != 200) {
-		free(resp);
-		return httpd_send_error(fd, 500, "internal_error",
-			"failed to persist trim_roll_deg");
-	}
-	free(resp);
-	resp = NULL;
-	snprintf(q, sizeof(q), "attitude.trim_pitch_deg=%.2f",
-		(double)pitch);
-	if (process_set_query(q, 1, &status, &resp) != 0 || status != 200) {
-		free(resp);
-		return httpd_send_error(fd, 500, "internal_error",
-			"failed to persist trim_pitch_deg");
-	}
-	free(resp);
-
-	snprintf(buf, sizeof(buf),
-		"{\"ok\":true,\"data\":{\"trimRollDeg\":%.2f,"
-		"\"trimPitchDeg\":%.2f,\"restartRequired\":true}}",
-		(double)roll, (double)pitch);
-	return httpd_send_json(fd, 200, buf);
 }
 
 static int handle_idr(int fd, const HttpRequest *req, void *ctx)
@@ -4550,10 +4254,9 @@ static int handle_modes(int fd, const HttpRequest *req, void *ctx)
 /* ── Registration ────────────────────────────────────────────────────── */
 
 int venc_api_register(VencConfig *cfg, const char *backend_name,
-	const VencApplyCallbacks *cb, void *backend_ctx)
+	const VencApplyCallbacks *cb)
 {
 	int r = 0;
-	(void)backend_ctx; /* QR routes consume it in Star6E builds. */
 
 	pthread_mutex_lock(&g_cfg_mutex);
 	g_cfg = cfg;
@@ -4568,16 +4271,6 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 	pthread_mutex_unlock(&g_cfg_mutex);
 
 	r |= venc_httpd_route("GET", "/api/v1/snapshot.jpg", handle_snapshot_jpeg, NULL);
-#if HAVE_BACKEND_STAR6E
-	r |= venc_httpd_route("GET", "/api/v1/qr/tap.pgm", handle_qr_tap_pgm,
-		backend_ctx);
-	r |= venc_httpd_route("GET", "/api/v1/qr/scan", handle_qr_scan,
-		backend_ctx);
-	r |= venc_httpd_route("GET", "/api/v1/qr/stop", handle_qr_scan_stop,
-		backend_ctx);
-	r |= venc_httpd_route("GET", "/api/v1/qr/status", handle_qr_status,
-		backend_ctx);
-#endif
 	r |= venc_httpd_route("GET", "/api/v1/version",      handle_version, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/config",       handle_config, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/config.json",  handle_config, NULL);
@@ -4588,11 +4281,6 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 	r |= venc_httpd_route("GET", "/api/v1/fps/config",   handle_fps_config, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/fps/live",     handle_fps_live, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/restart",      handle_restart, NULL);
-	/* longer prefix first — routing is first-match prefix */
-	r |= venc_httpd_route("GET", "/api/v1/attitude/calibrate_level",
-		handle_attitude_calibrate, NULL);
-	r |= venc_httpd_route("GET", "/api/v1/attitude",
-		handle_attitude, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/defaults",     handle_defaults, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/ae",           handle_ae, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/awb",          handle_awb, NULL);

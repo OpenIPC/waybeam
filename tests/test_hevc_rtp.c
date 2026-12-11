@@ -59,8 +59,9 @@ static uint8_t pkt_nal_type(const CapturedPacket *pkt)
 	return (uint8_t)((pkt->payload[0] >> 1) & 0x3F);
 }
 
-/* The whole point of the hard drop: no captured packet may be an HEVC
- * Aggregation Packet (NAL type 48). */
+/* hevc_rtp_send_nal() and everything built on it never aggregate: no
+ * captured packet may be an HEVC Aggregation Packet (NAL type 48).  Only
+ * hevc_rtp_ap_send() builds one. */
 static int no_aggregation_packets(const CaptureCtx *ctx)
 {
 	size_t i;
@@ -543,6 +544,97 @@ static int test_hevc_rtp_param_set_helpers(void)
 	return failures;
 }
 
+/* hevc_rtp_ap_add()/_send(): VPS, SPS, PPS and a prefix SEI go out as one
+ * RFC 7798 Aggregation Packet; one NAL alone as a single-NAL packet. */
+static int test_hevc_rtp_aggregation_packet(void)
+{
+	static const uint8_t vps[] = { 0x40, 0x01, 0xAA };
+	static const uint8_t sps[] = { 0x42, 0x01, 0xBB, 0xBC };
+	static const uint8_t pps[] = { 0x44, 0x01, 0xCC };
+	static const uint8_t sei[] = { 0x4E, 0x02, 0xDD }; /* TID 1 */
+	static const uint8_t want[] = { 0x60, 0x01,
+		0x00, 3, 0x40, 0x01, 0xAA,
+		0x00, 4, 0x42, 0x01, 0xBB, 0xBC,
+		0x00, 3, 0x44, 0x01, 0xCC,
+		0x00, 3, 0x4E, 0x02, 0xDD };
+	static HevcRtpAp ap;
+	static uint8_t big[RTP_BUFFER_MAX - 4];  /* more than ap.buf has left */
+	CaptureCtx capture = {0};
+	HevcRtpStats stats = {0};
+	RtpPacketizerState rtp = { .seq = 0x100, .timestamp = 0x1000,
+		.ssrc = 0xDEAD, .payload_type = 97 };
+	size_t sent;
+	int failures = 0;
+
+	CHECK("ap: empty sends nothing",
+		hevc_rtp_ap_send(&ap, &rtp, capture_write, &capture, 1400,
+			&stats) == 0 && capture.count == 0);
+	CHECK("ap: four NALs added",
+		hevc_rtp_ap_add(&ap, vps, sizeof(vps), 1400) &&
+		hevc_rtp_ap_add(&ap, sps, sizeof(sps), 1400) &&
+		hevc_rtp_ap_add(&ap, pps, sizeof(pps), 1400) &&
+		hevc_rtp_ap_add(&ap, sei, sizeof(sei), 1400) &&
+		ap.count == 4 && ap.len == sizeof(want));
+	sent = hevc_rtp_ap_send(&ap, &rtp, capture_write, &capture, 1400,
+		&stats);
+	CHECK("ap: one packet, the RFC 7798 layout, lowest TID",
+		sent == sizeof(want) && capture.count == 1 &&
+		capture.packets[0].payload_len == sizeof(want) &&
+		memcmp(capture.packets[0].payload, want, sizeof(want)) == 0);
+	CHECK("ap: no marker, seq +1",
+		!rtp_marker_set(capture.packets[0].header) && rtp.seq == 0x101);
+	CHECK("ap: stats count four NALs in one packet",
+		stats.total_nals == 4 && stats.rtp_packets == 1 &&
+		stats.single_packets == 0 &&
+		stats.rtp_payload_bytes == sizeof(want));
+	CHECK("ap: emptied", ap.count == 0 && ap.len == 0);
+
+	/* One NAL alone is a plain single-NAL packet. */
+	CHECK("ap: one NAL added", hevc_rtp_ap_add(&ap, sps, sizeof(sps), 1400));
+	sent = hevc_rtp_ap_send(&ap, &rtp, capture_write, &capture, 1400,
+		&stats);
+	CHECK("ap: one NAL goes out as itself",
+		sent == sizeof(sps) && capture.count == 2 &&
+		pkt_nal_type(&capture.packets[1]) == 33 &&
+		capture.packets[1].payload_len == sizeof(sps) &&
+		memcmp(capture.packets[1].payload, sps, sizeof(sps)) == 0);
+
+	/* The bound is min(cap, max_payload): 2 + (2 + 3) + (2 + 4) = 13. */
+	CHECK("ap: fits exactly at 13",
+		hevc_rtp_ap_add(&ap, vps, sizeof(vps), 13) &&
+		hevc_rtp_ap_add(&ap, sps, sizeof(sps), 13));
+	CHECK("ap: refused past max_payload, unchanged",
+		!hevc_rtp_ap_add(&ap, pps, sizeof(pps), 13) &&
+		ap.count == 2 && ap.len == 13);
+	big[0] = 0x40;
+	big[1] = 0x01;
+	CHECK("ap: refused past the buffer, whatever max_payload",
+		!hevc_rtp_ap_add(&ap, big, sizeof(big), 65535) && ap.count == 2);
+
+	/* The header merges over every NAL, not from the first: F set if any
+	 * NAL's is, the lowest LayerId, the lowest TID. */
+	{
+		static const uint8_t l1t2[] = { 0x4E, 0x0A, 0x11 }; /* layer 1, TID 1 */
+		static const uint8_t f1[] = { 0xC0, 0x01, 0x22 };   /* F, layer 0, TID 0 */
+		static HevcRtpAp hdr;
+
+		CHECK("ap: header merge",
+			hevc_rtp_ap_add(&hdr, l1t2, sizeof(l1t2), 1400) &&
+			hdr.buf[0] == 0x60 && hdr.buf[1] == 0x0A &&
+			hevc_rtp_ap_add(&hdr, f1, sizeof(f1), 1400) &&
+			hdr.buf[0] == 0xE0 && hdr.buf[1] == 0x01);
+	}
+
+	/* A refused write sends nothing, empties ap, keeps seq. */
+	capture.fail_call = 1;
+	capture.calls = 0;
+	CHECK("ap: failed write returns 0",
+		hevc_rtp_ap_send(&ap, &rtp, capture_write, &capture, 1400,
+			&stats) == 0 &&
+		capture.count == 2 && ap.count == 0 && rtp.seq == 0x102);
+	return failures;
+}
+
 int test_hevc_rtp(void)
 {
 	int failures = 0;
@@ -556,5 +648,6 @@ int test_hevc_rtp(void)
 	failures += test_hevc_rtp_single_marker_on_last();
 	failures += test_hevc_rtp_send_annexb();
 	failures += test_hevc_rtp_param_set_helpers();
+	failures += test_hevc_rtp_aggregation_packet();
 	return failures;
 }

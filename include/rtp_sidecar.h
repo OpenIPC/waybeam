@@ -2,6 +2,7 @@
 #define RTP_SIDECAR_H
 
 #include <stdint.h>
+#include <string.h>
 #include <netinet/in.h>
 
 /* ── Wire protocol constants ─────────────────────────────────────────── */
@@ -40,15 +41,16 @@
 /* Subscription timeout: venc stops sending if no message from probe      */
 #define RTP_SIDECAR_SUB_TTL_US    (5 * 1000000ULL)   /* 5 seconds          */
 
-/* Concurrent subscriber slots (protocols/rtp-sidecar.md): the vehicle-
- * local hub attitude consumer, the wfb link_controller and a debug probe
+/* Concurrent subscriber slots (protocols/rtp-sidecar.md): a vehicle-
+ * local hub consumer, the wfb link_controller and a debug probe
  * must coexist on one port without stealing each other's feed. */
 #define RTP_SIDECAR_MAX_SUBS        4
 
 #define RTP_SIDECAR_FLAG_KEYFRAME       0x01
 #define RTP_SIDECAR_FLAG_ENC_INFO       0x02
 #define RTP_SIDECAR_FLAG_TRANSPORT_INFO 0x04 /* transport stats trailer follows */
-#define RTP_SIDECAR_FLAG_ATTITUDE       0x08 /* attitude trailer follows */
+#define RTP_SIDECAR_FLAG_ATTITUDE       0x08 /* RESERVED: no producer since
+                                              * 0.96.5; layout kept below */
 #define RTP_SIDECAR_FLAG_DETECT         0x10 /* detection trailer follows (LAST,
                                               * variable-length — see below)   */
 
@@ -129,7 +131,9 @@ typedef struct {
  * Appended immediately after RtpSidecarFrame when
  * RTP_SIDECAR_FLAG_ENC_INFO is set.
  *
- * Values come from the inline scene detector's per-frame telemetry.
+ * Producers fill frame_size_bytes, frame_type and frames_since_idr;
+ * complexity, scene_change, gop_state and idr_inserted have no producer
+ * since 0.96.4 and are always 0 (kept for wire compatibility).
  */
 typedef struct {
 	uint32_t frame_size_bytes; /* encoded frame bytes                        */
@@ -159,15 +163,15 @@ typedef struct {
  * in RtpSidecarFrame.flags.
  *
  * Carries producer-local output observability that's meaningful for any
- * transport with a queueing model (SHM ring, UNIX datagram socket, UDP
- * socket): output queue fill, backpressure hysteresis state, lifetime
+ * transport with a queueing model (frame-SHM ring, UNIX datagram socket,
+ * UDP socket): output queue fill, backpressure hysteresis state, lifetime
  * delivery stats.  link_controller and other adaptive controllers can
  * react without an extra HTTP roundtrip.
  *
  * Field semantics by transport:
- *   shm://   fill_pct = (write-read)/slot_count*100
- *            transport_drops = ring full → packet dropped
- *            packets_sent    = ring writes
+ *   frame-shm://  fill_pct = (write-read)/slot_count*100
+ *            transport_drops = ring full → frame dropped
+ *            packets_sent    = ring writes (frames)
  *   unix://  fill_pct = SIOCOUTQ / learned peer-queue capacity * 100;
  *            capacity is calibrated at the first saturated send and is
  *            estimated from net.unix.max_dgram_qlen before that
@@ -199,15 +203,11 @@ typedef struct {
 } RtpSidecarTransportInfoWire; /* 16 bytes */
 
 /**
- * Optional attitude trailer — venc → probe, 12 bytes.
- *
- * Appended after TRANSPORT_INFO (last in flag-bit order, sliding up when
- * lower-bit trailers are absent) when RTP_SIDECAR_FLAG_ATTITUDE is set.
- *
- * Values come from the encoder-local complementary filter fed by the
- * BMI270 sample stream (attitude.enabled, requires imu.enabled).
+ * RESERVED attitude trailer — 12 bytes.  No producer since 0.96.5 (the
+ * encoder-local attitude estimator was removed); flag 0x08 and this layout
+ * stay reserved so the slot is never reused and older producers still
+ * parse.  When present it sat after TRANSPORT_INFO in flag-bit order.
  * Consumers MUST drop the trailer when status bit0 (valid) is 0.
- * yaw is gyro-integrated and drifts — relative heading only.
  */
 #define RTP_SIDECAR_ATT_VALID    0x0001
 #define RTP_SIDECAR_ATT_SETTLED  0x0002
@@ -222,7 +222,7 @@ typedef struct {
 } RtpSidecarAttitudeWire;     /* 12 bytes */
 
 /* Trailers are addressed by walking flag bits and adding sizeof() — a probe
- * finds ATTITUDE by skipping ENC_INFO and TRANSPORT_INFO.  So growing an
+ * finds DETECT by skipping ENC_INFO and TRANSPORT_INFO.  So growing an
  * earlier trailer silently relocates every later one for every existing
  * consumer.  0.57.0 carved TRANSPORT_INFO's _pad[2] into throttle_permille
  * and 0.69.0 returned it to pad, both times keeping the size fixed; pin it so
@@ -236,7 +236,7 @@ _Static_assert(sizeof(RtpSidecarAttitudeWire) == 12,
 
 /**
  * Optional detection trailer header — venc → probe, 16 bytes, followed by a
- * `payload_len`-byte TLV body.  Appended LAST (after ATTITUDE) when
+ * `payload_len`-byte TLV body.  Appended LAST (highest flag bit) when
  * RTP_SIDECAR_FLAG_DETECT is set.  The host builds header+body; the sidecar
  * carries it opaquely.  TLV records are `[tag u8][len u8][value…]`; consumers
  * skip unknown tags by len.  See protocols/rtp-sidecar.md.
@@ -317,6 +317,27 @@ typedef struct {
 	uint16_t frames_since_idr;
 } RtpSidecarEncInfo;
 
+/* Advance the per-stream frames-since-IDR counter (0 on IDR, saturating
+ * ++) and fill the fields every backend knows: size, type and that count.
+ * Call once per encoded frame, subscribed or not, so the count is since the
+ * IDR rather than since the subscription.  idr_inserted, complexity,
+ * scene_change and gop_state have no producer and stay 0; the wire has no
+ * "absent" sentinel, so a consumer reads them as a real 0.  idr_inserted
+ * means "an IDR was REQUESTED after this frame": mirroring frame_type would
+ * only duplicate FLAG_KEYFRAME.  qp is left 0 for the caller. */
+static inline void rtp_sidecar_enc_info_fill(RtpSidecarEncInfo *out,
+	uint16_t *frames_since_idr, uint32_t frame_size, int is_idr)
+{
+	if (is_idr)
+		*frames_since_idr = 0;
+	else if (*frames_since_idr < UINT16_MAX)
+		(*frames_since_idr)++;
+	memset(out, 0, sizeof(*out));
+	out->frame_size_bytes = frame_size;
+	out->frame_type = is_idr ? RTP_SIDECAR_FRAME_IDR : RTP_SIDECAR_FRAME_P;
+	out->frames_since_idr = *frames_since_idr;
+}
+
 /* Host-order transport snapshot passed to rtp_sidecar_send_frame_transport(). */
 typedef struct {
 	uint8_t  fill_pct;
@@ -325,15 +346,6 @@ typedef struct {
 	uint32_t pressure_drops;
 	uint32_t packets_sent;
 } RtpSidecarTransportInfo;
-
-/* Host-order attitude snapshot passed to rtp_sidecar_send_frame_full(). */
-typedef struct {
-	int16_t  roll_cdeg;
-	int16_t  pitch_cdeg;
-	int16_t  yaw_cdeg;
-	uint16_t status;          /* RTP_SIDECAR_ATT_* */
-	uint16_t imu_age_ms;
-} RtpSidecarAttitudeInfo;
 
 /* ── Sender state (embedded in backend, not used by probe) ───────────── */
 
@@ -425,25 +437,12 @@ int rtp_sidecar_send_frame_transport(RtpSidecarSender *s,
 	const RtpSidecarTransportInfo *transport_info);
 
 /**
- * Same as rtp_sidecar_send_frame_transport but optionally appends the
- * attitude trailer (RTP_SIDECAR_FLAG_ATTITUDE) after TRANSPORT_INFO.
- * attitude_info == NULL → identical to send_frame_transport.
- */
-int rtp_sidecar_send_frame_full(RtpSidecarSender *s,
-	uint32_t ssrc, uint32_t rtp_ts,
-	uint16_t seq_first, uint16_t seq_count,
-	uint64_t capture_us, uint64_t frame_ready_us,
-	const RtpSidecarEncInfo *enc_info,
-	const RtpSidecarTransportInfo *transport_info,
-	const RtpSidecarAttitudeInfo *attitude_info);
-
-/**
- * Same as rtp_sidecar_send_frame_full but optionally appends the opaque DETECT
- * trailer (RTP_SIDECAR_FLAG_DETECT) after ATTITUDE.  detect_blob points at a
- * fully serialised trailer (RtpSidecarDetectHdr + TLV body, network byte order)
- * that the caller built — the sidecar copies it verbatim and never parses tags.
- * detect_blob == NULL or detect_len == 0 → identical to send_frame_full.  The
- * blob is silently dropped (flag left clear) if it would overflow the datagram
+ * Same as rtp_sidecar_send_frame_transport but optionally appends the opaque
+ * DETECT trailer (RTP_SIDECAR_FLAG_DETECT) after TRANSPORT_INFO.  detect_blob
+ * points at a fully serialised trailer (RtpSidecarDetectHdr + TLV body,
+ * network byte order) that the caller built — the sidecar copies it verbatim
+ * and never parses tags.  detect_blob == NULL or detect_len == 0 → identical
+ * to send_frame_transport.  The blob is silently dropped (flag left clear) if it would overflow the datagram
  * assembly buffer (RTP_SIDECAR_DGRAM_MAX); the caller bounds it so this cannot
  * happen for a well-formed trailer.
  */
@@ -453,7 +452,6 @@ int rtp_sidecar_send_frame_detect(RtpSidecarSender *s,
 	uint64_t capture_us, uint64_t frame_ready_us,
 	const RtpSidecarEncInfo *enc_info,
 	const RtpSidecarTransportInfo *transport_info,
-	const RtpSidecarAttitudeInfo *attitude_info,
 	const void *detect_blob, uint16_t detect_len);
 
 #endif /* RTP_SIDECAR_H */

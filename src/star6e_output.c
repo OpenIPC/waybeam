@@ -16,7 +16,6 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#define STAR6E_RTP_HEADER_SIZE 12
 /* STAR6E_REFTYPE_ENHANCE_P_NOTFORREF (=5) is defined in star6e.h. */
 
 /* Walk the pack list once per pass: size, then copy.  Two passes rather than
@@ -212,31 +211,6 @@ static void star6e_output_abort_oversize(Star6eOutput *output)
 			VENC_FRAME_META_SIZE));
 }
 
-static uint16_t star6e_read_be16(const uint8_t *data)
-{
-	return (uint16_t)((uint16_t)data[0] << 8 | (uint16_t)data[1]);
-}
-
-static uint32_t star6e_read_be32(const uint8_t *data)
-{
-	return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
-		((uint32_t)data[2] << 8) | (uint32_t)data[3];
-}
-
-static void star6e_write_be16(uint8_t *data, uint16_t value)
-{
-	data[0] = (uint8_t)(value >> 8);
-	data[1] = (uint8_t)(value & 0xff);
-}
-
-static void star6e_write_be32(uint8_t *data, uint32_t value)
-{
-	data[0] = (uint8_t)(value >> 24);
-	data[1] = (uint8_t)((value >> 16) & 0xff);
-	data[2] = (uint8_t)((value >> 8) & 0xff);
-	data[3] = (uint8_t)(value & 0xff);
-}
-
 /* Classify a failed send.  Congestion — the peer's datagram queue stayed
  * full for the whole SO_SNDTIMEO window, or the device queue is full — is a
  * transport drop, not a fault, and the EAGAIN case also calibrates the
@@ -261,7 +235,6 @@ static int resolve_shared_audio_target(const Star6eAudioOutput *audio_output,
 		return -1;
 
 	if (audio_output->video_output->socket_handle < 0 ||
-	    audio_output->video_output->ring ||
 	    audio_output->video_output->dst_len == 0) {
 		return -1;
 	}
@@ -311,7 +284,7 @@ static int resolve_audio_target(const Star6eAudioOutput *audio_output,
 static int resolve_cached_audio_target(Star6eAudioOutput *ao,
 	Star6eAudioSendTarget *target)
 {
-	uint32_t gen;
+	uint32_t gen, gen_after;
 
 	if (!ao || !target || !ao->video_output)
 		return -1;
@@ -326,14 +299,21 @@ static int resolve_cached_audio_target(Star6eAudioOutput *ao,
 	if (resolve_audio_target(ao, target) != 0)
 		return -1;
 
-	/* Only cache if the generation is stable (even = no write in progress)
-	 * and unchanged since we started reading */
-	gen = __atomic_load_n(&ao->video_output->transport_gen, __ATOMIC_ACQUIRE);
-	if (!(gen & 1)) {
-		ao->cached_target = *target;
-		ao->cached_gen = gen;
-		ao->cache_valid = 1;
-	}
+	/* Use and cache only a consistent read: no writer active and none
+	 * finished in between.  A torn read may pair a just-closed fd with a
+	 * stale address, so this send is dropped instead.  The fence keeps the plain target reads above ordered before the
+	 * re-read of the generation (seqlock reader rule).  GCC rejects
+	 * fences under -fsanitize=thread, which does not model them. */
+#ifndef __SANITIZE_THREAD__
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+	gen_after = __atomic_load_n(&ao->video_output->transport_gen,
+		__ATOMIC_ACQUIRE);
+	if (gen_after != gen || (gen & 1))
+		return -1;
+	ao->cached_target = *target;
+	ao->cached_gen = gen;
+	ao->cache_valid = 1;
 	return 0;
 }
 
@@ -370,23 +350,13 @@ void star6e_output_reset(Star6eOutput *output)
 	output->transport = VENC_OUTPUT_URI_UDP;
 }
 
-static Star6eStreamMode star6e_output_stream_mode_from_name(
-	const char *stream_mode_name)
-{
-	if (stream_mode_name && strcmp(stream_mode_name, "compact") == 0)
-		return STAR6E_STREAM_MODE_COMPACT;
-
-	return STAR6E_STREAM_MODE_RTP;
-}
-
 int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
-	const char *stream_mode_name, int connected_udp)
+	int connected_udp)
 {
 	if (!setup)
 		return -1;
 
 	star6e_output_setup_reset(setup);
-	setup->stream_mode = star6e_output_stream_mode_from_name(stream_mode_name);
 	setup->requested_connected_udp = connected_udp ? 1 : 0;
 
 	if (!server_uri || !server_uri[0])
@@ -395,29 +365,12 @@ int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
 	setup->has_server = 1;
 	if (venc_config_parse_output_uri(server_uri, &setup->uri) != 0)
 		return -1;
-	if (setup->uri.type == VENC_OUTPUT_URI_SHM) {
-		if (setup->stream_mode != STAR6E_STREAM_MODE_RTP) {
-			fprintf(stderr, "ERROR: shm:// output requires RTP stream mode.\n");
-			return -1;
-		}
-		return 0;
-	}
-
-	if (setup->uri.type == VENC_OUTPUT_URI_FRAME_SHM)
-		return 0;
 
 	return 0;
 }
 
-int star6e_output_setup_is_rtp(const Star6eOutputSetup *setup)
-{
-	return setup && setup->stream_mode == STAR6E_STREAM_MODE_RTP;
-}
-
 int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 {
-	uint32_t slot_data;
-
 	if (!output)
 		return -1;
 
@@ -425,7 +378,6 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 	if (!setup)
 		return -1;
 
-	output->stream_mode = setup->stream_mode;
 	output->requested_connected_udp = setup->requested_connected_udp;
 	output->allow_unix_encoder_stall = setup->allow_unix_encoder_stall;
 	/* RS parity rides the udp:// / unix:// RTP batch only; no server yet
@@ -436,27 +388,6 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 		return -1;
 	if (!setup->has_server)
 		return 0;
-
-	if (setup->uri.type == VENC_OUTPUT_URI_SHM) {
-		/* Slot fits the validated payload ceiling so any value in
-		 * [VENC_OUTPUT_PAYLOAD_MIN_BYTES,
-		 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES] applies live without
-		 * restart, matching UDP/unix:// behavior. */
-		slot_data = (uint32_t)VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12;
-		output->ring = venc_ring_create(setup->uri.endpoint, 512, slot_data);
-		if (!output->ring) {
-			fprintf(stderr, "ERROR: venc_ring_create(%s) failed\n",
-				setup->uri.endpoint);
-			return -1;
-		}
-
-		output->transport = VENC_OUTPUT_URI_SHM;
-		memset(&output->dst, 0, sizeof(output->dst));
-		output->dst_len = 0;
-		output->connected_udp = 0;
-		__atomic_fetch_add(&output->transport_gen, 2, __ATOMIC_RELEASE);
-		return 0;
-	}
 
 	if (setup->uri.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		output->frame_ring = venc_frame_ring_create(
@@ -490,26 +421,11 @@ int star6e_output_set_fec(Star6eOutput *output, int on)
 {
 	if (!output)
 		return -1;
-	if (on && !output->fec.arena && (!star6e_output_is_rtp(output) ||
-	    (output->transport != VENC_OUTPUT_URI_UDP &&
-	     output->transport != VENC_OUTPUT_URI_UNIX)))
+	if (on && !output->fec.arena &&
+	    output->transport != VENC_OUTPUT_URI_UDP &&
+	    output->transport != VENC_OUTPUT_URI_UNIX)
 		return -1;
 	return venc_fec_set(&output->fec, on);
-}
-
-int star6e_output_is_rtp(const Star6eOutput *output)
-{
-	return output && output->stream_mode == STAR6E_STREAM_MODE_RTP;
-}
-
-int star6e_output_is_shm(const Star6eOutput *output)
-{
-	return output && output->transport == VENC_OUTPUT_URI_SHM;
-}
-
-int star6e_output_is_frame_shm(const Star6eOutput *output)
-{
-	return output && output->transport == VENC_OUTPUT_URI_FRAME_SHM;
 }
 
 int star6e_output_frame_ring_fill(
@@ -522,69 +438,11 @@ int star6e_output_frame_ring_fill(
 
 void star6e_output_observe_pressure(Star6eOutput *output)
 {
-	uint8_t fill_pct = 0;
-	uint32_t full_drops = 0;
-	uint32_t writes = 0;
-	uint32_t oversize_drops = 0;
-	int have_fill = 0;
-
 	if (!output)
 		return;
-
-	/* Pick the fill source based on the active transport:
-	 *   shm://   ring fill (write_idx - read_idx) / slot_count
-	 *   unix://  SIOCOUTQ / SO_SNDBUF
-	 *   udp://   same.  link_controller / external schedulers consume
-	 *            the resulting in_pressure flag via the sidecar trailer
-	 *            and adapt with bitrate / fps writes upstream of encode. */
-	if (output->ring) {
-		venc_ring_fill_t fill;
-		if (venc_ring_get_fill(output->ring, &fill) == 0) {
-			fill_pct = fill.fill_pct;
-			full_drops = (uint32_t)fill.full_drops;
-			writes = (uint32_t)fill.writes;
-			oversize_drops = (uint32_t)fill.oversize_drops;
-			have_fill = 1;
-		}
-	} else if (output->frame_ring) {
-		venc_frame_ring_fill_t fill;
-		if (venc_frame_ring_get_fill(output->frame_ring, &fill) == 0) {
-			fill_pct = fill.fill_pct;
-			full_drops = (uint32_t)fill.full_drops;
-			writes = (uint32_t)fill.writes;
-			oversize_drops = (uint32_t)fill.oversize_drops;
-			have_fill = 1;
-		}
-	} else if ((output->transport == VENC_OUTPUT_URI_UNIX ||
-	            output->transport == VENC_OUTPUT_URI_UDP) &&
-	           output->socket_handle >= 0) {
-		if (output_socket_get_fill_pct(output->socket_handle,
-		    &output->send_queue, &fill_pct) == 0) {
-			full_drops = __atomic_load_n(&output->socket_drops,
-				__ATOMIC_RELAXED);
-			writes = __atomic_load_n(&output->socket_writes,
-				__ATOMIC_RELAXED);
-			have_fill = 1;
-		}
-	}
-
-	if (!have_fill) {
-		/* No transport configured or query failed — clear flag so we
-		 * don't get stuck reporting pressure across teardown / a
-		 * transient ioctl error.  Cached fill_pct stays at its last
-		 * value; trailer readers will see in_pressure=0 either way. */
-		__atomic_store_n(&output->in_pressure, 0, __ATOMIC_RELAXED);
-		return;
-	}
-
-	venc_observe_pressure(fill_pct,
-		&output->in_pressure, &output->pressure_drops);
-
-	__atomic_store_n(&output->last_fill_pct, fill_pct, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->last_full_drops, full_drops, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->last_writes, writes, __ATOMIC_RELAXED);
-	__atomic_store_n(&output->last_oversize_drops, oversize_drops,
-		__ATOMIC_RELAXED);
+	venc_pressure_observe(&output->pressure, output->frame_ring,
+		output->transport, output->socket_handle, &output->send_queue,
+		&output->socket_drops, &output->socket_writes);
 }
 
 uint32_t star6e_output_drain_send_errors(Star6eOutput *output)
@@ -627,6 +485,7 @@ static int star6e_batch_flush(Star6eOutput *output)
 	uint64_t started;
 	uint64_t deadline;
 	uint64_t elapsed;
+	int flags;
 	int fd;
 
 	if (b->count == 0)
@@ -659,10 +518,14 @@ static int star6e_batch_flush(Star6eOutput *output)
 		started = wb_monotonic_us();
 		deadline = started + b->flush_budget_us;
 	}
+	/* Stall mode has no send timeout, so a blocking send never sees the
+	 * full queue that calibrates the fill denominator.  Send without
+	 * waiting until the queue first fills, calibrate, then block. */
+	flags = b->allow_unix_encoder_stall ? MSG_DONTWAIT : 0;
 
 	while (sent_total < b->count) {
 		int n = sendmmsg(fd, b->msgs + sent_total,
-			(unsigned int)(b->count - sent_total), 0);
+			(unsigned int)(b->count - sent_total), flags);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
@@ -671,11 +534,14 @@ static int star6e_batch_flush(Star6eOutput *output)
 				 * timeout and so never reports EAGAIN.  Each
 				 * retry has already cost a SO_SNDTIMEO sleep
 				 * in the kernel, so looping to the deadline
-				 * costs ~2 iterations, not a busy-spin. */
+				 * costs ~2 iterations, not a busy-spin.  In
+				 * stall mode this is the MSG_DONTWAIT try. */
 				output_socket_note_saturation(fd,
 					&output->send_queue);
-				if (b->allow_unix_encoder_stall)
+				if (b->allow_unix_encoder_stall) {
+					flags = 0;
 					continue;
+				}
 				if (wb_monotonic_us() < deadline)
 					continue;
 				__atomic_fetch_add(&output->socket_drops,
@@ -718,8 +584,10 @@ static int star6e_batch_flush(Star6eOutput *output)
 		 * capacity reading for the unix:// fill denominator. */
 		if (sent_total < b->count) {
 			output_socket_note_saturation(fd, &output->send_queue);
-			if (b->allow_unix_encoder_stall)
+			if (b->allow_unix_encoder_stall) {
+				flags = 0;
 				continue;
+			}
 			if (wb_monotonic_us() >= deadline) {
 				__atomic_fetch_add(&output->socket_drops,
 					(uint32_t)(b->count - sent_total),
@@ -767,10 +635,6 @@ void star6e_output_begin_frame(Star6eOutput *output)
 	b->flush_budget_us = STAR6E_OUTPUT_FLUSH_BUDGET_US;
 	b->discard_remaining = 0;
 	b->discard_as_error = 0;
-
-	/* SHM output is not batched — skip the snapshot entirely. */
-	if (output->ring)
-		return;
 
 	/* Seqlock read of transport state: retry while apply_server() holds
 	 * an odd generation. Matches the writer pattern in
@@ -951,16 +815,6 @@ static int star6e_output_send_parts(Star6eOutput *output,
 	if (!output || !header || !payload1 || header_len == 0 || payload1_len == 0)
 		return -1;
 
-	if (output->ring) {
-		size_t total_payload = payload1_len + payload2_len;
-		if (header_len > UINT16_MAX || total_payload > UINT16_MAX)
-			return -1;
-		return venc_ring_write3(output->ring,
-			header, (uint16_t)header_len,
-			payload1, (uint16_t)payload1_len,
-			payload2, (uint16_t)payload2_len);
-	}
-
 	if (output->batch.active) {
 		if (star6e_batch_enqueue(output, header, header_len,
 		    payload1, payload1_len, payload2, payload2_len) == 0)
@@ -971,147 +825,19 @@ static int star6e_output_send_parts(Star6eOutput *output,
 		star6e_batch_flush(output);
 	}
 
-	/* Fallback: either batching inactive (probe/audio/compact paths) or
+	/* Fallback: either batching inactive (probe/audio paths) or
 	 * a packet too big for scratch — send immediately. */
-	if (output_socket_send_parts(output->socket_handle, &output->dst,
+	if (output_socket_send_parts_stall(output->socket_handle, &output->dst,
 	    output->dst_len, output->connected_udp,
 	    header, header_len, payload1, payload1_len,
-	    payload2, payload2_len) != 0) {
+	    payload2, payload2_len,
+	    output->transport == VENC_OUTPUT_URI_UNIX &&
+	    output->allow_unix_encoder_stall, &output->send_queue) != 0) {
 		star6e_account_send_failure(output, output->socket_handle, 1);
 		return -1;
 	}
 	__atomic_fetch_add(&output->socket_writes, 1, __ATOMIC_RELAXED);
 	return 0;
-}
-
-int star6e_output_send_compact_packet(Star6eOutput *output,
-	const uint8_t *packet, uint32_t packet_size, uint32_t max_size)
-{
-	uint32_t payload_offset = STAR6E_RTP_HEADER_SIZE;
-	uint32_t payload_size;
-	const uint8_t *payload;
-	uint32_t offset = 0;
-	uint8_t marker;
-	uint16_t sequence;
-	uint32_t timestamp;
-	uint32_t ssrc_id;
-	uint32_t max_fragment;
-
-	if (!output || output->socket_handle < 0 ||
-	    output->transport == VENC_OUTPUT_URI_SHM ||
-	    !packet || packet_size == 0) {
-		return -1;
-	}
-
-	if (packet_size <= max_size) {
-		ssize_t sent = sendto(output->socket_handle, packet, packet_size, 0,
-			(const struct sockaddr *)&output->dst, output->dst_len);
-
-		if (sent < 0) {
-			star6e_account_send_failure(output,
-				output->socket_handle, 1);
-			return -1;
-		}
-		__atomic_fetch_add(&output->socket_writes, 1,
-			__ATOMIC_RELAXED);
-		return 0;
-	}
-
-	if (max_size <= payload_offset || packet_size <= payload_offset)
-		return 0;
-
-	payload_size = packet_size - payload_offset;
-	payload = packet + payload_offset;
-	marker = packet[1] & 0x80;
-	sequence = star6e_read_be16(packet + 2);
-	timestamp = star6e_read_be32(packet + 4);
-	ssrc_id = star6e_read_be32(packet + 8);
-	max_fragment = max_size - payload_offset;
-
-	while (offset < payload_size) {
-		uint8_t fragment_header[STAR6E_RTP_HEADER_SIZE];
-		struct iovec vec[2];
-		struct msghdr msg;
-		uint32_t fragment_size = payload_size - offset;
-
-		if (fragment_size > max_fragment)
-			fragment_size = max_fragment;
-
-		memcpy(fragment_header, packet, STAR6E_RTP_HEADER_SIZE);
-		fragment_header[1] = (uint8_t)((packet[1] & 0x7f) |
-			((offset + fragment_size >= payload_size) ? marker : 0));
-		star6e_write_be16(fragment_header + 2, sequence++);
-		star6e_write_be32(fragment_header + 4, timestamp);
-		star6e_write_be32(fragment_header + 8, ssrc_id);
-
-		vec[0].iov_base = fragment_header;
-		vec[0].iov_len = sizeof(fragment_header);
-		vec[1].iov_base = (void *)(payload + offset);
-		vec[1].iov_len = fragment_size;
-
-		memset(&msg, 0, sizeof(msg));
-		msg.msg_name = (void *)&output->dst;
-		msg.msg_namelen = output->dst_len;
-		msg.msg_iov = vec;
-		msg.msg_iovlen = 2;
-		if (sendmsg(output->socket_handle, &msg, 0) < 0) {
-			star6e_account_send_failure(output,
-				output->socket_handle, 1);
-			return -1;
-		}
-		__atomic_fetch_add(&output->socket_writes, 1,
-			__ATOMIC_RELAXED);
-		offset += fragment_size;
-	}
-
-	return 0;
-}
-
-size_t star6e_output_send_compact_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size)
-{
-	size_t total_bytes = 0;
-	unsigned int i;
-
-	if (!output || !stream)
-		return 0;
-
-	for (i = 0; i < stream->count; ++i) {
-		const MI_VENC_Pack_t *pack = &stream->packet[i];
-
-		if (!pack->data)
-			continue;
-
-		if (pack->packNum > 0) {
-			unsigned int nal_count = (unsigned int)pack->packNum;
-			unsigned int k;
-
-			for (k = 0; k < nal_count; ++k) {
-				MI_U32 length = pack->packetInfo[k].length;
-				MI_U32 offset = pack->packetInfo[k].offset;
-
-				if (length == 0 || offset >= pack->length ||
-				    length > (pack->length - offset)) {
-					continue;
-				}
-
-				total_bytes += length;
-				(void)star6e_output_send_compact_packet(output,
-					pack->data + offset, length, max_size);
-			}
-			continue;
-		}
-
-		if (pack->length > pack->offset) {
-			MI_U32 length = pack->length - pack->offset;
-
-			total_bytes += length;
-			(void)star6e_output_send_compact_packet(output,
-				pack->data + pack->offset, length, max_size);
-		}
-	}
-
-	return total_bytes;
 }
 
 static size_t star6e_output_send_frame_ring(Star6eOutput *output,
@@ -1209,7 +935,7 @@ static size_t star6e_output_send_frame_ring(Star6eOutput *output,
 }
 
 size_t star6e_output_send_frame(Star6eOutput *output,
-	const MI_VENC_Stream_t *stream, uint32_t max_size,
+	const MI_VENC_Stream_t *stream,
 	Star6eOutputRtpSendFn rtp_send, void *opaque)
 {
 	size_t total;
@@ -1222,16 +948,12 @@ size_t star6e_output_send_frame(Star6eOutput *output,
 	if (output->frame_ring)
 		return star6e_output_send_frame_ring(output, stream);
 
-	if (star6e_output_is_rtp(output)) {
-		if (!rtp_send)
-			return 0;
-		star6e_output_begin_frame(output);
-		total = rtp_send(output, stream, opaque);
-		star6e_output_end_frame(output);
-		return total;
-	}
-
-	return star6e_output_send_compact_frame(output, stream, max_size);
+	if (!rtp_send)
+		return 0;
+	star6e_output_begin_frame(output);
+	total = rtp_send(output, stream, opaque);
+	star6e_output_end_frame(output);
+	return total;
 }
 
 int star6e_output_apply_server(Star6eOutput *output, const char *uri)
@@ -1240,11 +962,6 @@ int star6e_output_apply_server(Star6eOutput *output, const char *uri)
 
 	if (!output || !uri)
 		return -1;
-	if (output->ring) {
-		fprintf(stderr, "ERROR: live switch away from shm:// is not supported "
-			"(requires restart)\n");
-		return -1;
-	}
 	if (output->frame_ring) {
 		fprintf(stderr, "ERROR: live switch away from frame-shm:// is not "
 			"supported (requires restart)\n");
@@ -1252,9 +969,8 @@ int star6e_output_apply_server(Star6eOutput *output, const char *uri)
 	}
 	if (venc_config_parse_output_uri(uri, &parsed) != 0)
 		return -1;
-	if (parsed.type == VENC_OUTPUT_URI_SHM ||
-	    parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
-		fprintf(stderr, "ERROR: live switch to shm:// or frame-shm:// "
+	if (parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
+		fprintf(stderr, "ERROR: live switch to frame-shm:// "
 			"is not supported\n");
 		return -1;
 	}
@@ -1278,10 +994,6 @@ void star6e_output_teardown(Star6eOutput *output)
 	if (!output)
 		return;
 
-	if (output->ring) {
-		venc_ring_destroy(output->ring);
-		output->ring = NULL;
-	}
 	if (output->frame_ring) {
 		venc_frame_ring_destroy(output->frame_ring);
 		output->frame_ring = NULL;
@@ -1310,8 +1022,7 @@ void star6e_audio_output_reset(Star6eAudioOutput *audio_output)
 }
 
 int star6e_audio_output_init(Star6eAudioOutput *audio_output,
-	const Star6eOutput *video_output, uint16_t port_override,
-	uint16_t max_payload_size)
+	const Star6eOutput *video_output, uint16_t port_override)
 {
 	if (!audio_output)
 		return -1;
@@ -1322,7 +1033,6 @@ int star6e_audio_output_init(Star6eAudioOutput *audio_output,
 
 	audio_output->video_output = video_output;
 	audio_output->port_override = port_override;
-	audio_output->max_payload_size = max_payload_size;
 	if (port_override == 0) {
 		return 0;
 	}
@@ -1366,81 +1076,21 @@ int star6e_audio_output_send_rtp(Star6eAudioOutput *audio_output,
 	uint32_t frame_ticks)
 {
 	Star6eAudioSendTarget target;
+	int ret = -1;
 
 	if (!audio_output || !data || len == 0 || !rtp_state)
 		return -1;
-	if (resolve_cached_audio_target(audio_output, &target) != 0)
-		return -1;
-
-	if (rtp_packetizer_send_packet(rtp_state, send_audio_rtp, &target,
-	    data, len, NULL, 0, 0) != 0) {
-		return -1;
-	}
-
+	/* RTP time follows capture cadence: a dropped frame (send failure, no
+	 * target, or a retarget in progress) still advances the timestamp, and
+	 * the sequence too, so the receiver sees a gap instead of later audio
+	 * shifted against video.  Same rule as cv610_audio.c. */
+	if (resolve_cached_audio_target(audio_output, &target) == 0)
+		ret = rtp_packetizer_send_packet(rtp_state, send_audio_rtp,
+			&target, data, len, NULL, 0, 0);
+	if (ret != 0)
+		rtp_state->seq++;
 	rtp_state->timestamp += frame_ticks;
-	return 0;
-}
-
-int star6e_audio_output_send_compact(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len)
-{
-	Star6eAudioSendTarget target;
-	uint16_t max_data;
-	size_t offset = 0;
-
-	if (!audio_output || !data || len == 0 ||
-	    resolve_cached_audio_target(audio_output, &target) != 0) {
-		return -1;
-	}
-
-	max_data = audio_output->max_payload_size > 4 ?
-		(uint16_t)(audio_output->max_payload_size - 4) : 0;
-	if (max_data == 0)
-		return 0;
-
-	while (offset < len) {
-		uint8_t hdr[4];
-		struct iovec vec[2];
-		struct msghdr msg;
-		size_t chunk = len - offset;
-
-		if (chunk > max_data)
-			chunk = max_data;
-
-		hdr[0] = 0xAA;
-		hdr[1] = 0x01;
-		hdr[2] = (uint8_t)((chunk >> 8) & 0xFF);
-		hdr[3] = (uint8_t)(chunk & 0xFF);
-
-		vec[0].iov_base = hdr;
-		vec[0].iov_len = sizeof(hdr);
-		vec[1].iov_base = (void *)(data + offset);
-		vec[1].iov_len = chunk;
-
-		memset(&msg, 0, sizeof(msg));
-		msg.msg_name = (void *)&target.dst;
-		msg.msg_namelen = target.dst_len;
-		msg.msg_iov = vec;
-		msg.msg_iovlen = 2;
-		if (sendmsg(target.socket_handle, &msg, 0) < 0)
-			return -1;
-		offset += chunk;
-	}
-
-	return 0;
-}
-
-int star6e_audio_output_send(Star6eAudioOutput *audio_output,
-	const uint8_t *data, size_t len, RtpPacketizerState *rtp_state,
-	uint32_t frame_ticks)
-{
-	if (audio_output && audio_output->video_output &&
-	    star6e_output_is_rtp(audio_output->video_output)) {
-		return star6e_audio_output_send_rtp(audio_output, data, len,
-			rtp_state, frame_ticks);
-	}
-
-	return star6e_audio_output_send_compact(audio_output, data, len);
+	return ret;
 }
 
 void star6e_audio_output_teardown(Star6eAudioOutput *audio_output)

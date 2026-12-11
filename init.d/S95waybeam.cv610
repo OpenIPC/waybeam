@@ -110,6 +110,9 @@ start()
 
 stop()
 {
+	# The pidfile goes first: a stop that times out is still a stop, not a
+	# daemon a supervisor should start again once its teardown ends.
+	rm -f "$PIDFILE"
 	# Cover the current daemon plus either side of an API-respawn handoff.
 	killall "$NAME" "$RESPAWN" "$WATCHDOG" 2>/dev/null || true
 	i=0
@@ -121,7 +124,6 @@ stop()
 		echo "$NAME did not stop within 10 seconds" >&2
 		return 1
 	fi
-	rm -f "$PIDFILE"
 	# The MPP modules stay loaded, the way they do on star6e and maruko. venc
 	# tears its own graph down in mpp_cleanup() -- including vb_exit() from the
 	# process that created it, which is the only process allowed to -- so the

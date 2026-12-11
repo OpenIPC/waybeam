@@ -20,7 +20,6 @@
   "outgoing": {
     "enabled": true,
     "server": "frame-shm://venc_wfb",
-    "streamMode": "rtp",
     "maxPayloadSize": 1400,
     "connectedUdp": true,
     "allowUnixEncoderStall": false,

@@ -4,8 +4,6 @@ set -euo pipefail
 HOST="${HOST:-root@192.168.1.13}"
 LOCAL_BIN="out/star6e/waybeam"
 REMOTE_BIN="/usr/bin/waybeam"
-LOCAL_QR_BIN="out/star6e/qr_decode"
-REMOTE_QR_BIN="/usr/bin/qr_decode"
 CONFIG_PATH="/etc/waybeam.json"
 LOG_PATH="/tmp/waybeam.log"
 LATEST_BACKUP_PATH="/tmp/waybeam.json.bak.latest"
@@ -105,7 +103,7 @@ remote_capture() {
 }
 
 require_local_bin() {
-	local path qr_path
+	local path
 
 	path="${LOCAL_BIN}"
 	if [[ "${path}" != /* ]]; then
@@ -115,14 +113,6 @@ require_local_bin() {
 		die "local binary not found: ${path}"
 	fi
 	LOCAL_BIN="${path}"
-	qr_path="${LOCAL_QR_BIN}"
-	if [[ "${qr_path}" != /* ]]; then
-		qr_path="${ROOT_DIR}/${qr_path}"
-	fi
-	if [[ ! -f "${qr_path}" ]]; then
-		die "local QR helper not found: ${qr_path}"
-	fi
-	LOCAL_QR_BIN="${qr_path}"
 }
 
 require_remote_tools() {
@@ -162,7 +152,7 @@ config_value() {
 
 build_star6e() {
 	log "Building Star6E binary..."
-	make -C "${ROOT_DIR}" build qr-decode SOC_BUILD=star6e
+	make -C "${ROOT_DIR}" build SOC_BUILD=star6e
 }
 
 create_backup() {
@@ -204,7 +194,9 @@ provision_default_config_if_missing() {
 
 stop_venc() {
 	log "Stopping waybeam..."
-	remote_capture "killall waybeam 2>/dev/null; sleep 2; ps w | grep -E '(^|/)waybeam( |\$)' | grep -v grep || true" >/dev/null
+	# The pidfile first, as init.d/S95waybeam's stop: a supervisor must not
+	# take a deploy's stop for a crash and start waybeam mid-update.
+	remote_capture "rm -f /var/run/waybeam.pid; killall waybeam 2>/dev/null; sleep 2; ps w | grep -E '(^|/)waybeam( |\$)' | grep -v grep || true" >/dev/null
 }
 
 deploy_init_script() {
@@ -217,17 +209,13 @@ deploy_init_script() {
 }
 
 deploy_binary() {
-	local remote_tmp qr_tmp
+	local remote_tmp
 
 	require_local_bin
 	remote_tmp="${REMOTE_BIN}.codex.new"
 	log "Deploying ${LOCAL_BIN} -> ${HOST}:${REMOTE_BIN}"
 	ssh -o BatchMode=yes -o ConnectTimeout=5 "${HOST}" "cat > $(printf '%q' "${remote_tmp}")" < "${LOCAL_BIN}"
 	remote_sh "chmod 0755 $(printf '%q' "${remote_tmp}") && mv $(printf '%q' "${remote_tmp}") $(printf '%q' "${REMOTE_BIN}")"
-	qr_tmp="${REMOTE_QR_BIN}.codex.new"
-	log "Deploying ${LOCAL_QR_BIN} -> ${HOST}:${REMOTE_QR_BIN}"
-	ssh -o BatchMode=yes -o ConnectTimeout=5 "${HOST}" "cat > $(printf '%q' "${qr_tmp}")" < "${LOCAL_QR_BIN}"
-	remote_sh "chmod 0755 $(printf '%q' "${qr_tmp}") && mv $(printf '%q' "${qr_tmp}") $(printf '%q' "${REMOTE_QR_BIN}")"
 }
 
 push_libs() {

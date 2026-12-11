@@ -161,7 +161,8 @@ static void cache_store_frame(const uint8_t *buf, size_t len, uint64_t recv_us)
 		e->idr_inserted = ext->enc.idr_inserted;
 		e->has_enc_info = 1;
 	}
-	/* Walk trailers in flag order to locate ATTITUDE (last trailer). */
+	/* ATTITUDE is reserved (no producer since 0.96.5); an older
+	 * producer placed it right after TRANSPORT_INFO, before DETECT. */
 	if ((wire->flags & RTP_SIDECAR_FLAG_ATTITUDE) != 0) {
 		size_t off = sizeof(RtpSidecarFrame);
 		if (wire->flags & RTP_SIDECAR_FLAG_ENC_INFO)

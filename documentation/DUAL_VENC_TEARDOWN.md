@@ -34,7 +34,7 @@ SIGTERM received:
   cus3a_request_stop()    ← signal 3A thread (non-blocking)
 
 pipeline_stop():
-  teardown peripherals    ← IMU, audio, output (no ISP interaction)
+  teardown peripherals    ← audio, output (no ISP interaction)
   rec_thread stop + join  ← recording thread exits (no concurrent GetStream)
   unbind VPE→VENC ch1     ← safe: no concurrent consumers
   unbind VPE→VENC ch0     ← safe: main loop already exited
