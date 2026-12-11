@@ -585,10 +585,14 @@ static int test_uri_parsing(void)
 	CHECK("unix_output_uri_name",
 		strcmp(parsed.endpoint, "waybeam_venc") == 0);
 
+	ret = venc_config_parse_output_uri("frame-shm://venc_ring", &parsed);
+	CHECK("frame_shm_output_uri_ok", ret == 0);
+	CHECK("frame_shm_output_uri_type", parsed.type == VENC_OUTPUT_URI_FRAME_SHM);
+	CHECK("frame_shm_output_uri_name", strcmp(parsed.endpoint, "venc_ring") == 0);
+
+	/* The packet-ring scheme was removed: now just an unknown scheme. */
 	ret = venc_config_parse_output_uri("shm://venc_ring", &parsed);
-	CHECK("shm_output_uri_ok", ret == 0);
-	CHECK("shm_output_uri_type", parsed.type == VENC_OUTPUT_URI_SHM);
-	CHECK("shm_output_uri_name", strcmp(parsed.endpoint, "venc_ring") == 0);
+	CHECK("shm_output_uri_unknown_scheme", ret == -1);
 
 	/* Bad scheme */
 	ret = venc_config_parse_server_uri("http://bad:80",

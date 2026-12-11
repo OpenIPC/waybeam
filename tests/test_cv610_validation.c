@@ -698,7 +698,7 @@ int main(void)
 	cfg.video0.width = 1920;
 	cfg.video0.height = 1080;
 	strcpy(cfg.outgoing.server, "shm://venc_wfb");
-	failures += expect_valid("cv610_reject_packet_shm", &cfg, 0);
+	failures += expect_valid("cv610_reject_unknown_shm_scheme", &cfg, 0);
 	strcpy(cfg.outgoing.server, "unix://venc_wfb");
 	failures += expect_valid("cv610_accept_unix", &cfg, 1);
 	strcpy(cfg.video0.rc_mode, "vbr");

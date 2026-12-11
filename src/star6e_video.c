@@ -148,7 +148,7 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 			 * instead of two.  Trailer is only emitted when the
 			 * runtime decided to observe (i.e. a probe is
 			 * subscribed); same thread, no atomic load needed. */
-			if (output->ring || output->frame_ring ||
+			if (output->frame_ring ||
 			    ((output->transport == VENC_OUTPUT_URI_UNIX ||
 			      output->transport == VENC_OUTPUT_URI_UDP) &&
 			     output->socket_handle >= 0)) {
@@ -158,8 +158,8 @@ size_t star6e_video_send_frame(Star6eVideoState *state,
 				tinfo.pressure_drops = output->pressure_drops;
 				/* For socket transports these carry the
 				 * congestion drops / successful sends counted
-				 * in the batch flush; for the SHM rings they
-				 * carry the ring's lifetime counters. */
+				 * in the batch flush; for the frame-shm ring
+				 * they carry the ring's lifetime counters. */
 				tinfo.transport_drops = output->last_full_drops;
 				tinfo.packets_sent = output->last_writes;
 				tinfo_ptr = &tinfo;

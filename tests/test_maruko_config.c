@@ -88,10 +88,11 @@ int test_maruko_config(void)
 	CHECK("maruko config unix uri name",
 		strcmp(cfg.output_uri.endpoint, "waybeam_maruko") == 0);
 
-	strcpy(vcfg.outgoing.server, "shm://maruko_ring");
-	CHECK("maruko config shm uri ok", maruko_config_from_venc(&vcfg, &cfg) == 0);
-	CHECK("maruko config shm uri type", cfg.output_uri.type == VENC_OUTPUT_URI_SHM);
-	CHECK("maruko config shm uri name",
+	strcpy(vcfg.outgoing.server, "frame-shm://maruko_ring");
+	CHECK("maruko config frame-shm uri ok", maruko_config_from_venc(&vcfg, &cfg) == 0);
+	CHECK("maruko config frame-shm uri type",
+		cfg.output_uri.type == VENC_OUTPUT_URI_FRAME_SHM);
+	CHECK("maruko config frame-shm uri name",
 		strcmp(cfg.output_uri.endpoint, "maruko_ring") == 0);
 
 	strcpy(vcfg.outgoing.server, "udp://192.168.2.20:5602");

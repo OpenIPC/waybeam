@@ -159,15 +159,15 @@ typedef struct {
  * in RtpSidecarFrame.flags.
  *
  * Carries producer-local output observability that's meaningful for any
- * transport with a queueing model (SHM ring, UNIX datagram socket, UDP
- * socket): output queue fill, backpressure hysteresis state, lifetime
+ * transport with a queueing model (frame-SHM ring, UNIX datagram socket,
+ * UDP socket): output queue fill, backpressure hysteresis state, lifetime
  * delivery stats.  link_controller and other adaptive controllers can
  * react without an extra HTTP roundtrip.
  *
  * Field semantics by transport:
- *   shm://   fill_pct = (write-read)/slot_count*100
- *            transport_drops = ring full → packet dropped
- *            packets_sent    = ring writes
+ *   frame-shm://  fill_pct = (write-read)/slot_count*100
+ *            transport_drops = ring full → frame dropped
+ *            packets_sent    = ring writes (frames)
  *   unix://  fill_pct = SIOCOUTQ / learned peer-queue capacity * 100;
  *            capacity is calibrated at the first saturated send and is
  *            estimated from net.unix.max_dgram_qlen before that

@@ -261,7 +261,6 @@ static int resolve_shared_audio_target(const Star6eAudioOutput *audio_output,
 		return -1;
 
 	if (audio_output->video_output->socket_handle < 0 ||
-	    audio_output->video_output->ring ||
 	    audio_output->video_output->dst_len == 0) {
 		return -1;
 	}
@@ -395,16 +394,6 @@ int star6e_output_prepare(Star6eOutputSetup *setup, const char *server_uri,
 	setup->has_server = 1;
 	if (venc_config_parse_output_uri(server_uri, &setup->uri) != 0)
 		return -1;
-	if (setup->uri.type == VENC_OUTPUT_URI_SHM) {
-		if (setup->stream_mode != STAR6E_STREAM_MODE_RTP) {
-			fprintf(stderr, "ERROR: shm:// output requires RTP stream mode.\n");
-			return -1;
-		}
-		return 0;
-	}
-
-	if (setup->uri.type == VENC_OUTPUT_URI_FRAME_SHM)
-		return 0;
 
 	return 0;
 }
@@ -416,8 +405,6 @@ int star6e_output_setup_is_rtp(const Star6eOutputSetup *setup)
 
 int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 {
-	uint32_t slot_data;
-
 	if (!output)
 		return -1;
 
@@ -436,27 +423,6 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 		return -1;
 	if (!setup->has_server)
 		return 0;
-
-	if (setup->uri.type == VENC_OUTPUT_URI_SHM) {
-		/* Slot fits the validated payload ceiling so any value in
-		 * [VENC_OUTPUT_PAYLOAD_MIN_BYTES,
-		 * VENC_OUTPUT_PAYLOAD_CEILING_BYTES] applies live without
-		 * restart, matching UDP/unix:// behavior. */
-		slot_data = (uint32_t)VENC_OUTPUT_PAYLOAD_CEILING_BYTES + 12;
-		output->ring = venc_ring_create(setup->uri.endpoint, 512, slot_data);
-		if (!output->ring) {
-			fprintf(stderr, "ERROR: venc_ring_create(%s) failed\n",
-				setup->uri.endpoint);
-			return -1;
-		}
-
-		output->transport = VENC_OUTPUT_URI_SHM;
-		memset(&output->dst, 0, sizeof(output->dst));
-		output->dst_len = 0;
-		output->connected_udp = 0;
-		__atomic_fetch_add(&output->transport_gen, 2, __ATOMIC_RELEASE);
-		return 0;
-	}
 
 	if (setup->uri.type == VENC_OUTPUT_URI_FRAME_SHM) {
 		output->frame_ring = venc_frame_ring_create(
@@ -502,16 +468,6 @@ int star6e_output_is_rtp(const Star6eOutput *output)
 	return output && output->stream_mode == STAR6E_STREAM_MODE_RTP;
 }
 
-int star6e_output_is_shm(const Star6eOutput *output)
-{
-	return output && output->transport == VENC_OUTPUT_URI_SHM;
-}
-
-int star6e_output_is_frame_shm(const Star6eOutput *output)
-{
-	return output && output->transport == VENC_OUTPUT_URI_FRAME_SHM;
-}
-
 int star6e_output_frame_ring_fill(
 	const Star6eOutput *output, venc_frame_ring_fill_t *out)
 {
@@ -532,21 +488,12 @@ void star6e_output_observe_pressure(Star6eOutput *output)
 		return;
 
 	/* Pick the fill source based on the active transport:
-	 *   shm://   ring fill (write_idx - read_idx) / slot_count
-	 *   unix://  SIOCOUTQ / SO_SNDBUF
-	 *   udp://   same.  link_controller / external schedulers consume
-	 *            the resulting in_pressure flag via the sidecar trailer
-	 *            and adapt with bitrate / fps writes upstream of encode. */
-	if (output->ring) {
-		venc_ring_fill_t fill;
-		if (venc_ring_get_fill(output->ring, &fill) == 0) {
-			fill_pct = fill.fill_pct;
-			full_drops = (uint32_t)fill.full_drops;
-			writes = (uint32_t)fill.writes;
-			oversize_drops = (uint32_t)fill.oversize_drops;
-			have_fill = 1;
-		}
-	} else if (output->frame_ring) {
+	 *   frame-shm://  frame ring fill (write_idx - read_idx) / slot_count
+	 *   unix://       SIOCOUTQ / SO_SNDBUF
+	 *   udp://        same.  link_controller / external schedulers consume
+	 *                 the resulting in_pressure flag via the sidecar trailer
+	 *                 and adapt with bitrate / fps writes upstream of encode. */
+	if (output->frame_ring) {
 		venc_frame_ring_fill_t fill;
 		if (venc_frame_ring_get_fill(output->frame_ring, &fill) == 0) {
 			fill_pct = fill.fill_pct;
@@ -768,10 +715,6 @@ void star6e_output_begin_frame(Star6eOutput *output)
 	b->discard_remaining = 0;
 	b->discard_as_error = 0;
 
-	/* SHM output is not batched — skip the snapshot entirely. */
-	if (output->ring)
-		return;
-
 	/* Seqlock read of transport state: retry while apply_server() holds
 	 * an odd generation. Matches the writer pattern in
 	 * star6e_output_apply_server. */
@@ -951,16 +894,6 @@ static int star6e_output_send_parts(Star6eOutput *output,
 	if (!output || !header || !payload1 || header_len == 0 || payload1_len == 0)
 		return -1;
 
-	if (output->ring) {
-		size_t total_payload = payload1_len + payload2_len;
-		if (header_len > UINT16_MAX || total_payload > UINT16_MAX)
-			return -1;
-		return venc_ring_write3(output->ring,
-			header, (uint16_t)header_len,
-			payload1, (uint16_t)payload1_len,
-			payload2, (uint16_t)payload2_len);
-	}
-
 	if (output->batch.active) {
 		if (star6e_batch_enqueue(output, header, header_len,
 		    payload1, payload1_len, payload2, payload2_len) == 0)
@@ -998,7 +931,6 @@ int star6e_output_send_compact_packet(Star6eOutput *output,
 	uint32_t max_fragment;
 
 	if (!output || output->socket_handle < 0 ||
-	    output->transport == VENC_OUTPUT_URI_SHM ||
 	    !packet || packet_size == 0) {
 		return -1;
 	}
@@ -1240,11 +1172,6 @@ int star6e_output_apply_server(Star6eOutput *output, const char *uri)
 
 	if (!output || !uri)
 		return -1;
-	if (output->ring) {
-		fprintf(stderr, "ERROR: live switch away from shm:// is not supported "
-			"(requires restart)\n");
-		return -1;
-	}
 	if (output->frame_ring) {
 		fprintf(stderr, "ERROR: live switch away from frame-shm:// is not "
 			"supported (requires restart)\n");
@@ -1252,9 +1179,8 @@ int star6e_output_apply_server(Star6eOutput *output, const char *uri)
 	}
 	if (venc_config_parse_output_uri(uri, &parsed) != 0)
 		return -1;
-	if (parsed.type == VENC_OUTPUT_URI_SHM ||
-	    parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
-		fprintf(stderr, "ERROR: live switch to shm:// or frame-shm:// "
+	if (parsed.type == VENC_OUTPUT_URI_FRAME_SHM) {
+		fprintf(stderr, "ERROR: live switch to frame-shm:// "
 			"is not supported\n");
 		return -1;
 	}
@@ -1278,10 +1204,6 @@ void star6e_output_teardown(Star6eOutput *output)
 	if (!output)
 		return;
 
-	if (output->ring) {
-		venc_ring_destroy(output->ring);
-		output->ring = NULL;
-	}
 	if (output->frame_ring) {
 		venc_frame_ring_destroy(output->frame_ring);
 		output->frame_ring = NULL;
