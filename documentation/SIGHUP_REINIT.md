@@ -54,7 +54,8 @@ star6e_runner_run() returns ──► backend_execute returns to main()
   4. main() checks venc_respawn_pending()  ── true
   5. venc_respawn_after_exit():
        fork() → child polls kill(parent, 0) until the parent is gone
-       (cap 30 s), resets signal mask, reopens /tmp/waybeam.log,
+       (after 30 s it gives up and exits: no successor), resets
+       signal mask, reopens /tmp/waybeam.log,
        execv("/proc/self/exe", {"waybeam", NULL})
   6. parent returns from main() → process exits cleanly
 
