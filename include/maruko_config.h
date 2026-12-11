@@ -88,7 +88,6 @@ typedef struct {
 	VencConfigAudio audio;
 	int32_t audio_port;             /* <0 → record-only (no stream); 0 → share
 	                                 * video target; >0 → dedicated audio port */
-	uint16_t max_payload_size;      /* mirrors outgoing.max_payload_size */
 	/* Digital zoom (mirrors video0.zoom_pct/x/y).  Applied at pipeline
 	 * start through the SCL crop/output config; live x/y pan reissues
 	 * maruko_pipeline_apply_zoom at the same output dim. */

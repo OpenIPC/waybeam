@@ -385,7 +385,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.6","backend":"star6e","contract_version":"0.44.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.7","backend":"star6e","contract_version":"0.44.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1412,8 +1412,11 @@ Supported codecs: `"pcm"` (raw 16-bit, big-endian L16 per RFC 3551),
 at runtime; falls back to PCM with a warning if the library or encoder
 is unavailable).
 
-**RTP payload types:** When streaming in RTP mode, Waybeam uses standard
-static payload types when the sample rate matches the RFC 3551 standard:
+**RTP payload types:** Audio is always sent as RTP — on a dedicated
+`audioPort` and when sharing a `udp://` or `unix://` video destination
+(Maruko sent an `AA 01`-framed raw chunk instead over non-`udp://` video
+until 0.96.7). Waybeam uses standard static payload types when the sample
+rate matches the RFC 3551 standard:
 
 | Codec | Sample rate | RTP PT | Notes |
 |-------|-------------|--------|-------|
