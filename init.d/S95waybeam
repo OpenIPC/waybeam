@@ -5,6 +5,12 @@ RESPAWN="waybeam-resp"
 WATCHDOG="waybeam-wd"
 DAEMON_PATH="/usr/bin/waybeam"
 LOG_PATH="/tmp/waybeam.log"
+# Written by start, removed by a failed start and first thing by stop, as in
+# the CV610 script: it says waybeam should be running, so a supervisor can
+# tell a stop (even one that times out) from a crash.  An API restart gives
+# waybeam a new PID, so it names only the original launch: never signal by
+# it (CRASH_LOG.md, CV610 audio).
+PIDFILE="/var/run/waybeam.pid"
 
 # waybeam forks a respawn child on SIGHUP / API restart that changes
 # its comm to "waybeam-resp" so the new process can survive the
@@ -126,6 +132,7 @@ start() {
     stage_detect_model
     # waybeam reads /etc/waybeam.json from a fixed path; it has no -c flag.
     "$DAEMON_PATH" > "$LOG_PATH" 2>&1 &
+    echo $! > "$PIDFILE"
     # Confirm the daemon survived the /proc-walk duplicate-instance
     # gate.  If an orphan respawn child is still alive it will reject
     # us with "waybeam already running... exiting" and the bg launch
@@ -137,12 +144,14 @@ start() {
         still_running && { echo "OK"; return 0; }
         i=$((i + 1))
     done
+    rm -f "$PIDFILE"
     echo "FAILED (lost duplicate-instance check or crashed at init — see $LOG_PATH)"
     return 1
 }
 
 stop() {
     echo -n "Stopping $DAEMON: "
+    rm -f "$PIDFILE"
     killall "$DAEMON" "$RESPAWN" "$WATCHDOG" 2>/dev/null
     if wait_exit 30; then
         echo "OK"

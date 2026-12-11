@@ -194,7 +194,9 @@ provision_default_config_if_missing() {
 
 stop_venc() {
 	log "Stopping waybeam..."
-	remote_capture "killall waybeam 2>/dev/null; sleep 2; ps w | grep -E '(^|/)waybeam( |\$)' | grep -v grep || true" >/dev/null
+	# The pidfile first, as init.d/S95waybeam's stop: a supervisor must not
+	# take a deploy's stop for a crash and start waybeam mid-update.
+	remote_capture "rm -f /var/run/waybeam.pid; killall waybeam 2>/dev/null; sleep 2; ps w | grep -E '(^|/)waybeam( |\$)' | grep -v grep || true" >/dev/null
 }
 
 deploy_init_script() {
