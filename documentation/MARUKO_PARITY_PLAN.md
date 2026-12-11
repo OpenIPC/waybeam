@@ -99,7 +99,7 @@ honored end-to-end on both backends:
 `maruko_pipeline_configure_graph()`, per-frame
 `begin/sample_cpu/text/end_frame` in `maruko_pipeline_process_stream()`,
 `debug_osd_destroy()` at the top of `maruko_pipeline_teardown_graph()`.
-`debug_osd.c` + `debug_osd_draw.c` are in `HELPER_SRC`.  Default-off
+`debug_osd.c` + `debug_osd_draw.c` are in `SHARED_SRC`.  Default-off
 leaves both backends untouched.  v0.9.10 shipped a temporary safety gate
 (WARN-and-skip) on Maruko while Phase 2b investigated the runtime
 crash; that gate was removed in Phase 2b.
