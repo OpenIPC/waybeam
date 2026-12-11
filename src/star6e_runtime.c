@@ -4,7 +4,6 @@
 #include "debug_osd.h"
 #include "detect_wire.h"
 #include "idr_rate_limit.h"
-#include "imu_bmi270.h"
 #include "star6e_framing_host.h"
 #include "pipeline_common.h"
 #include "sdk_quiet.h"
@@ -77,7 +76,6 @@ static void idle_wait(RtpSidecarSender *sc, int timeout_ms)
 
 static volatile sig_atomic_t g_running = 1;
 static volatile sig_atomic_t g_signal_count = 0;
-static struct timespec g_imu_verbose_last = {0};
 
 /* ── Encoded-frame decoders ───────────────────────────────────────────── */
 
@@ -1524,14 +1522,6 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		return -1;
 	}
 
-	/* Drain IMU FIFO BEFORE GetStream so any future telemetry/sidecar
-	 * consumer sees fresh samples for the frame currently being
-	 * captured.  Without EIS (removed in 0.8.0) the drained samples
-	 * go to the stub push callback and are discarded — cheap when
-	 * imu.enabled=false, as it is by default. */
-	if (ps->imu)
-		imu_drain(ps->imu);
-
 	ret = MI_VENC_GetStream(ps->venc_channel, &stream, 40);
 	if (ret != 0) {
 		if (ret == -EAGAIN || ret == EAGAIN) {
@@ -1693,7 +1683,7 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 
 	/* Release the encoder stream as soon as the last consumer of the
 	 * stream payload (recorder writes above) is done. Everything
-	 * below — HTTP record control, verbose IMU/EIS output, debug OSD —
+	 * below — HTTP record control, debug OSD —
 	 * only reads independent state, so releasing here frees the VENC
 	 * output slot for the next frame instead of waiting on blocking
 	 * work (stdout printf, OSD draw) that can otherwise push send
@@ -1723,23 +1713,6 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		mirror_record_close(ps, MIRROR_REC_STOP_GRACE_MS);
 
 	star6e_service_record_control(ps, vcfg);
-
-	if (vcfg->system.verbose && ps->imu) {
-		struct timespec imu_now;
-		clock_gettime(CLOCK_MONOTONIC, &imu_now);
-		long long elapsed_ms =
-			((long long)(imu_now.tv_sec - g_imu_verbose_last.tv_sec) * 1000LL) +
-			((long long)(imu_now.tv_nsec - g_imu_verbose_last.tv_nsec) / 1000000LL);
-		if (elapsed_ms >= 1000) {
-			ImuStats ist;
-			imu_get_stats(ps->imu, &ist);
-			printf("[imu] samples=%lu gyro=(%.3f,%.3f,%.3f)\n",
-				(unsigned long)ist.samples_read,
-				ist.last_gyro_x, ist.last_gyro_y, ist.last_gyro_z);
-			fflush(stdout);
-			g_imu_verbose_last = imu_now;
-		}
-	}
 
 	/* Debug OSD overlay */
 	if (ps->debug_osd) {
@@ -2048,7 +2021,7 @@ static int star6e_runner_run(void *opaque)
 	/* Pin encoder to CPU 0 and run the GetStream->packetize->send path at
 	 * an elevated SCHED_FIFO priority.  At the previous minimum priority (1)
 	 * this thread was preempted mid-frame by other userspace RT threads
-	 * (audio capture / IMU, also FIFO/1) and SCHED_OTHER work, surfacing as
+	 * (audio capture, also FIFO/1) and SCHED_OTHER work, surfacing as
 	 * a periodic ~one-frame RTP delivery stall (a single idle gap on the
 	 * wire, no catch-up burst).  The SDK pipeline kernel threads run at
 	 * SCHED_RR/98 and MUST keep outranking us — we depend on them to produce

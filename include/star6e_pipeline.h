@@ -2,7 +2,6 @@
 #define STAR6E_PIPELINE_H
 
 #include "audio_ring.h"
-#include "imu_bmi270.h"
 #include "sdk_quiet.h"
 #include "sensor_select.h"
 #include "star6e_audio.h"
@@ -103,7 +102,6 @@ typedef struct {
 	 * joined a writer whose sink outlived the stop deadline, so their
 	 * descriptors are still live and a new recording must not reuse them. */
 	int rec_reap_pending;
-	ImuState *imu;              /* NULL if IMU disabled */
 	MI_VENC_Pack_t *stream_packs;     /* pre-allocated for main loop */
 	uint32_t stream_packs_cap;
 	/* Dual VENC (gemini mode) — heap-allocated, NULL when inactive */

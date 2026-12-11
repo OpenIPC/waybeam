@@ -156,7 +156,7 @@ void venc_respawn_after_exit(void)
 	 * MI_SYS_Exit does not release every one of them.  Without this
 	 * scrub, every respawn cycle leaks 1+ mi_poll fds; a long-running
 	 * device hits the per-process fd cap eventually.  Source-level
-	 * O_CLOEXEC on our own opens (sockets, pipes, recorder, IMU,
+	 * O_CLOEXEC on our own opens (sockets, pipes, recorder,
 	 * config, /dev/null) is still in effect and makes this loop a
 	 * narrow safety net rather than the primary defence. */
 	{

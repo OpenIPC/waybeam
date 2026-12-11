@@ -312,16 +312,6 @@ typedef struct {
 
 typedef struct {
 	bool enabled;
-	char i2c_device[VENC_CONFIG_STRING_MAX];  /* "/dev/i2c-1" */
-	uint8_t i2c_addr;                         /* 0x68 */
-	int sample_rate_hz;                        /* 200 */
-	int gyro_range_dps;                        /* 1000 */
-	char cal_file[VENC_CONFIG_STRING_MAX];     /* "/etc/imu.cal" */
-	int cal_samples;                           /* 400 */
-} VencConfigImu;
-
-typedef struct {
-	bool enabled;
 	char dir[VENC_CONFIG_STRING_MAX];
 	char format[16];          /* "hevc" or "ts", default "ts" */
 	char mode[16];            /* "off","mirror","dual","dual-stream" */
@@ -393,7 +383,6 @@ typedef struct {
 	VencConfigDiscovery discovery;
 	VencConfigFpv fpv;
 	VencConfigAudio audio;
-	VencConfigImu imu;
 	VencConfigRecord record;
 	VencConfigSnapshot snapshot;
 	VencConfigDebug debug;

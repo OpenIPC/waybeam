@@ -69,15 +69,6 @@
     "volume": 80,
     "mute": false
   },
-  "imu": {
-    "enabled": false,
-    "i2cDevice": "/dev/i2c-1",
-    "i2cAddr": "0x68",
-    "sampleRateHz": 200,
-    "gyroRangeDps": 1000,
-    "calFile": "/etc/imu.cal",
-    "calSamples": 400
-  },
   "record": {
     "enabled": false,
     "dir": "/mnt/mmcblk0p1",

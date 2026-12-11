@@ -510,7 +510,7 @@ layers above; prefer the data-driven `FIELD_UI` path for new module fields.
 
 Key naming conventions:
 - C struct fields: `snake_case` (e.g., `sample_rate_hz`)
-- API field names: `section.snake_case` (e.g., `imu.sample_rate_hz`)
+- API field names: `section.snake_case` (e.g., `audio.sample_rate`)
 - Config JSON keys: `camelCase` (e.g., `sampleRateHz`)
 - WebUI SECTIONS keys: must match config JSON keys exactly
 - Alias table: maps config JSON camelCase → API snake_case

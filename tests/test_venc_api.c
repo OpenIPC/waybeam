@@ -1636,6 +1636,18 @@ static int test_restart_set_rejects_legacy_codec_field(void)
 			sizeof(response)) == 0);
 	CHECK("removed qr alias status", status == 404);
 
+	/* 0.96.8 removed the imu.* keys, canonical and alias. */
+	CHECK("removed imu rc",
+		apply_set_query_http(&cfg, "star6e", NULL,
+			"imu.enabled=true", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed imu status", status == 404);
+	CHECK("removed imu alias rc",
+		apply_set_query_http(&cfg, "star6e", NULL,
+			"imu.calSamples=400", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed imu alias status", status == 404);
+
 	return failures;
 }
 

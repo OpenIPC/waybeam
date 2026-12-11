@@ -56,8 +56,6 @@ own copies of libs that stock OpenIPC Infinity6C firmware does not.
   alongside video), power-loss safe; raw `.hevc` available on Star6E
 - Gemini / dual-VENC: concurrent stream + high-quality record (Star6E and Maruko)
 - Adaptive recording bitrate: auto-reduces if SD card can't keep up
-- BMI270 IMU driver with frame-synced FIFO (Star6E and Maruko) — compiled in,
-  disabled by default, ready for telemetry/sidecar consumers
 - Adaptive frame gate: sheds load by pausing the encoder's output drain when the egress
   ring backs up — no IDR, unlike a bitrate write (all three backends, automatic
   on frame-shm outputs)
@@ -280,11 +278,6 @@ omitted fields keep their compiled-in defaults.
     "enabled": false, "sampleRate": 48000, "channels": 1,
     "codec": "opus", "volume": 80, "mute": false
   },
-  "imu":      {
-    "enabled": false, "i2cDevice": "/dev/i2c-1", "i2cAddr": "0x68",
-    "sampleRateHz": 200, "gyroRangeDps": 1000,
-    "calFile": "/etc/imu.cal", "calSamples": 400
-  },
   "record":   {
     "enabled": false, "mode": "mirror", "dir": "/mnt/mmcblk0p1",
     "format": "ts", "maxSeconds": 300, "maxMB": 500,
@@ -322,7 +315,6 @@ omitted fields keep their compiled-in defaults.
 - **`fpv`** — center-priority ROI bands + 3DNR level.
 - **`audio`** — `enabled`, sample rate, channels, codec, software
   volume, live-mutable mute. Supports `pcm`, `g711a`, `g711u`, `opus`.
-- **`imu`** — BMI270 driver (disabled by default).
 - **`record`** — SD card recorder. `mode` is `off` / `mirror` /
   `dual` / `dual-stream`; format is `ts` or `hevc` (Star6E only).
 - **`snapshot`** — JPEG snapshot channel served at
@@ -385,7 +377,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.7","backend":"star6e","contract_version":"0.44.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.8","backend":"star6e","contract_version":"0.45.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1516,25 +1508,6 @@ Recording can also be controlled at runtime via the HTTP API. In
 dual/dual-stream modes, the secondary channel parameters can be
 adjusted live via `/api/v1/dual/set`.
 
-#### IMU (Star6E and Maruko, POC consumer)
-
-| Field | Type | Mutability | Description |
-|-------|------|------------|-------------|
-| `imu.enabled` | bool | restart | Enable BMI270 IMU driver |
-| `imu.i2c_device` | string | restart | I2C device path |
-| `imu.i2c_addr` | uint8 | restart | I2C address (decimal or hex string, e.g. `104` or `"0x68"`) |
-| `imu.sample_rate_hz` | int | restart | ODR in Hz (25-1600). Alias: `imu.sampleRateHz`. |
-| `imu.gyro_range_dps` | int | restart | Gyro range in ±dps. Alias: `imu.gyroRangeDps`. |
-| `imu.cal_file` | string | restart | Calibration file path |
-| `imu.cal_samples` | int | restart | Auto-bias samples at startup |
-
-Phase 3 (PR #84, v0.9.13) ported the IMU driver to Maruko with one
-caveat: on Maruko, init must run **before** `MI_VENC_StartRecvPic`
-because the 2 s auto-bias loop blocking the main thread post-VENC
-leaves the encoder fd in a state where `poll()` never returns POLLIN.
-This ordering constraint is captured in `maruko_pipeline.c`; do not
-re-order without re-running the bench check on `192.168.2.12`.
-
 ### Usage Examples
 
 **Start streaming to a receiver:**
@@ -1719,8 +1692,8 @@ Waybeam includes a built-in web dashboard served at the root URL
 
 ### Settings Tab
 
-All configuration fields across 12 sections (System, Sensor, ISP, Image,
-Video, Outgoing, Audio, FPV, IMU, Recording, Adaptive Encoder Control,
+All configuration fields across 11 sections (System, Sensor, ISP, Image,
+Video, Outgoing, Audio, FPV, Recording, Adaptive Encoder Control,
 Debug) with:
 
 - **Collapsible sections** — start collapsed for a clean overview
@@ -1769,45 +1742,6 @@ The top telemetry bar shows version, backend type, live FPS
 (auto-refreshes every 2 s), recording status indicator, and an Export
 Config button to download the full configuration as JSON.
 
-## IMU (BMI270 gyro module)
-
-The BMI270 driver is compiled into the Star6E and Maruko binaries but
-disabled by default (`imu.enabled = false`). When enabled, it samples
-gyro+accel via the hardware FIFO at 200 Hz, drains per video frame, and
-hands samples to a caller-supplied push callback.
-
-The previous EIS consumer (`gyroglide` crop-based stabilization) was
-removed in 0.8.0 — see `HISTORY.md` for the rationale and
-`documentation/EIS_INTEGRATION_PLAN.md` for what a future replacement
-(LDC-warp Phase C) would look like.
-
-**Maruko ordering caveat.** On Maruko, IMU init must run **before**
-`MI_VENC_StartRecvPic` (i.e. before `bind_maruko_pipeline()`) because
-the auto-bias loop blocks the main thread for ~2 s. Empirically,
-blocking the main thread for 2 s after `StartRecvPic` leaves the VENC
-fd in a state where `poll()` never returns POLLIN and the stream loop
-never progresses. Star6E does not exhibit this — IMU init can stay
-post-VENC there.
-
-To enable the IMU for development:
-
-```json
-{
-  "imu": {
-    "enabled": true,
-    "i2cDevice": "/dev/i2c-1",
-    "i2cAddr": "0x68",
-    "sampleRateHz": 200,
-    "gyroRangeDps": 1000,
-    "calFile": "/etc/imu.cal",
-    "calSamples": 400
-  }
-}
-```
-
-Restart Waybeam. The 2-second auto-calibration runs at startup — hold
-the board still during it.
-
 ## Inspiration & Credits
 
 Waybeam exists because of prior OpenIPC work. Two upstream projects
@@ -1836,7 +1770,7 @@ the two upstream projects. Across the current ~37 kLoC of `src/` +
 |---|---:|---|
 | OpenIPC/divinus | **~3 %** | `include/sigmastar_types.h` MI ABI structs/enums; IMX sensor unlock register tables in `sensor_select.c`. |
 | OpenIPC/research/venc | **~5 %** | Initial `dlopen` symbol loader pattern; first sketch of the Star6E VENC channel start/stop loop, now substantially refactored. |
-| New to Waybeam | **~92 %** | Maruko backend (entire); dual-backend pipeline architecture; HTTP API + WebUI; ISP/IQ system; custom 3A; recording (MPEG-TS mux, dual VENC, adaptive bitrate); RTP timing sidecar; intra-refresh; snapshot channel; IMU driver + ring; SIGHUP-respawn handoff; audio capture (Opus/G.711/PCM RTP + TS). |
+| New to Waybeam | **~92 %** | Maruko backend (entire); dual-backend pipeline architecture; HTTP API + WebUI; ISP/IQ system; custom 3A; recording (MPEG-TS mux, dual VENC, adaptive bitrate); RTP timing sidecar; intra-refresh; snapshot channel; SIGHUP-respawn handoff; audio capture (Opus/G.711/PCM RTP + TS). |
 
 Both upstream projects are MIT licensed (so is Waybeam) — reuse is
 explicit and welcome.  The numbers above are a transparent inventory,

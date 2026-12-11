@@ -143,6 +143,8 @@ which had already verified the same pattern against the same kernel/lib.
 
 ### Phase 3 — IMU / BMI270 wiring (DONE, v0.9.13 — Maruko ordering caveat)
 
+> The IMU was removed from all backends in 0.96.8; kept as a record.
+
 **Re-probe outcome (2026-05-02, after sensor module swap on
 192.168.2.12):** BMI270 detected at `0x68` on `/dev/i2c-1` (chip ID
 `0x24`). Earlier "no IMU on this board" result was a missing/loose

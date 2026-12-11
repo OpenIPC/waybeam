@@ -662,13 +662,6 @@ const TOOLTIPS = {
 'audio.channels':'Audio channels (1=mono, 2=stereo). Default: 1. Requires restart',
 'audio.codec':'Audio codec: pcm, g711a, g711u, or opus. Default: opus. Requires restart',
 'audio.volume':'Audio capture volume (0-100). Default: 80. Requires restart',
-'imu.enabled':'Enable BMI270 IMU (inertial measurement unit). Disabled by default; samples discarded unless a consumer is wired in. Requires restart',
-'imu.i2cDevice':'I2C bus device path for IMU. Default: /dev/i2c-1. Requires restart',
-'imu.i2cAddr':'IMU I2C address (hex). Default: 0x68 (BMI270). Requires restart',
-'imu.sampleRateHz':'IMU sampling rate in Hz. Default: 200. Requires restart',
-'imu.gyroRangeDps':'Gyroscope full-scale range in degrees/sec. Default: 1000. Requires restart',
-'imu.calFile':'Path to IMU calibration file. Default: /etc/imu.cal. Requires restart',
-'imu.calSamples':'Number of samples for gyro bias calibration at startup. Default: 400. Requires restart',
 'detect.enabled':'Run the NPU object detector (Star6E only). Needs a detector plugin .so deployed on the device. Mutually exclusive with video0.framing=stab (both claim VPE port1). Applied live — the detector starts/stops without interrupting the stream',
 'detect.plugin':'Path to the detector plugin .so. The plugin owns the model runtime and decode; it is deployed separately from waybeam. Requires restart',
 'detect.modelPath':'Compiled model .img handed to the plugin. Empty = plugin default. Applied live: the detector swaps to the new model without a pipeline respawn, so the video0 stream is uninterrupted (net geometry must be unchanged). Pre-stage both .img files (e.g. on SD) and switch with no restart.',
@@ -731,7 +724,6 @@ const SECTIONS = [
 {id:'discovery',title:'Discovery',keys:['discovery.enabled','discovery.serviceType','discovery.name','discovery.bareAlias']},
 {id:'audio',title:'Audio',keys:['audio.enabled','audio.codec','audio.sampleRate','audio.channels','audio.volume','audio.mute']},
 {id:'fpv',title:'FPV',keys:['fpv.roiEnabled','fpv.roiQp','fpv.roiSteps','fpv.roiCenter','fpv.noiseLevel']},
-{id:'imu',title:'IMU',keys:['imu.enabled','imu.i2cDevice','imu.i2cAddr','imu.sampleRateHz','imu.gyroRangeDps','imu.calFile','imu.calSamples']},
 {id:'detect',title:'Detection',keys:['detect.enabled','detect.plugin','detect.modelPath','detect.modelId','detect.confThresh','detect.nmsIou','detect.netWidth','detect.netHeight','detect.firmwarePath','detect.inferInterval','detect.osd']},
 {id:'record',title:'Recording',keys:['record.enabled','record.mode','record.format','record.dir','record.maxSeconds','record.maxMB','record.bitrate','record.fps','record.gopSize','record.server']}
 ];
