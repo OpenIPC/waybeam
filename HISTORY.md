@@ -1,5 +1,37 @@
 # History
 
+## [0.96.5] - 2026-12-04
+
+0.96 streamline series: the on-device attitude estimator is removed.
+
+- **Removed:** `src/attitude_est.c` / `include/attitude_est.h` and
+  `tests/test_attitude_est.c`; the Star6E runtime's estimator state,
+  per-frame update, `/api/v1/attitude` snapshot and level-trim calibration;
+  the `query_attitude` / `attitude_calibrate_level` callbacks; the eight
+  `attitude.*` keys (`enabled`, `mountDeg`, `invertRoll`, `invertPitch`,
+  `axisFwd`, `axisDown`, `trimRollDeg`, `trimPitchDeg`) with aliases,
+  validation, dashboard section and default-config block; the
+  `GET /api/v1/attitude` and `/api/v1/attitude/calibrate_level` routes; and
+  the attitude argument of the sidecar send path
+  (`rtp_sidecar_send_frame_full()` is gone — without it, it was
+  `rtp_sidecar_send_frame_transport()`; `rtp_sidecar_send_frame_detect()`
+  and `star6e_video_send_frame()` lose the argument). It was Star6E-only,
+  off by default, and its one consumer — waybeam-hub `mod_attitude`, the
+  HUD artificial horizon, also off by default — now has no source.
+- **Kept:** the BMI270 driver, the IMU ring and EIS / framing stab (it reads
+  the ring directly), untouched on Star6E and Maruko. Sidecar flag `0x08`
+  and the 12-byte ATTITUDE layout stay in `include/rtp_sidecar.h` and
+  `RTP_SIDECAR_PROTOCOL.md`, marked RESERVED.
+- **Fixed comment:** the "VencConfig is append-only / ISP bin loading
+  breaks" notes in `include/venc_config.h` were folklore — the struct is
+  never written out as a blob and the ISP bin never sees it; replaced by
+  one accurate note.
+- **Compatibility:** an `attitude` section in an existing
+  `/etc/waybeam.json` loads silently and is dropped at the next save.
+  `/api/v1/set` of any `attitude.*` key returns 404, as do the two removed
+  routes. The sidecar never sets `0x08`. HTTP contract 0.43.0 (breaking:
+  fields and routes removed).
+
 ## [0.96.4] - 2026-12-04
 
 0.96 streamline series: the scene detector and its two keys are removed.

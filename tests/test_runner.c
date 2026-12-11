@@ -41,7 +41,6 @@ extern int test_frame_gate(void);
 extern int test_venc_jpeg(void);
 extern int test_mdns_beacon(void);
 extern int test_framing_kalman(void);
-extern int test_attitude_est(void);
 extern int test_framing_stab_accuracy(void);
 extern int test_venc_frame_ring(void);
 extern int test_detect_dequant(void);
@@ -159,9 +158,6 @@ int main(void)
 
 	printf("\n--- test_framing_kalman ---\n");
 	failures += test_framing_kalman();
-
-	printf("\n--- test_attitude_est ---\n");
-	failures += test_attitude_est();
 
 	printf("\n--- test_framing_stab_accuracy ---\n");
 	failures += test_framing_stab_accuracy();

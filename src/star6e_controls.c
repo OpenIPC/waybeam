@@ -10,7 +10,6 @@
 #include "star6e_ipu_yolo.h"
 #include "star6e_iq.h"
 #include "star6e_output.h"
-#include "star6e_runtime.h"
 #include "star6e_vpe_ports.h"
 #include "timing.h"
 #include "venc_api.h"
@@ -1841,11 +1840,6 @@ static int apply_isp_bin(const char *path)
 		g_star6e_control_ctx.sensor_fps);
 }
 
-static char *query_attitude(void)
-{
-	return star6e_attitude_query();
-}
-
 /* Detector live model swap.  The swap itself (VPE port1 recreate + plugin
  * dlopen/dlclose) MUST run on the pipeline (encode) thread — the same thread
  * that queries the detect snapshot every frame — so it is atomic w.r.t. that
@@ -1956,14 +1950,6 @@ void star6e_controls_service_detect_reload(void)
 	pthread_mutex_unlock(&g_detect_reload.lock);
 }
 
-static int attitude_calibrate_level(float *roll_deg, float *pitch_deg)
-{
-	if (!g_star6e_control_ctx.vcfg)
-		return -1;
-	return star6e_attitude_calibrate_level(g_star6e_control_ctx.vcfg,
-		roll_deg, pitch_deg);
-}
-
 static const VencApplyCallbacks g_star6e_apply_callbacks = {
 	.apply_bitrate = apply_bitrate,
 	.apply_qp_bounds = apply_qp_bounds,
@@ -1996,8 +1982,6 @@ static const VencApplyCallbacks g_star6e_apply_callbacks = {
 	.apply_isp_bin = apply_isp_bin,
 	.apply_snapshot_quality = venc_jpeg_set_quality,
 	.apply_pause_stab = apply_pause_stab,
-	.query_attitude = query_attitude,
-	.attitude_calibrate_level = attitude_calibrate_level,
 	.apply_detect_reload = apply_detect_reload,
 };
 

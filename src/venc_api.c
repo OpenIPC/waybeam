@@ -1,5 +1,4 @@
 #include "venc_api.h"
-#include "attitude_est.h"
 #include "device_id.h"
 #include "framing_stab_accuracy.h"
 #include "idr_rate_limit.h"
@@ -699,17 +698,6 @@ static const FieldDesc g_fields[] = {
 	 * row; it isn't in /api/v1/config). */
 	FIELD_UI(video0, pause_stab,       FT_BOOL,   MUT_LIVE, &ui_pause_stab),
 	FIELD(debug,  show_osd,    FT_BOOL,   MUT_RESTART),
-	/* Attitude export over the rtp_sidecar trailer (requires imu.enabled;
-	 * Star6E only). MUT_RESTART: the estimator + trailer wiring is set up
-	 * at pipeline init. */
-	FIELD(attitude, enabled,      FT_BOOL, MUT_RESTART),
-	FIELD(attitude, mount_deg,    FT_INT,  MUT_RESTART),
-	FIELD(attitude, invert_roll,  FT_BOOL, MUT_RESTART),
-	FIELD(attitude, invert_pitch, FT_BOOL, MUT_RESTART),
-	FIELD(attitude, axis_fwd,     FT_STRING, MUT_RESTART),
-	FIELD(attitude, axis_down,    FT_STRING, MUT_RESTART),
-	FIELD(attitude, trim_roll_deg,  FT_FLOAT, MUT_RESTART),
-	FIELD(attitude, trim_pitch_deg, FT_FLOAT, MUT_RESTART),
 
 	/* Live, NOT MUT_RESTART: a respawn triggered while detection is running
 	 * leaves the successor's pipeline permanently frameless (stuck ISP CMDQ —
@@ -814,13 +802,6 @@ static const FieldAlias g_field_aliases[] = {
 	{ "discovery.serviceType", "discovery.service_type" },
 	{ "discovery.bareAlias", "discovery.bare_alias" },
 	{ "debug.showOsd", "debug.show_osd" },
-	{ "attitude.mountDeg", "attitude.mount_deg" },
-	{ "attitude.invertRoll", "attitude.invert_roll" },
-	{ "attitude.invertPitch", "attitude.invert_pitch" },
-	{ "attitude.axisFwd", "attitude.axis_fwd" },
-	{ "attitude.axisDown", "attitude.axis_down" },
-	{ "attitude.trimRollDeg", "attitude.trim_roll_deg" },
-	{ "attitude.trimPitchDeg", "attitude.trim_pitch_deg" },
 	{ "detect.modelPath", "detect.model_path" },
 	{ "detect.firmwarePath", "detect.firmware_path" },
 	{ "detect.inferInterval", "detect.infer_interval" },
@@ -1358,32 +1339,6 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 			return "resilience must be one of: off, rescue, quality, "
 				"sprint, racing, sweep, endurance, patrol, rally, range, "
 				"fpv, ltr, ltr:<1-255>";
-	}
-	if (strcmp(key, "attitude.mount_deg") == 0) {
-		int v = cfg->attitude.mount_deg;
-		if (v != 0 && v != 90 && v != 180 && v != 270)
-			return "mount_deg must be 0, 90, 180, or 270";
-	}
-	if (strcmp(key, "attitude.trim_roll_deg") == 0) {
-		float v = cfg->attitude.trim_roll_deg;
-		if (!isfinite(v) || v < -180.0f || v > 180.0f)
-			return "trim_roll_deg must be finite, in range [-180, 180]";
-	}
-	if (strcmp(key, "attitude.trim_pitch_deg") == 0) {
-		float v = cfg->attitude.trim_pitch_deg;
-		if (!isfinite(v) || v < -180.0f || v > 180.0f)
-			return "trim_pitch_deg must be finite, in range [-180, 180]";
-	}
-	if (strcmp(key, "attitude.axis_fwd") == 0 ||
-	    strcmp(key, "attitude.axis_down") == 0) {
-		/* Reject unparseable or non-orthogonal fwd/down at set time —
-		 * otherwise the estimator silently falls back to identity at
-		 * init and reports a wrong-but-"valid" attitude. */
-		AttitudeAxisMap probe;
-		if (attitude_axis_map_init(&probe, cfg->attitude.axis_fwd,
-		        cfg->attitude.axis_down, 0.0f, 0.0f) != 0)
-			return "axis_fwd/axis_down must each be one of "
-				"+x,-x,+y,-y,+z,-z and be non-parallel";
 	}
 	if (strcmp(key, "video0.stab_crop_pct") == 0) {
 		uint32_t v = cfg->video0.stab_crop_pct;
@@ -3703,80 +3658,6 @@ static int handle_restart(int fd, const HttpRequest *req, void *ctx)
 	return httpd_send_ok(fd, "{\"reinit\":true}");
 }
 
-/* ── Attitude endpoints ──────────────────────────────────────────────── */
-
-static int handle_attitude(int fd, const HttpRequest *req, void *ctx)
-{
-	(void)req; (void)ctx;
-	if (!g_cb || !g_cb->query_attitude)
-		return httpd_send_error(fd, 501, "not_implemented",
-			"attitude not supported on this backend");
-	char *json = g_cb->query_attitude();
-	if (!json)
-		return httpd_send_error(fd, 500, "internal_error",
-			"out of memory");
-	size_t len = strlen(json) + 32;
-	char *buf = malloc(len);
-	if (!buf) {
-		free(json);
-		return httpd_send_error(fd, 500, "internal_error",
-			"out of memory");
-	}
-	snprintf(buf, len, "{\"ok\":true,\"data\":%s}", json);
-	int rc = httpd_send_json(fd, 200, buf);
-	free(buf);
-	free(json);
-	return rc;
-}
-
-/* GET /api/v1/attitude/calibrate_level — the "it's laying flat now"
- * calibration: average the level-pose accel (ODR-independent — completes
- * early at the sample target, else takes the <=2 s window's samples once
- * >=32 are in), solve the boresight trims, persist them through the
- * standard restart-set path (config file write; the running estimator
- * picks them up on the next restart). */
-static int handle_attitude_calibrate(int fd, const HttpRequest *req,
-	void *ctx)
-{
-	float roll = 0.0f, pitch = 0.0f;
-	char q[64], buf[192];
-	int status = 0;
-	char *resp = NULL;
-
-	(void)req; (void)ctx;
-	if (!g_cb || !g_cb->attitude_calibrate_level)
-		return httpd_send_error(fd, 501, "not_implemented",
-			"attitude calibration not supported on this backend");
-	if (g_cb->attitude_calibrate_level(&roll, &pitch) != 0)
-		return httpd_send_error(fd, 409, "calibration_failed",
-			"no IMU samples (attitude.enabled + imu.enabled?) "
-			"or implausible gravity — hold the camera still");
-
-	snprintf(q, sizeof(q), "attitude.trim_roll_deg=%.2f",
-		(double)roll);
-	if (process_set_query(q, 1, &status, &resp) != 0 || status != 200) {
-		free(resp);
-		return httpd_send_error(fd, 500, "internal_error",
-			"failed to persist trim_roll_deg");
-	}
-	free(resp);
-	resp = NULL;
-	snprintf(q, sizeof(q), "attitude.trim_pitch_deg=%.2f",
-		(double)pitch);
-	if (process_set_query(q, 1, &status, &resp) != 0 || status != 200) {
-		free(resp);
-		return httpd_send_error(fd, 500, "internal_error",
-			"failed to persist trim_pitch_deg");
-	}
-	free(resp);
-
-	snprintf(buf, sizeof(buf),
-		"{\"ok\":true,\"data\":{\"trimRollDeg\":%.2f,"
-		"\"trimPitchDeg\":%.2f,\"restartRequired\":true}}",
-		(double)roll, (double)pitch);
-	return httpd_send_json(fd, 200, buf);
-}
-
 static int handle_idr(int fd, const HttpRequest *req, void *ctx)
 {
 	(void)req; (void)ctx;
@@ -4533,11 +4414,6 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 	r |= venc_httpd_route("GET", "/api/v1/fps/config",   handle_fps_config, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/fps/live",     handle_fps_live, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/restart",      handle_restart, NULL);
-	/* longer prefix first — routing is first-match prefix */
-	r |= venc_httpd_route("GET", "/api/v1/attitude/calibrate_level",
-		handle_attitude_calibrate, NULL);
-	r |= venc_httpd_route("GET", "/api/v1/attitude",
-		handle_attitude, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/defaults",     handle_defaults, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/ae",           handle_ae, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/awb",          handle_awb, NULL);

@@ -389,7 +389,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.4","backend":"star6e","contract_version":"0.42.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.5","backend":"star6e","contract_version":"0.43.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1807,31 +1807,8 @@ The sender supports up to 4 concurrent subscribers (keyed by
 addr:port, per-slot 5 s TTL) so a vehicle-local hub consumer, the wfb
 link_controller and a debug probe can coexist on one port.
 
-With `attitude.enabled=true` (requires `imu.enabled`, Star6E only) each
-FRAME also carries a 12-byte ATTITUDE trailer — roll/pitch/yaw from an
-on-device complementary filter, int16 0.1° units — consumed by the
-vehicle hub for the HUD artificial horizon.
-
-**Mounting correction** is two-stage, all restart-required:
-
-- `attitude.axisFwd` / `attitude.axisDown` (`+x`..`-z`, defaults `+x`/`+z`)
-  — a signed axis remap applied to gyro+accel *before* the estimator, so a
-  board mounted in any of the 24 axis-aligned orientations reads correctly.
-  Identified once per hardware design with the two-pose procedure (camera
-  level → gravity axis is `axisDown`; lens straight down → gravity axis is
-  `axisFwd`).
-- `attitude.trimRollDeg` / `attitude.trimPitchDeg` — boresight trims: the
-  residual roll/pitch the estimator reads while the camera is held level,
-  undone input-side. Capture them automatically by holding the camera level
-  and calling `GET /api/v1/attitude/calibrate_level` (or the WebUI Attitude
-  section's "Capture level trims" button), which averages the level-pose
-  accel, solves the trims, and persists them via the restart path.
-- `attitude.mountDeg` (0/90/180/270) + `attitude.invertRoll` /
-  `attitude.invertPitch` remain as a coarse legacy alternative to the axis
-  remap.
-
-`GET /api/v1/attitude` returns the live fused snapshot (works standalone —
-no sidecar subscriber needed) for the WebUI readout and field setup.
+Flag `0x08` (the ATTITUDE trailer) is reserved: its producer, the
+on-device attitude estimator, was removed in 0.96.5.
 
 See `include/rtp_sidecar.h`, the canonical cross-repo spec
 `protocols/rtp-sidecar.md` (waybeam-coordination), and

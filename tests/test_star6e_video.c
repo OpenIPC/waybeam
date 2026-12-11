@@ -119,7 +119,7 @@ static int test_star6e_video_send_frame_rtp(void)
 	stream.count = 1;
 	stream.packet = &pack;
 
-	total_bytes = star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL, NULL, NULL, 0);
+	total_bytes = star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL, NULL, 0);
 	CHECK("star6e video send bytes", total_bytes == sizeof(nal));
 	CHECK("star6e video send frame counter", state.frame_counter == 1);
 	CHECK("star6e video send seq advanced",
@@ -196,20 +196,20 @@ static int test_star6e_video_fec_payload_derived(void)
 	star6e_video_init(&state, &cfg, 60);
 
 	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL,
-		NULL, NULL, 0);
+		NULL, 0);
 	n = fec_media_count(sock, &max_len);
 	CHECK("fec payload: nothing learned yet -> 1400, 2 fragments a slice",
 		state.payload_used == 1400 && n == 4 && max_len <= 12 + 1400 &&
 		state.slice_avg == 2400);
 	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL,
-		NULL, NULL, 0);
+		NULL, 0);
 	n = fec_media_count(sock, &max_len);
 	CHECK("fec payload: 3/2 x 2400 = 3600, one datagram a slice",
 		state.payload_used == 3600 && n == 2 &&
 		max_len == 12 + 2400);
 	(void)star6e_output_set_fec(&output, 0);
 	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL,
-		NULL, NULL, 0);
+		NULL, 0);
 	(void)fec_media_count(sock, &max_len);
 	CHECK("fec payload: fec off uses the ceiling", state.payload_used == 3780);
 
@@ -252,7 +252,7 @@ static int test_star6e_video_send_frame_disabled(void)
 	stream.count = 1;
 	stream.packet = &pack;
 
-	total_bytes = star6e_video_send_frame(&state, &output, &stream, 0, 0, NULL, NULL, NULL, 0);
+	total_bytes = star6e_video_send_frame(&state, &output, &stream, 0, 0, NULL, NULL, 0);
 	CHECK("star6e video disabled bytes", total_bytes == 0);
 	CHECK("star6e video disabled frame counter", state.frame_counter == 1);
 	CHECK("star6e video disabled seq stable", state.rtp_state.seq == seq_before);
@@ -325,7 +325,7 @@ static int test_star6e_video_sidecar_ext(void)
 	enc_info.idr_inserted = 1;
 	enc_info.frames_since_idr = 15;
 
-	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, &enc_info, NULL, NULL, 0);
+	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, &enc_info, NULL, 0);
 
 	received = recv(probe_socket, &wire, sizeof(wire), 0);
 	CHECK("star6e sidecar recv size",

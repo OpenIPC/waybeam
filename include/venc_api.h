@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.42.0"
+#define VENC_CONTRACT_VERSION "0.43.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -113,15 +113,6 @@ typedef struct {
 	 * HW rebind.  Returns 0 on success, -1 if framing!=stab-fill.  NULL when
 	 * the backend has no stab path (e.g. Maruko). */
 	int (*apply_pause_stab)(bool paused);
-	/* Live attitude snapshot for GET /api/v1/attitude: malloc'd JSON
-	 * (caller frees), {"valid":false} until the estimator runs. NULL
-	 * when the backend has no attitude path (e.g. Maruko). */
-	char *(*query_attitude)(void);
-	/* Level-pose boresight calibration: blocks ≤3 s averaging accel,
-	 * solves attitude.trimRollDeg/trimPitchDeg. 0 on success, -1 on
-	 * timeout (attitude/IMU not running) or implausible gravity.
-	 * NULL when unsupported. */
-	int (*attitude_calibrate_level)(float *roll_deg, float *pitch_deg);
 	/* Live-swap the offline NPU detector .img without respawning the
 	 * pipeline.  Fired when detect.model_path/model_id/conf_thresh/nms_iou
 	 * change with the net geometry unchanged; the backend re-creates only the

@@ -321,7 +321,9 @@ static int test_load_full_json(void)
 		"    \"framing\": \"zoom-2x\", \"zoomX\": 0.25, \"zoomY\": 0.75 },"
 		/* streamMode is retired (0.96.3) — parser must ignore it. */
 		"  \"outgoing\": { \"enabled\": true, \"server\": \"udp://10.0.0.1:6000\", \"streamMode\": \"compact\", \"maxPayloadSize\": 1200, \"connectedUdp\": false, \"allowUnixEncoderStall\": true },"
-		"  \"fpv\": { \"roiEnabled\": true, \"roiQp\": -18, \"roiSteps\": 2, \"noiseLevel\": 5 }"
+		"  \"fpv\": { \"roiEnabled\": true, \"roiQp\": -18, \"roiSteps\": 2, \"noiseLevel\": 5 },"
+		/* The attitude section is retired (0.96.5) — parser must ignore it. */
+		"  \"attitude\": { \"enabled\": true, \"mountDeg\": 90 }"
 		"}";
 
 	char *path = write_temp_json(json);

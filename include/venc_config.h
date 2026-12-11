@@ -338,22 +338,6 @@ typedef struct {
 	bool show_osd;
 } VencConfigDebug;
 
-/* Attitude export over the rtp_sidecar ATTITUDE trailer
- * (protocols/rtp-sidecar.md). Requires imu.enabled; Star6E only for
- * now (Maruko's IMU push path is not wired). Lives in its own TRAILING
- * VencConfig member — the config ABI is append-only and VencConfigImu
- * is not the last member. */
-typedef struct {
-	bool enabled;        /* emit the sidecar attitude trailer          */
-	int  mount_deg;      /* sensor yaw vs camera: 0/90/180/270         */
-	bool invert_roll;    /* flip sign after mount rotation             */
-	bool invert_pitch;
-	char axis_fwd[4];    /* sensor axis out of the lens: "+x".."-z"    */
-	char axis_down[4];   /* sensor axis pointing down when level       */
-	float trim_roll_deg;  /* roll/pitch the estimator reads while the  */
-	float trim_pitch_deg; /* camera is held level — undone input-side  */
-} VencConfigAttitude;
-
 typedef struct {
 	bool enabled;       /* false → snapshot subsystem skipped entirely */
 	uint32_t quality;   /* 1..100 MJPEG q-factor; clamped (0 → default 80) */
@@ -364,8 +348,7 @@ typedef struct {
 
 /* IPU NPU object detection (Star6E only). Feeds a VPE port1 NV12 tap to a
  * detector backend (see detect_plugin.h). Mutually exclusive with
- * video0.framing=stab (both claim the single VPE port1). Lives in its own
- * TRAILING VencConfig member — the config ABI is append-only. */
+ * video0.framing=stab (both claim the single VPE port1). */
 typedef struct {
 	bool enabled;          /* run the IPU detector                        */
 	char plugin[VENC_CONFIG_STRING_MAX];        /* detector plugin .so path  */
@@ -375,9 +358,6 @@ typedef struct {
 	bool osd;              /* draw boxes on the debug OSD (needs
 	                          debug.showOsd; native backends have no
 	                          vehicle overlay of their own)              */
-	/* Appended 2026-07-23 — new members go at the END; the config ABI is
-	 * append-only (SigmaStar ISP bin loading breaks if VencConfig's
-	 * layout shifts). */
 	float    conf_thresh;  /* detector keep threshold; <=0 -> plugin
 	                          default (0.40).  Worth lowering: INT8
 	                          quantization costs ~30% of the FP32 score on
@@ -402,8 +382,7 @@ typedef struct {
  * overlays that debug_osd and waybeam-hub's osd_render composite onto port0.
  * Mutually exclusive with video0.framing=stab and detect.enabled, which claim
  * the same single second-scaler output; this tap is the lowest-priority
- * claimant and is skipped when either holds port1.  Lives in its own TRAILING
- * VencConfig member — the config ABI is append-only. */
+ * claimant and is skipped when either holds port1. */
 typedef struct {
 	bool     tap_enabled;  /* program + enable the port1 luma tap        */
 	uint32_t tap_width;    /* 0 → inherit the main stream                */
@@ -418,6 +397,10 @@ typedef struct {
 
 /* ── Top-level config ────────────────────────────────────────────────── */
 
+/* Member order is free: VencConfig is never written out as a blob (the JSON
+ * file is rendered field by field, unknown keys are ignored on load) and the
+ * SigmaStar ISP bin never sees it.  A layout change only needs every object
+ * that includes this header rebuilt. */
 typedef struct {
 	VencConfigSystem system;
 	VencConfigSensor sensor;
@@ -432,9 +415,8 @@ typedef struct {
 	VencConfigRecord record;
 	VencConfigSnapshot snapshot;
 	VencConfigDebug debug;
-	VencConfigAttitude attitude;  /* trailing — ABI append-only */
-	VencConfigDetect detect;      /* trailing — ABI append-only */
-	VencConfigQr qr;              /* trailing — ABI append-only */
+	VencConfigDetect detect;
+	VencConfigQr qr;
 } VencConfig;
 
 typedef enum {

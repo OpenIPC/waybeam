@@ -234,18 +234,6 @@ void venc_config_defaults(VencConfig *cfg)
 	/* debug */
 	cfg->debug.show_osd = false;
 
-	/* attitude (sidecar trailer export; requires imu.enabled) */
-	cfg->attitude.enabled      = false;
-	cfg->attitude.mount_deg    = 0;
-	cfg->attitude.invert_roll  = false;
-	cfg->attitude.invert_pitch = false;
-	safe_strcpy(cfg->attitude.axis_fwd,
-		sizeof(cfg->attitude.axis_fwd), "+x");
-	safe_strcpy(cfg->attitude.axis_down,
-		sizeof(cfg->attitude.axis_down), "+z");
-	cfg->attitude.trim_roll_deg  = 0.0f;
-	cfg->attitude.trim_pitch_deg = 0.0f;
-
 	/* detect (IPU NPU object detection; Star6E + Maruko) */
 	cfg->detect.enabled = false;
 	safe_strcpy(cfg->detect.plugin, sizeof(cfg->detect.plugin),
@@ -934,34 +922,6 @@ int venc_config_load(const char *path, VencConfig *cfg)
 	}
 	{
 		const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root,
-			"attitude");
-		if (obj) {
-			cfg->attitude.enabled = json_get_bool(obj, "enabled",
-				cfg->attitude.enabled);
-			cfg->attitude.mount_deg = json_get_int(obj, "mountDeg",
-				cfg->attitude.mount_deg);
-			cfg->attitude.invert_roll = json_get_bool(obj,
-				"invertRoll", cfg->attitude.invert_roll);
-			cfg->attitude.invert_pitch = json_get_bool(obj,
-				"invertPitch", cfg->attitude.invert_pitch);
-			safe_strcpy(cfg->attitude.axis_fwd,
-				sizeof(cfg->attitude.axis_fwd),
-				json_get_string(obj, "axisFwd",
-					cfg->attitude.axis_fwd));
-			safe_strcpy(cfg->attitude.axis_down,
-				sizeof(cfg->attitude.axis_down),
-				json_get_string(obj, "axisDown",
-					cfg->attitude.axis_down));
-			cfg->attitude.trim_roll_deg = (float)json_get_double(
-				obj, "trimRollDeg",
-				cfg->attitude.trim_roll_deg);
-			cfg->attitude.trim_pitch_deg = (float)json_get_double(
-				obj, "trimPitchDeg",
-				cfg->attitude.trim_pitch_deg);
-		}
-	}
-	{
-		const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root,
 			"detect");
 		if (obj) {
 			cfg->detect.enabled = json_get_bool(obj, "enabled",
@@ -1515,22 +1475,6 @@ static void render_debug(PrettyBuf *p, const VencConfig *cfg, int is_last)
 	pp_section_close(p, 1, is_last);
 }
 
-static void render_attitude(PrettyBuf *p, const VencConfig *cfg, int is_last)
-{
-	pp_section_open(p, 1, "attitude");
-	pp_field_bool(p, 2, "enabled",     cfg->attitude.enabled,      0);
-	pp_field_int(p,  2, "mountDeg",    cfg->attitude.mount_deg,    0);
-	pp_field_bool(p, 2, "invertRoll",  cfg->attitude.invert_roll,  0);
-	pp_field_bool(p, 2, "invertPitch", cfg->attitude.invert_pitch, 0);
-	pp_field_string(p, 2, "axisFwd",   cfg->attitude.axis_fwd,     0);
-	pp_field_string(p, 2, "axisDown",  cfg->attitude.axis_down,    0);
-	pp_field_double(p, 2, "trimRollDeg",
-		cfg->attitude.trim_roll_deg,  0);
-	pp_field_double(p, 2, "trimPitchDeg",
-		cfg->attitude.trim_pitch_deg, 1);
-	pp_section_close(p, 1, is_last);
-}
-
 static void render_detect(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "detect");
@@ -1579,7 +1523,6 @@ static char *config_render_pretty(const VencConfig *cfg)
 	render_record(&p,   cfg, 0);
 	render_snapshot(&p, cfg, 0);
 	render_debug(&p,    cfg, 0);
-	render_attitude(&p, cfg, 0);
 	render_detect(&p,   cfg, 0);
 	render_qr(&p,       cfg, 1);
 	pp_str(&p, "}");
@@ -1767,26 +1710,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	cJSON *dbg = cJSON_AddObjectToObject(root, "debug");
 	if (dbg)
 		cJSON_AddBoolToObject(dbg, "showOsd", cfg->debug.show_osd);
-
-	/* attitude */
-	cJSON *att = cJSON_AddObjectToObject(root, "attitude");
-	if (att) {
-		cJSON_AddBoolToObject(att, "enabled", cfg->attitude.enabled);
-		cJSON_AddNumberToObject(att, "mountDeg",
-			cfg->attitude.mount_deg);
-		cJSON_AddBoolToObject(att, "invertRoll",
-			cfg->attitude.invert_roll);
-		cJSON_AddBoolToObject(att, "invertPitch",
-			cfg->attitude.invert_pitch);
-		cJSON_AddStringToObject(att, "axisFwd",
-			cfg->attitude.axis_fwd);
-		cJSON_AddStringToObject(att, "axisDown",
-			cfg->attitude.axis_down);
-		cJSON_AddNumberToObject(att, "trimRollDeg",
-			cfg->attitude.trim_roll_deg);
-		cJSON_AddNumberToObject(att, "trimPitchDeg",
-			cfg->attitude.trim_pitch_deg);
-	}
 
 	cJSON *det = cJSON_AddObjectToObject(root, "detect");
 	if (det) {

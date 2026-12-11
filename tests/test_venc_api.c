@@ -1646,6 +1646,13 @@ static int test_restart_set_rejects_legacy_codec_field(void)
 			sizeof(response)) == 0);
 	CHECK("removed scene alias status", status == 404);
 
+	/* 0.96.5 removed the attitude.* keys. */
+	CHECK("removed attitude rc",
+		apply_set_query_http(&cfg, "star6e", NULL,
+			"attitude.enabled=true", &status, response,
+			sizeof(response)) == 0);
+	CHECK("removed attitude status", status == 404);
+
 	return failures;
 }
 
