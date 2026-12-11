@@ -900,8 +900,7 @@ static int runtime_request_idr(void)
 /* Start the supervisory AE limit enforcer.  This is the sole AE path on
  * Star6E: the ISP firmware/bin AE does convergence and this thread re-asserts
  * the user's gain/shutter min/max on the exposure limit each tick.  The
- * historical aeEngine=custom userspace governor was retired — both engine
- * values now run this same enforcer (see start_ae_enforcer's caller). */
+ * historical aeEngine=custom userspace governor was retired. */
 static void start_ae_enforcer(const Star6ePipelineState *ps,
 	const VencConfig *vcfg)
 {

@@ -90,10 +90,8 @@ void venc_config_defaults(VencConfig *cfg)
 	cfg->sensor.unlock_value = 0x80;
 	cfg->sensor.unlock_dir = 0;
 
-	/* isp.  ae_engine is "sdk"-only (the SDK firmware/bin AE drives
-	 * convergence; a supervisory thread enforces limits beside it). */
+	/* isp */
 	cfg->isp.sensor_bin[0] = '\0';
-	safe_strcpy(cfg->isp.ae_engine, sizeof(cfg->isp.ae_engine), "sdk");
 	cfg->isp.ae_fps = 15;
 	cfg->isp.awb_fps = 15;
 	safe_strcpy(cfg->isp.awb_mode, sizeof(cfg->isp.awb_mode), "auto");
@@ -325,42 +323,13 @@ static void load_sensor(const cJSON *root, VencConfigSensor *s)
 	 * silently ignored on read so existing configs migrate cleanly. */
 }
 
-/* ae_engine validation.  "sdk" is the only supported value: the SDK
- * firmware/bin AE drives convergence, with a supervisory limit enforcer beside
- * it (Star6E) or the paced-native 3A (Maruko).  The historical "custom"
- * userspace governor was retired (Maruko 0.22.0, Star6E 0.47.0) and the
- * "custom" value removed entirely.
- *
- * Returns 0 for "sdk" (or empty → "sdk"), -1 otherwise (caller warns and
- * falls back to "sdk", so old configs carrying "custom" still load). */
-static int apply_ae_engine(const char *name, VencConfigIsp *s)
-{
-	const char *want = (!name || !*name) ? "sdk" : name;
-	if (strcmp(want, "sdk") == 0) {
-		safe_strcpy(s->ae_engine, sizeof(s->ae_engine), "sdk");
-		return 0;
-	}
-	return -1;
-}
-
 static void load_isp(const cJSON *root, VencConfigIsp *s)
 {
 	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "isp");
 	if (!obj) return;
 	safe_strcpy(s->sensor_bin, sizeof(s->sensor_bin),
 		json_get_string(obj, "sensorBin", s->sensor_bin));
-	/* ae_engine is "sdk"-only.  Retired `legacyAe` / `aeMode` / the "custom"
-	 * value are dropped on load — existing configs migrate to "sdk". */
-	{
-		const char *engine = json_get_string(obj, "aeEngine",
-			s->ae_engine);
-		if (apply_ae_engine(engine, s) != 0) {
-			fprintf(stderr, "[config] WARNING: unsupported isp.aeEngine "
-				"'%s' (only 'sdk' is supported) — using sdk\n",
-				engine);
-			(void)apply_ae_engine("sdk", s);
-		}
-	}
+	/* Retired `legacyAe` / `aeMode` / `aeEngine` keys are ignored on load. */
 	s->ae_fps = (uint32_t)json_get_int(obj, "aeFps", (int)s->ae_fps);
 	s->awb_fps = (uint32_t)json_get_int(obj, "awbFps", (int)s->awb_fps);
 	s->gain_max = (uint32_t)json_get_int(obj, "gainMax", (int)s->gain_max);
@@ -1413,7 +1382,6 @@ static void render_isp(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "isp");
 	pp_field_string(p, 2, "sensorBin",  cfg->isp.sensor_bin,  0);
-	pp_field_string(p, 2, "aeEngine",   cfg->isp.ae_engine,   0);
 	pp_field_uint(p,   2, "aeFps",      cfg->isp.ae_fps,      0);
 	pp_field_uint(p,   2, "awbFps",     cfg->isp.awb_fps,     0);
 	pp_field_uint(p,   2, "gainMax",    cfg->isp.gain_max,    0);
@@ -1676,7 +1644,6 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	cJSON *isp = cJSON_AddObjectToObject(root, "isp");
 	if (isp) {
 		cJSON_AddStringToObject(isp, "sensorBin", cfg->isp.sensor_bin);
-		cJSON_AddStringToObject(isp, "aeEngine", cfg->isp.ae_engine);
 		cJSON_AddNumberToObject(isp, "aeFps", cfg->isp.ae_fps);
 		cJSON_AddNumberToObject(isp, "awbFps", cfg->isp.awb_fps);
 		cJSON_AddNumberToObject(isp, "gainMax", cfg->isp.gain_max);
