@@ -19,4 +19,8 @@ int test_opus_encode_tone(int channels, int packets, uint8_t (*out)[400],
  * packets * 960 - 600 samples.  Returns 0, or -1 without libopus. */
 int test_ogg_opus_write_file(const char *path, int channels, int packets);
 
+/* Fills in a mkstemp() template: a fresh file name per run, so two test runs
+ * at once do not share it.  Returns 0, or -1. */
+int test_temp_path(char *path);
+
 #endif /* TEST_OGG_OPUS_H */

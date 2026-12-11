@@ -124,7 +124,6 @@ const char *ogg_opus_open(FILE *f, OggOpus **out, OggOpusHead *head)
 	} else if (o->packet[9] < 1 || o->packet[9] > 2 || o->packet[18] != 0) {
 		err = "Ogg Opus must be mono or stereo";
 	} else {
-		head->channels = o->packet[9];
 		head->pre_skip = (uint16_t)(o->packet[10] | (o->packet[11] << 8));
 		head->gain_q8 = (int16_t)(o->packet[16] | (o->packet[17] << 8));
 		if (next_packet(o, &len) != 1 || len < 8 ||

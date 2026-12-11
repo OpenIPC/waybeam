@@ -17,7 +17,6 @@ extern "C" {
 typedef struct OggOpus OggOpus;
 
 typedef struct {
-	uint8_t channels;
 	uint16_t pre_skip;      /* 48 kHz samples to drop at the start */
 	int16_t gain_q8;        /* output gain, dB in Q7.8 */
 } OggOpusHead;

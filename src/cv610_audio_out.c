@@ -26,6 +26,7 @@
 #define CV610_AO_POINT_NUM    960u    /* 20 ms, what audio_out.c writes */
 #define CV610_AO_SEND_MS      1000
 #define CV610_AO_DRAIN_MS     2000u
+#define CV610_AO_DMA_MS       80u     /* /proc/umap/ao: cb_size 7680 bytes */
 
 #define AO_CHECK(expr) do { \
 	td_s32 ao_ret_ = (expr); \
@@ -144,6 +145,11 @@ void audio_out_hw_close(void *hw_ctx, int drain)
 				break;
 			usleep(10 * 1000);
 		}
+		/* A frame stops being busy when the driver copies it to the DMA
+		 * ring, and closing drops what is still in there.  Let that play;
+		 * the driver holds the last sample once it runs out. */
+		if (drain)
+			usleep(CV610_AO_DMA_MS * 1000u);
 		(void)ss_mpi_ao_disable_chn(CV610_AO_DEV, CV610_AO_CHN);
 	}
 	if (g_ao_dev_enabled)

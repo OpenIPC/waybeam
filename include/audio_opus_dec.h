@@ -30,12 +30,12 @@ AudioOpusDec *audio_opus_dec_open(int16_t gain_q8, uint32_t pre_skip,
  * falls back to concealment when it carries none).  end_granule >= 0 drops
  * what lies past that sample of the stream (Ogg end trimming).  When the
  * buffer is full the oldest samples go, which caps the delay a live stream
- * can build up.  An empty packet, or one the decoder rejects, adds nothing.
- * Returns the number of samples added. */
-size_t audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
+ * can build up.  An empty packet, or one the decoder rejects, adds nothing. */
+void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 	int fec, int64_t end_granule);
 
-/* Takes up to `samples` from the front of the buffer; returns how many. */
+/* Takes up to `samples` from the front of the buffer, or drops them when pcm
+ * is NULL; returns how many. */
 size_t audio_opus_dec_pull(AudioOpusDec *d, int16_t *pcm, size_t samples);
 
 /* Samples waiting in the buffer. */

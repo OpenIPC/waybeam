@@ -216,7 +216,7 @@ static int test_demux(void)
 		fclose(f);
 		return failures;
 	}
-	CHECK("ogg_head_fields", head.channels == 1 && head.pre_skip == 312 &&
+	CHECK("ogg_head_fields", head.pre_skip == 312 &&
 		head.gain_q8 == 0x0100);
 	CHECK("ogg_first_packet", ogg_opus_next(o, &data, &len, &end) == 1 &&
 		len == 3 && data[2] == 3 && end == -1);
@@ -277,8 +277,7 @@ static int decode_file(const char *path, long *samples, double *rms)
 	return 0;
 }
 
-/* A fresh file name per run, so two test runs at once do not share it. */
-static int temp_path(char *path)
+int test_temp_path(char *path)
 {
 	int fd = mkstemp(path);
 
@@ -299,7 +298,7 @@ static int test_decode(void)
 	long samples = 0;
 	double rms = 0;
 
-	if (temp_path(path) != 0 || test_ogg_opus_write_file(path, 1, 50) != 0) {
+	if (test_temp_path(path) != 0 || test_ogg_opus_write_file(path, 1, 50) != 0) {
 		unlink(path);
 		printf("  SKIP  opus decode tests: no libopus on this host\n");
 		return 0;

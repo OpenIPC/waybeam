@@ -15,7 +15,7 @@
 
 /* Fake SoC hooks: count what the neutral code asks the device to do. */
 static int g_opens, g_closes, g_last_drain, g_open_fails, g_write_sleep_us;
-static int g_open_attempts;
+static int g_open_attempts, g_write_fails;
 static uint32_t g_rate, g_samples;
 static int g_volume;
 /* Longest time between two writes while g_gap_track is set, in us. */
@@ -45,8 +45,10 @@ int audio_out_hw_write(void *hw_ctx, const int16_t *pcm, size_t samples)
 {
 	(void)hw_ctx;
 	(void)pcm;
-	if (g_write_sleep_us)
-		usleep((useconds_t)g_write_sleep_us);
+	if (LOAD(g_write_fails))
+		return -1;
+	if (LOAD(g_write_sleep_us))
+		usleep((useconds_t)LOAD(g_write_sleep_us));
 	if (LOAD(g_queue_model)) {
 		uint64_t now = wb_monotonic_us();
 		uint64_t until = LOAD(g_dev_until_us);
@@ -58,7 +60,7 @@ int audio_out_hw_write(void *hw_ctx, const int16_t *pcm, size_t samples)
 			usleep((useconds_t)(until + len - now - 160000u));
 		STORE(g_dev_until_us, until + len);
 	}
-	if (__atomic_load_n(&g_gap_track, __ATOMIC_ACQUIRE)) {
+	if (LOAD(g_gap_track)) {
 		uint64_t now = wb_monotonic_us();
 
 		uint64_t last = LOAD(g_last_write_us);
@@ -78,12 +80,15 @@ void audio_out_hw_close(void *hw_ctx, int drain)
 	__atomic_add_fetch(&g_closes, 1, __ATOMIC_RELEASE);
 }
 
-static int wait_closes(int want)
+#define wait_opens(want)  wait_count(&g_opens, (want))
+#define wait_closes(want) wait_count(&g_closes, (want))
+
+static int wait_count(const int *count, int want)
 {
 	int i;
 
 	for (i = 0; i < 400; i++) {
-		if (__atomic_load_n(&g_closes, __ATOMIC_ACQUIRE) >= want)
+		if (LOAD(*count) >= want)
 			return 1;
 		usleep(5000);
 	}
@@ -219,17 +224,6 @@ static int test_wav_huge_chunk(void)
 	return failures;
 }
 
-/* A fresh file name per run, so two test runs at once do not share it. */
-static int temp_path(char *path)
-{
-	int fd = mkstemp(path);
-
-	if (fd < 0)
-		return -1;
-	close(fd);
-	return 0;
-}
-
 static int test_playback(void)
 {
 	int failures = 0;
@@ -245,7 +239,7 @@ static int test_playback(void)
 	CHECK("starts", out != NULL);
 	if (!out)
 		return failures;
-	CHECK("wav_temp_path", temp_path(wav) == 0);
+	CHECK("wav_temp_path", test_temp_path(wav) == 0);
 
 	CHECK("tone_accepted", audio_out_play(out, NULL, 1000, 100, 40) == NULL);
 	CHECK("tone_closed", wait_closes(1));
@@ -303,19 +297,25 @@ static int test_playback(void)
 	CHECK("open_failure_writes_nothing", LOAD(g_samples) == 0 && LOAD(g_closes) == 5);
 	STORE(g_open_fails, 0);
 
+	/* A device that refuses a frame is closed without a drain. */
+	STORE(g_write_fails, 1);
+	STORE(g_last_drain, -1);
+	(void)audio_out_play(out, NULL, 440, 100, 80);
+	CHECK("refused_frame_not_drained", wait_closes(6) &&
+		LOAD(g_last_drain) == 0);
+	STORE(g_write_fails, 0);
+
 	/* Stopping in the middle of a clip must not hang.  Wait until the
 	 * thread has the clip, or quit would drop it unplayed. */
 	{
-		int opened = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+		int opened = LOAD(g_opens);
 
 		(void)audio_out_play(out, NULL, 440, 60000, 80);
-		for (int k = 0; k < 400 &&
-			__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opened; k++)
-			usleep(5000);
+		(void)wait_opens(opened + 1);
 	}
 	usleep(50000);
 	audio_out_stop(out);
-	CHECK("stop_mid_clip", LOAD(g_closes) == 6);
+	CHECK("stop_mid_clip", LOAD(g_closes) == 7);
 	audio_out_stop(NULL);
 	return failures;
 }
@@ -324,11 +324,11 @@ static int test_opus_file(void)
 {
 	int failures = 0;
 	char path[] = "/tmp/test_audio_out.XXXXXX";
-	int closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
+	int closes = LOAD(g_closes);
 	VencConfig cfg;
 	AudioOut *out;
 
-	if (temp_path(path) != 0 || test_ogg_opus_write_file(path, 1, 50) != 0) {
+	if (test_temp_path(path) != 0 || test_ogg_opus_write_file(path, 1, 50) != 0) {
 		unlink(path);
 		printf("  SKIP  opus playback: no libopus on this host\n");
 		return 0;
@@ -406,18 +406,6 @@ static void send_rtp(int fd, uint8_t (*pkt)[400], const int *len, int from,
 	}
 }
 
-static int wait_opens(int want)
-{
-	int i;
-
-	for (i = 0; i < 400; i++) {
-		if (__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) >= want)
-			return 1;
-		usleep(5000);
-	}
-	return 0;
-}
-
 static int test_stream(void)
 {
 	int failures = 0;
@@ -445,7 +433,7 @@ static int test_stream(void)
 	 * device still gets the full 48000 samples, plus the AO_STREAM_CONCEAL
 	 * (5) packets concealed on the clock after the last one; then the pause
 	 * ends it. */
-	closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
+	closes = LOAD(g_closes);
 	STORE(g_samples, 0u);
 	send_rtp(fd, pkt, len, 0, 50, 25, 1);
 	CHECK("stream_ends_on_pause", wait_closes(closes + 1));
@@ -459,9 +447,9 @@ static int test_stream(void)
 	usleep(700000);
 	STORE(g_max_gap_us, 0);
 	STORE(g_last_write_us, 0);
-	__atomic_store_n(&g_gap_track, 1, __ATOMIC_RELEASE);
+	STORE(g_gap_track, 1);
 	send_rtp(fd, pkt, len, 50, 100, 70, 4);
-	__atomic_store_n(&g_gap_track, 0, __ATOMIC_RELEASE);
+	STORE(g_gap_track, 0);
 	CHECK("burst_concealed_on_time", LOAD(g_max_gap_us) > 0 &&
 		LOAD(g_max_gap_us) < 60000u);
 	usleep(700000);
@@ -480,7 +468,7 @@ static int test_stream(void)
 	usleep(700000);
 
 	/* A clip cuts in; the stream comes back after it. */
-	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	opens = LOAD(g_opens);
 	send_rtp(fd, pkt, len, 100, 110, -1, 1);
 	CHECK("clip_over_stream", audio_out_play(out, NULL, 1000, 50, 80) == NULL);
 	send_rtp(fd, pkt, len, 110, 140, -1, 1);
@@ -491,20 +479,33 @@ static int test_stream(void)
 	send_rtp(fd, pkt, len, 200, 210, -1, 1);
 	audio_out_cancel(out);
 	usleep(50000);
-	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	opens = LOAD(g_opens);
 	send_rtp(fd, pkt, len, 210, 240, -1, 1);
 	CHECK("stop_mutes_stream",
-		__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens);
+		LOAD(g_opens) == opens);
 	usleep(700000);
 	send_rtp(fd, pkt, len, 300, 310, -1, 1);
 	CHECK("stream_back_after_pause", wait_opens(opens + 1));
 	usleep(700000);
 
+	/* Stop during a clip that cut in on a stream mutes the stream too. */
+	STORE(g_write_sleep_us, 19000);
+	opens = LOAD(g_opens);
+	send_rtp(fd, pkt, len, 320, 330, -1, 1);
+	(void)audio_out_play(out, NULL, 1000, 5000, 80);
+	CHECK("clip_cut_in", wait_opens(opens + 2));
+	audio_out_cancel(out);
+	usleep(100000);
+	send_rtp(fd, pkt, len, 330, 360, -1, 1);
+	CHECK("stop_in_clip_mutes_stream", LOAD(g_opens) == opens + 2);
+	STORE(g_write_sleep_us, 0);
+	usleep(700000);
+
 	/* The sender restarts with a new SSRC and a sequence half the range
 	 * away, within the idle timeout: the old stream ends and the new one
 	 * plays, instead of every packet being dropped as late. */
-	closes = __atomic_load_n(&g_closes, __ATOMIC_ACQUIRE);
-	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	closes = LOAD(g_closes);
+	opens = LOAD(g_opens);
 	send_rtp(fd, pkt, len, 400, 420, -1, 1);
 	g_rtp_ssrc = 0x22222222u;
 	g_rtp_seq_base = 0x8000u;
@@ -515,23 +516,23 @@ static int test_stream(void)
 
 	/* Same sender, sequence jumping far ahead: picked up, not dropped. */
 	usleep(700000);
-	opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+	opens = LOAD(g_opens);
 	STORE(g_samples, 0u);
 	send_rtp(fd, pkt, len, 0, 20, -1, 1);
 	g_rtp_seq_base = 0x1000u;
 	send_rtp(fd, pkt, len, 0, 30, -1, 1);
 	CHECK("sequence_jump_resyncs", wait_closes(closes + 3) &&
-		__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens + 1 &&
+		LOAD(g_opens) == opens + 1 &&
 		LOAD(g_samples) > 40u * 960u);
 
 	/* A stream that cannot open is tried once, not once per packet. */
 	usleep(700000);
-	__atomic_store_n(&g_open_attempts, 0, __ATOMIC_RELEASE);
+	STORE(g_open_attempts, 0);
 	STORE(g_open_fails, 1);
 	send_rtp(fd, pkt, len, 500, 520, -1, 1);
 	STORE(g_open_fails, 0);
 	CHECK("failed_stream_not_retried_per_packet",
-		__atomic_load_n(&g_open_attempts, __ATOMIC_ACQUIRE) == 1);
+		LOAD(g_open_attempts) == 1);
 	usleep(700000);
 
 	/* Datagrams that are not RTP do not open the device. */
@@ -541,7 +542,7 @@ static int test_stream(void)
 			.sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
 		int k;
 
-		opens = __atomic_load_n(&g_opens, __ATOMIC_ACQUIRE);
+		opens = LOAD(g_opens);
 		for (k = 0; k < 20; k++) {
 			(void)sendto(fd, "hello, not rtp", 14, 0,
 				(struct sockaddr *)&to_addr, sizeof(to_addr));
@@ -549,7 +550,7 @@ static int test_stream(void)
 		}
 		usleep(100000);
 		CHECK("stray_datagrams_ignored",
-			__atomic_load_n(&g_opens, __ATOMIC_ACQUIRE) == opens);
+			LOAD(g_opens) == opens);
 	}
 
 	/* Stop right after a clip, with no stream playing, does not mute a
@@ -558,6 +559,7 @@ static int test_stream(void)
 	closes = LOAD(g_closes);
 	(void)audio_out_play(out, NULL, 1000, 40, 80);
 	CHECK("idle_stop_clip_done", wait_closes(closes + 1));
+	usleep(50000);
 	audio_out_cancel(out);
 	usleep(150000);
 	opens = LOAD(g_opens);

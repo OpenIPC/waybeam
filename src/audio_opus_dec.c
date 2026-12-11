@@ -27,7 +27,7 @@ struct AudioOpusDec {
 	int64_t decoded;         /* samples out of the decoder, the Ogg granule */
 	uint32_t pre_skip;
 	int last_frame;          /* length of the last packet, for concealment */
-	size_t head, tail;       /* buffered samples are buf[head..tail) */
+	size_t count;            /* samples in buf */
 	int16_t buf[OPUS_BUF_SAMPLES];
 };
 
@@ -71,31 +71,24 @@ AudioOpusDec *audio_opus_dec_open(int16_t gain_q8, uint32_t pre_skip,
 	return d;
 }
 
-size_t audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
+void audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 	int fec, int64_t end_granule)
 {
 	int64_t first = d->decoded;
-	size_t keep = d->tail - d->head, skip = 0;
+	size_t skip = 0;
 	int n;
 
 	if (data && len == 0)    /* an empty packet carries nothing */
-		return 0;
+		return;
 
-	if (keep > OPUS_BUF_SAMPLES - OPUS_MAX_FRAME) {
-		d->head += keep - (OPUS_BUF_SAMPLES - OPUS_MAX_FRAME);
-		keep = OPUS_BUF_SAMPLES - OPUS_MAX_FRAME;
-	}
-	/* Compact only when the longest packet would not fit after the tail. */
-	if (d->tail + OPUS_MAX_FRAME > OPUS_BUF_SAMPLES) {
-		memmove(d->buf, d->buf + d->head, keep * sizeof(d->buf[0]));
-		d->head = 0;
-		d->tail = keep;
-	}
+	if (d->count > OPUS_BUF_SAMPLES - OPUS_MAX_FRAME)
+		(void)audio_opus_dec_pull(d, NULL,
+			d->count - (OPUS_BUF_SAMPLES - OPUS_MAX_FRAME));
 	/* A lost packet, concealed or rebuilt, is as long as the last one. */
-	n = d->decode(d->dec, data, data ? (int32_t)len : 0, d->buf + d->tail,
+	n = d->decode(d->dec, data, data ? (int32_t)len : 0, d->buf + d->count,
 		data && !fec ? (int)OPUS_MAX_FRAME : d->last_frame, fec);
 	if (n <= 0)
-		return 0;
+		return;
 	if (data && !fec)
 		d->last_frame = n;
 	d->decoded += n;
@@ -107,28 +100,27 @@ size_t audio_opus_dec_push(AudioOpusDec *d, const uint8_t *data, size_t len,
 	if (first < (int64_t)d->pre_skip)
 		skip = (size_t)((int64_t)d->pre_skip - first);
 	if (skip >= (size_t)n)
-		return 0;
+		return;
 	if (skip)
-		memmove(d->buf + d->tail, d->buf + d->tail + skip,
+		memmove(d->buf + d->count, d->buf + d->count + skip,
 			((size_t)n - skip) * sizeof(d->buf[0]));
-	d->tail += (size_t)n - skip;
-	return (size_t)n - skip;
+	d->count += (size_t)n - skip;
 }
 
 size_t audio_opus_dec_pull(AudioOpusDec *d, int16_t *pcm, size_t samples)
 {
-	size_t n = d->tail - d->head;
+	size_t n = d->count < samples ? d->count : samples;
 
-	if (n > samples)
-		n = samples;
-	memcpy(pcm, d->buf + d->head, n * sizeof(pcm[0]));
-	d->head += n;
+	if (pcm)
+		memcpy(pcm, d->buf, n * sizeof(pcm[0]));
+	d->count -= n;
+	memmove(d->buf, d->buf + n, d->count * sizeof(d->buf[0]));
 	return n;
 }
 
 size_t audio_opus_dec_buffered(const AudioOpusDec *d)
 {
-	return d->tail - d->head;
+	return d->count;
 }
 
 void audio_opus_dec_close(AudioOpusDec *d)

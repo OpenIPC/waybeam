@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -60,7 +61,7 @@ typedef struct {
 	uint64_t pos;            /* samples handed out; a stream can run for days */
 	uint32_t tone_hz;
 	/* Stream only. */
-	uint32_t ssrc;
+	uint8_t ssrc[4];
 	uint16_t seq;
 	int have_seq;
 	int started;             /* the prebuffer has been filled once */
@@ -74,7 +75,7 @@ typedef struct {
 struct AudioOut {
 	pthread_t thread;
 	pthread_mutex_t lock;
-	pthread_cond_t cond;
+	int wake;                /* eventfd: a request or quit is waiting */
 	int quit;
 	int pending;             /* req holds a clip the thread has not taken */
 	unsigned generation;     /* bumped by every play and stop */
@@ -86,7 +87,6 @@ struct AudioOut {
 	int sock;                /* RTP stream socket, <0 = none */
 	uint16_t port;
 	int stream_muted;        /* stop was asked; cleared when the stream pauses */
-	int stream_playing;      /* the clip playing now is the stream */
 	/* State for /api/v1/audio/playback, under lock. */
 	int playing;
 	char source[256];
@@ -221,8 +221,6 @@ static void ao_source_close(AudioOutSource *src)
 	ogg_opus_close(src->ogg);
 	if (src->f)
 		fclose(src->f);
-	memset(src, 0, sizeof(*src));
-	src->sock = -1;
 }
 
 /* Opens the stream, a tone or a file; a file's format is told by its first
@@ -313,12 +311,6 @@ static int ao_rtp_payload(const uint8_t *pkt, size_t n, size_t *off,
 	return 1;
 }
 
-static uint32_t ao_be32(const uint8_t *p)
-{
-	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-		((uint32_t)p[2] << 8) | p[3];
-}
-
 /* Reads one RTP packet if one comes within timeout_ms and feeds its Opus
  * payload to the decoder.  The stream follows the sender (SSRC) of its first
  * packet; others are ignored, so a stray datagram or a second sender neither
@@ -340,7 +332,7 @@ static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 	if (n <= 0 || (size_t)n > sizeof(pkt) ||
 		!ao_rtp_payload(pkt, (size_t)n, &off, &len))
 		return 0;
-	if (src->have_seq && ao_be32(pkt + 8) != src->ssrc)
+	if (src->have_seq && memcmp(src->ssrc, pkt + 8, sizeof(src->ssrc)) != 0)
 		return 0;
 	src->last_rx_us = wb_monotonic_us();
 	seq = (uint16_t)((pkt[2] << 8) | pkt[3]);
@@ -362,7 +354,7 @@ static int ao_stream_receive(AudioOutSource *src, int timeout_ms)
 		/* Anything further off is a sender that restarted its sequence:
 		 * pick it up from here rather than dropping it as late. */
 	}
-	src->ssrc = ao_be32(pkt + 8);
+	memcpy(src->ssrc, pkt + 8, sizeof(src->ssrc));
 	src->seq = seq;
 	src->have_seq = 1;
 	src->concealed = 0;
@@ -397,18 +389,16 @@ static long ao_source_read(AudioOut *out, unsigned generation,
 			 * spike costs delay instead of the stream's slack. */
 			if (src->started && src->have_seq &&
 				src->concealed < AO_STREAM_CONCEAL) {
-				if (now + AO_STREAM_MARGIN_US >= src->play_until_us) {
-					/* A concealment that adds nothing would only spin. */
-					if (audio_opus_dec_push(src->opus, NULL, 0, 0, -1))
-						src->concealed++;
-					else
-						src->concealed = AO_STREAM_CONCEAL;
+				int64_t slack_us = (int64_t)(src->play_until_us - now) -
+					(int64_t)AO_STREAM_MARGIN_US;
+
+				if (slack_us <= 0) {
+					audio_opus_dec_push(src->opus, NULL, 0, 0, -1);
+					src->concealed++;
 					continue;
 				}
-				if (src->play_until_us - AO_STREAM_MARGIN_US - now <
-					AO_STREAM_POLL_MS * 1000u)
-					wait_ms = (int)((src->play_until_us -
-						AO_STREAM_MARGIN_US - now) / 1000u) + 1;
+				if (slack_us < (int64_t)AO_STREAM_POLL_MS * 1000)
+					wait_ms = (int)(slack_us / 1000) + 1;
 			}
 			(void)ao_stream_receive(src, wait_ms);
 			now = wb_monotonic_us();
@@ -482,7 +472,8 @@ static int ao_play(AudioOut *out, const AudioOutRequest *req,
 	pthread_mutex_unlock(&out->lock);
 
 	ao_amp_set(out, 1);
-	usleep(AO_AMP_SETTLE_MS * 1000u);
+	if (out->gpio >= 0)
+		usleep(AO_AMP_SETTLE_MS * 1000u);
 	while (!ao_cancelled(out, generation)) {
 		long got = ao_source_read(out, generation, &src, pcm, chunk);
 
@@ -500,7 +491,7 @@ static int ao_play(AudioOut *out, const AudioOutRequest *req,
 		out->position_ms = (uint32_t)(src.pos * 1000u / src.rate);
 		pthread_mutex_unlock(&out->lock);
 	}
-	audio_out_hw_close(out->hw_ctx, !ao_cancelled(out, generation));
+	audio_out_hw_close(out->hw_ctx, rc == 0 && !ao_cancelled(out, generation));
 	ao_amp_set(out, 0);
 	ao_source_close(&src);
 	return rc;
@@ -518,16 +509,20 @@ static void ao_stream_flush(int sock)
 		;
 }
 
-/* Idle with a stream socket: wait for a request or a packet, 20 ms at a
- * time.  Returns 1 when a stream should start.  Called and returns with the
- * lock held; the socket is only touched with it released. */
-static int ao_wait_stream(AudioOut *out, uint64_t *last_rtp_us)
+/* Idle: wait for a request or a stream packet (poll() skips a socket of -1).
+ * Returns 1 when a stream should start.  Called and returns with the lock
+ * held; the socket is only touched with it released. */
+static int ao_wait(AudioOut *out)
 {
-	struct pollfd p = { .fd = out->sock, .events = POLLIN };
-	int rtp = 0;
+	struct pollfd p[2] = { { .fd = out->wake, .events = POLLIN },
+		{ .fd = out->sock, .events = POLLIN } };
+	int muted = out->stream_muted, rtp = 0, ready;
+	eventfd_t count;
 
 	pthread_mutex_unlock(&out->lock);
-	if (poll(&p, 1, AO_STREAM_POLL_MS) > 0) {
+	ready = poll(p, 2, muted ? (int)AO_STREAM_IDLE_MS : -1);
+	(void)eventfd_read(out->wake, &count);
+	if (ready > 0 && p[1].revents) {
 		uint8_t head[AO_RTP_MAX_PACKET];
 		ssize_t n = recv(out->sock, head, sizeof(head),
 			MSG_DONTWAIT | MSG_PEEK | MSG_TRUNC);
@@ -537,30 +532,20 @@ static int ao_wait_stream(AudioOut *out, uint64_t *last_rtp_us)
 		 * datagram does not open the device and the amplifier. */
 		rtp = n > 0 && (size_t)n <= sizeof(head) &&
 			ao_rtp_payload(head, (size_t)n, &off, &len);
-		if (!rtp)
+		/* A stopped stream, or one that could not open, runs into the
+		 * void until it pauses. */
+		if (!rtp || muted)
 			(void)recv(out->sock, head, 1, MSG_DONTWAIT | MSG_TRUNC);
 	}
 	pthread_mutex_lock(&out->lock);
-	if (!rtp) {
-		if (wb_monotonic_us() - *last_rtp_us >= AO_STREAM_IDLE_MS * 1000u)
-			out->stream_muted = 0;
-		return 0;
-	}
-	*last_rtp_us = wb_monotonic_us();
-	if (!out->stream_muted)
-		return 1;
-	/* Stopped, or the stream could not open: let it run into the void
-	 * until it pauses. */
-	pthread_mutex_unlock(&out->lock);
-	ao_stream_flush(out->sock);
-	pthread_mutex_lock(&out->lock);
-	return 0;
+	if (ready == 0)
+		out->stream_muted = 0;
+	return rtp && !muted;
 }
 
 static void *ao_thread(void *arg)
 {
 	AudioOut *out = arg;
-	uint64_t last_rtp_us = 0;
 
 	pthread_mutex_lock(&out->lock);
 	for (;;) {
@@ -568,12 +553,8 @@ static void *ao_thread(void *arg)
 		unsigned generation;
 		int stream = 0, failed;
 
-		while (!out->pending && !out->quit && !stream) {
-			if (out->sock < 0)
-				pthread_cond_wait(&out->cond, &out->lock);
-			else
-				stream = ao_wait_stream(out, &last_rtp_us);
-		}
+		while (!out->pending && !out->quit && !stream)
+			stream = ao_wait(out);
 		if (out->quit)
 			break;
 		if (out->pending) {
@@ -586,7 +567,6 @@ static void *ao_thread(void *arg)
 		}
 		generation = out->generation;
 		out->playing = 1;
-		out->stream_playing = req.stream;
 		out->position_ms = 0;
 		out->duration_ms = 0;
 		if (req.stream)
@@ -617,9 +597,7 @@ static void *ao_thread(void *arg)
 		if (req.stream && failed)
 			out->stream_muted = 1;
 		out->playing = 0;
-		out->stream_playing = 0;
 		out->clips++;
-		last_rtp_us = wb_monotonic_us();
 	}
 	pthread_mutex_unlock(&out->lock);
 	return NULL;
@@ -674,7 +652,7 @@ const char *audio_out_play(AudioOut *out, const char *file, uint32_t tone_hz,
 	out->req = play;
 	out->pending = 1;
 	__atomic_add_fetch(&out->generation, 1, __ATOMIC_RELEASE);
-	pthread_cond_signal(&out->cond);
+	(void)eventfd_write(out->wake, 1);
 	pthread_mutex_unlock(&out->lock);
 	return NULL;
 }
@@ -683,7 +661,8 @@ void audio_out_cancel(AudioOut *out)
 {
 	pthread_mutex_lock(&out->lock);
 	out->pending = 0;
-	if (out->stream_playing)
+	/* A clip may be playing over a stream, which would come back after it. */
+	if (out->playing)
 		out->stream_muted = 1;
 	__atomic_add_fetch(&out->generation, 1, __ATOMIC_RELEASE);
 	pthread_mutex_unlock(&out->lock);
@@ -747,15 +726,8 @@ static void ao_stream_listen(AudioOut *out, uint16_t port)
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 
 	if (fd >= 0 && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-		const char *err = NULL;
-
 		out->sock = fd;
 		out->port = port;
-		/* Say so now, not on every packet, if the stream cannot play. */
-		audio_opus_dec_close(audio_opus_dec_open(0, 0, &err));
-		if (err)
-			fprintf(stderr, "WARNING: audio out: %s; the RTP stream on "
-				"UDP port %u will not play\n", err, (unsigned)port);
 		return;
 	}
 	fprintf(stderr, "WARNING: audio out: cannot listen on UDP port %u; "
@@ -783,17 +755,19 @@ AudioOut *audio_out_start(const VencConfig *config, void *hw_ctx)
 	if (config->audio.speaker_port > 0)
 		ao_stream_listen(out, (uint16_t)config->audio.speaker_port);
 	pthread_mutex_init(&out->lock, NULL);
-	pthread_cond_init(&out->cond, NULL);
+	out->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	ao_amp_set(out, 0);
 
 	pthread_attr_init(&attr);
 	pthread_attr_setstacksize(&attr, AO_STACK_BYTES);
-	rc = pthread_create(&out->thread, &attr, ao_thread, out);
+	rc = out->wake < 0 ? -1 :
+		pthread_create(&out->thread, &attr, ao_thread, out);
 	pthread_attr_destroy(&attr);
 	if (rc != 0) {
 		fprintf(stderr, "ERROR: audio out thread did not start\n");
-		pthread_cond_destroy(&out->cond);
 		pthread_mutex_destroy(&out->lock);
+		if (out->wake >= 0)
+			close(out->wake);
 		if (out->sock >= 0)
 			close(out->sock);
 		free(out);
@@ -819,13 +793,13 @@ void audio_out_stop(AudioOut *out)
 	pthread_mutex_lock(&out->lock);
 	out->quit = 1;
 	__atomic_add_fetch(&out->generation, 1, __ATOMIC_RELEASE);
-	pthread_cond_signal(&out->cond);
+	(void)eventfd_write(out->wake, 1);
 	pthread_mutex_unlock(&out->lock);
 	pthread_join(out->thread, NULL);
 	ao_amp_set(out, 0);
 	if (out->sock >= 0)
 		close(out->sock);
-	pthread_cond_destroy(&out->cond);
+	close(out->wake);
 	pthread_mutex_destroy(&out->lock);
 	free(out);
 }
