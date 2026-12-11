@@ -146,7 +146,7 @@ pattern).
   shutter+analog only. Committed `9a48c21`.
 - **majestic-parity IQ path** — re-enabled `MI_ISP_IQ_ApiCmdLoadBinFile`
   (user_key 1234) + made the global bypass-OFF loop opt-in
-  (`MARUKO_IQ_BYPASS_ALL=1`). Committed `3a4ad62`. Both ~0 CPU delta.
+  (`MARUKO_IQ_BYPASS_ALL=1`, removed in 0.96.0). Committed `3a4ad62`. Both ~0 CPU delta.
 
 ### Grain — root-caused, NOT the IQ path
 The grainy-vs-majestic image was **channel-level 3DNR off**:

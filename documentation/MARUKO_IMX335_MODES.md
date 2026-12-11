@@ -76,7 +76,7 @@ The 144fps mode is bounded by **two independent** ISP limits — the per-frame
 Both limits are at the ISP **input** (straight off the sensor), so reducing
 the SCL/encode output size rescues neither — the **sensor readout window**
 itself must shrink. That per-frame cost is **not** 3A: with `WAYBEAM_NO_3A=1`
-(3A frozen, `CUS3A_SetRunMode(OFF)`) the 1600x900 window still stalls, so the
+(a bench toggle, removed in 0.96.0; 3A frozen, `CUS3A_SetRunMode(OFF)`) the 1600x900 window still stalls, so the
 fixed ~1.7 ms is vendor ISP pixel processing (demosaic/NR/frame setup), not
 the AE/AWB loop. 1536x864 is the largest 16:9 window that clears both walls,
 measured **144.0 fps SCL / 143.4 fps VENC, 0 DropCnt / 0 FIFO-FULL / 0
