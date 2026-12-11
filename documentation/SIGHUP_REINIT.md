@@ -44,18 +44,19 @@ path on SIGHUP is to fork+exec a successor.
 
 ```
 star6e_runtime_handle_reinit()
-  1. set g_respawn_after_exit = 1
+  1. venc_respawn_request()
   2. set g_running = 0  ── exits the main run loop
 
 star6e_runner_run() returns ──► backend_execute returns to main()
   3. backend_ops->teardown(ctx)  ── normal clean shutdown:
        cus3a stop, pipeline_stop, recorder/audio teardown,
        MI_SYS_Exit, VPE SCL preset, mi_deinit, watchdog fork
-  4. main() checks star6e_runtime_respawn_pending()  ── true
-  5. star6e_runtime_respawn_after_exit():
-       fork() → child polls getppid() until reparented to pid 1
-       (orphan = parent reaped; cap 5 s), resets signal mask,
-       reopens /tmp/venc.log, execv("/proc/self/exe", {"venc", NULL})
+  4. main() checks venc_respawn_pending()  ── true
+  5. venc_respawn_after_exit():
+       fork() → child polls kill(parent, 0) until the parent is gone
+       (after 30 s it gives up and exits: no successor), resets
+       signal mask, reopens /tmp/waybeam.log,
+       execv("/proc/self/exe", {"waybeam", NULL})
   6. parent returns from main() → process exits cleanly
 
   Child becomes the new venc with a fresh PID, runs the normal cold-
