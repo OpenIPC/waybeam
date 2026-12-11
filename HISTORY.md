@@ -1,5 +1,21 @@
 # History
 
+## [0.96.15] - 2026-12-11
+
+CV610: a live `video0.maxQp` below the last IDR's start QP is accepted
+again.
+
+- **Cause:** since 0.96.11 an IDR request leaves the last P-frame's QP in
+  the rate-control param as `first_frame_start_qp`. The driver refuses the
+  whole param when that lies above the I-frame QP ceiling, which follows
+  `maxQp`. So after any IDR, a `maxQp` below the seed failed with
+  `internal_error` and the old bounds stayed.
+- **Fix:** applying the QP bounds resets the start QP to -1, the SDK
+  default. The next IDR request seeds it again, inside the new bounds.
+- **Measured on CV610** (IMX662, 720p50 `sweep`): IDR (seed 32-33), then
+  `maxQp` 20, IDR, then 15. 0.96.13 refuses both writes; this build and
+  0.96.10 accept both, and the IDR between them seeds 20.
+
 ## [0.96.14] - 2026-12-05
 
 Star6E and Maruko: with `allowUnixEncoderStall`, `fillPct` and

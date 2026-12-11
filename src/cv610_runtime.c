@@ -499,6 +499,11 @@ static int cv610_apply_qp_bounds_locked(uint32_t min_qp, uint32_t max_qp)
 		return -1;
 	}
 
+	/* Drop the start QP an earlier IDR request seeded: the driver refuses the
+	 * whole param when it lies above the new I ceiling.  The next IDR request
+	 * seeds it again. */
+	param.first_frame_start_qp = -1;
+
 	ret = ss_mpi_venc_set_rc_param(CV610_VENC_CHN, &param);
 	if (ret != TD_SUCCESS) {
 		fprintf(stderr, "ERROR: ss_mpi_venc_set_rc_param=0x%x\n",
