@@ -1,5 +1,20 @@
 # History
 
+## [0.96.20] - 2026-12-11
+
+- **CV610 stream thread at real-time priority:** the loop that takes
+  encoded frames and sends them now runs at `SCHED_FIFO` priority 50, as
+  on Star6E, with the same `VENC_RT_PRIO` override (clamped 1..80). It is
+  not pinned to a core: pinning measured no gain. On an IMX662 board the
+  worst frame each second sat 0.12-0.13 ms above that second's mean,
+  against 0.2-0.5 ms at normal priority, and with both cores saturated by
+  busy loops normal priority let one second reach 10 ms above typical.
+  Mean latency, CPU use and drops did not change. The thread drops back to
+  normal priority before a respawn, so the new process does not start at
+  real-time priority. Threads it starts inherit the priority, as on
+  Star6E (the recording writer).
+- No HTTP API or config change.
+
 ## [0.96.19] - 2026-12-11
 
 CV610 follow-ups to speaker playback.

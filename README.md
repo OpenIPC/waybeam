@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.19","backend":"star6e","contract_version":"0.47.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.20","backend":"star6e","contract_version":"0.47.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1109,11 +1109,13 @@ zoom  3.00x 640x352
 crop  640x352+640+364
 ```
 
-#### Encoder thread priority (Star6E)
+#### Encoder thread priority (Star6E + CV610)
 
 The Star6E encode path — `MI_VENC_GetStream` → RTP packetize → `sendto`, plus
 the `stab-fill` blit/compose thread — runs on `SCHED_FIFO` priority **50**,
-pinned to CPU 0. At the previous minimum RT priority (`1`) these threads were
+pinned to CPU 0. On CV610 the stream loop runs at the same priority but is
+not pinned (pinning measured no gain there), and it drops back to normal
+priority before a respawn. At the previous minimum RT priority (`1`) these threads were
 occasionally preempted mid-frame by other userspace RT threads and
 `SCHED_OTHER` work, producing a periodic ~one-frame RTP delivery stall (a
 single idle gap on the wire — no frame loss, FPS unaffected). Priority 50 sits

@@ -3057,7 +3057,7 @@ static void cv610_report_frame_status(Cv610RunnerContext *ctx)
 			(unsigned long long)audio_drops);
 }
 
-static int cv610_run(void *opaque)
+static int cv610_stream_loop(void *opaque)
 {
 	Cv610RunnerContext *ctx = opaque;
 	int venc_fd = ss_mpi_venc_get_fd(CV610_VENC_CHN);
@@ -3493,6 +3493,42 @@ static int cv610_run(void *opaque)
 			return -1;
 	}
 	return 0;
+}
+
+/* Run the stream loop (get_stream -> packetize -> send) at SCHED_FIFO
+ * priority 50, as Star6E does, so other userspace work cannot delay a
+ * frame.  Measured on an IMX662 board with both cores saturated: the
+ * worst frame each second stayed within 0.7 ms of typical, where
+ * SCHED_OTHER let one second reach +10 ms.  Mean latency and CPU use did
+ * not change.  The SDK's own kernel threads run higher and still outrank
+ * this.  No CPU pin: pinning to CPU 0 measured no gain here.
+ *
+ * VENC_RT_PRIO overrides the priority (clamped 1..80), as on Star6E.
+ * Threads this one creates inherit it (the recording writer).  It drops
+ * back to SCHED_OTHER before returning: a policy survives fork and exec,
+ * so a respawned process would otherwise start every thread at RT. */
+static int cv610_run(void *opaque)
+{
+	struct sched_param sp = { .sched_priority = 50 };
+	const char *env = getenv("VENC_RT_PRIO");
+	int ret;
+
+	if (env && *env) {
+		int v = atoi(env);
+
+		sp.sched_priority = v < 1 ? 1 : v > 80 ? 80 : v;
+	}
+	if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+		printf("> note: RT priority not available (run as root)\n");
+	else
+		printf("> CV610 stream thread: SCHED_FIFO prio %d\n",
+			sp.sched_priority);
+
+	ret = cv610_stream_loop(opaque);
+
+	sp.sched_priority = 0;
+	(void)pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+	return ret;
 }
 
 static void cv610_teardown(void *opaque)
