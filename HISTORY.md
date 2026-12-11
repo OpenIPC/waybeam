@@ -1,5 +1,11 @@
 # History
 
+## [0.96.16] - 2026-12-11
+
+Makefile: the sources every backend links are listed once, in `SHARED_SRC`
+(Star6E and Maruko only: `SIGMASTAR_SRC`). A new shared file is now compiled
+into the host tests too. No behaviour change.
+
 ## [0.96.15] - 2026-12-11
 
 CV610: a live `video0.maxQp` below the last IDR's start QP is accepted

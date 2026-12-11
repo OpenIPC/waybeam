@@ -84,16 +84,26 @@ VENC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 # the flag must be identical across every translation unit -- a partial
 # application silently mixes two struct stat/off_t layouts across a link.
 COMMON_CFLAGS := -Os -Iinclude -Ilib -DVENC_VERSION=\"$(VENC_VERSION)\" -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -MMD -MP
-CONFIG_SRC := src/venc_config.c src/venc_httpd.c src/venc_api.c src/venc_webui.c src/venc_recordings.c src/sensor_select.c src/venc_frame_ring.c lib/cJSON.c
-HELPER_SRC := src/backend.c src/file_util.c src/h26x_util.c src/h26x_param_sets.c src/codec_config.c src/pipeline_common.c src/sdk_quiet.c src/rtp_packetizer.c src/hevc_rtp.c src/intra_refresh.c src/frame_gate.c src/isp_runtime.c src/rtp_session.c src/stream_metrics.c src/rtp_sidecar.c src/output_socket.c src/timing.c src/idr_rate_limit.c src/debug_osd.c src/debug_osd_draw.c src/audio_codec.c src/venc_jpeg.c src/venc_rec_writer.c src/venc_respawn.c src/mdns_wire.c src/mdns_beacon.c src/device_id.c src/framing_kalman.c src/detect_wire.c
-MARUKO_ONLY_SRC := src/rs_fec.c src/venc_fec.c src/maruko_mi.c src/maruko_config.c src/maruko_video.c src/maruko_controls.c src/maruko_output.c src/maruko_pipeline.c src/maruko_runtime.c src/maruko_iq.c src/maruko_cus3a.c src/maruko_ts_recorder.c src/maruko_recorder.c src/maruko_audio.c src/maruko_jpeg.c src/maruko_ipu_yolo.c src/maruko_scl_ports.c
-STAR6E_ONLY_SRC := src/rs_fec.c src/venc_fec.c src/star6e_output.c src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_video.c src/star6e_pipeline.c src/star6e_controls.c src/star6e_runtime.c src/star6e_cus3a.c src/star6e_iq.c src/star6e_jpeg.c src/star6e_ipu.c src/star6e_ipu_yolo.c src/star6e_vpe_ports.c src/star6e_awb.c
-# Shared recorder core: the state machine, the TS mux and the contiguous-AU
-# writer are SoC-independent; only the SDK-typed adapters inside
-# star6e_recorder.c / star6e_ts_recorder.c are compiled out on other
-# backends.  Defined before its first user because CV610_SRC uses := .
-RECORDER_SRC := src/star6e_recorder.c src/star6e_ts_recorder.c src/ts_mux.c
-CV610_SRC := src/main.c src/backend_cv610.c src/cv610_runtime.c \
+# Linked by every backend.  Recorder core: the state machine, the TS mux and the
+# contiguous-AU writer are SoC-independent; only the SDK-typed adapters inside
+# star6e_recorder.c / star6e_ts_recorder.c are compiled out on other backends.
+SHARED_SRC := src/main.c src/backend.c lib/cJSON.c \
+	src/venc_config.c src/venc_httpd.c src/venc_api.c src/venc_webui.c \
+	src/venc_recordings.c src/venc_jpeg.c src/venc_rec_writer.c \
+	src/venc_respawn.c src/venc_frame_ring.c src/venc_fec.c src/rs_fec.c \
+	src/file_util.c src/timing.c src/h26x_util.c src/h26x_param_sets.c \
+	src/codec_config.c src/pipeline_common.c src/rtp_packetizer.c \
+	src/hevc_rtp.c src/rtp_session.c src/rtp_sidecar.c \
+	src/output_socket.c src/intra_refresh.c src/frame_gate.c \
+	src/idr_rate_limit.c src/framing_kalman.c src/debug_osd.c \
+	src/debug_osd_draw.c src/mdns_wire.c src/mdns_beacon.c src/device_id.c \
+	src/star6e_recorder.c src/star6e_ts_recorder.c src/ts_mux.c
+# Linked by Star6E and Maruko only.
+SIGMASTAR_SRC := src/audio_codec.c src/detect_wire.c src/isp_runtime.c \
+	src/sdk_quiet.c src/sensor_select.c src/stream_metrics.c
+MARUKO_ONLY_SRC := src/maruko_mi.c src/maruko_config.c src/maruko_video.c src/maruko_controls.c src/maruko_output.c src/maruko_pipeline.c src/maruko_runtime.c src/maruko_iq.c src/maruko_cus3a.c src/maruko_ts_recorder.c src/maruko_recorder.c src/maruko_audio.c src/maruko_jpeg.c src/maruko_ipu_yolo.c src/maruko_scl_ports.c
+STAR6E_ONLY_SRC := src/star6e_output.c src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_video.c src/star6e_pipeline.c src/star6e_controls.c src/star6e_runtime.c src/star6e_cus3a.c src/star6e_iq.c src/star6e_jpeg.c src/star6e_ipu.c src/star6e_ipu_yolo.c src/star6e_vpe_ports.c src/star6e_awb.c
+CV610_SRC := src/backend_cv610.c src/cv610_runtime.c \
 	src/cv610_audio.c \
 	src/cv610_encoder_config.c \
 	src/cv610_iq.c \
@@ -101,18 +111,7 @@ CV610_SRC := src/main.c src/backend_cv610.c src/cv610_runtime.c \
 	src/cv610_pq_bin.c \
 	src/cv610_pq_bin_load.c \
 	src/cv610_jpeg.c \
-	src/cv610_pipeline.c src/cv610_validation.c src/backend.c \
-	src/venc_config.c src/venc_httpd.c src/venc_api.c src/venc_webui.c \
-	src/venc_jpeg.c src/venc_rec_writer.c $(RECORDER_SRC) \
-	src/venc_recordings.c src/codec_config.c src/pipeline_common.c \
-	src/file_util.c src/idr_rate_limit.c src/timing.c src/intra_refresh.c src/frame_gate.c \
-	src/framing_kalman.c src/debug_osd.c \
-	src/debug_osd_draw.c lib/cJSON.c \
-	src/h26x_util.c src/h26x_param_sets.c src/rtp_packetizer.c \
-	src/hevc_rtp.c src/rs_fec.c src/venc_fec.c \
-	src/rtp_session.c src/rtp_sidecar.c src/output_socket.c \
-	src/venc_frame_ring.c src/mdns_wire.c src/mdns_beacon.c \
-	src/device_id.c src/venc_respawn.c
+	src/cv610_pipeline.c src/cv610_validation.c
 # Image-stabilization framing module (Star6E).  STAB=1 (default) compiles it
 # in; STAB=0 drops the source + the -DHAVE_FRAMING_STAB define, so the binary
 # carries no stabilization code and framing="stab" validate-rejects to off.
@@ -127,7 +126,7 @@ COMMON_LDFLAGS := -s -Wl,-rpath,$(LIB_RUNPATH) -Wl,--no-as-needed
 # BASE_LIBS is set per-SOC below — all MI libs are loaded via dlopen at runtime.
 ifeq ($(SOC_BUILD),maruko)
 CC := $(MARUKO_CC)
-SRC := src/main.c src/backend_maruko.c $(MARUKO_ONLY_SRC) $(RECORDER_SRC) $(HELPER_SRC) $(CONFIG_SRC)
+SRC := src/backend_maruko.c $(MARUKO_ONLY_SRC) $(SIGMASTAR_SRC) $(SHARED_SRC)
 # Stock OpenIPC Infinity6C firmware does NOT ship MI vendor libs; bundle them.
 # Star6E doesn't need this — Infinity6E firmware has them in /rom/usr/lib/.
 DRV := vendor-libs/maruko
@@ -145,7 +144,7 @@ BUILD_TESTS := 0
 TOOLCHAIN_TARGET := toolchain-maruko
 else ifeq ($(SOC_BUILD),star6e)
 CC := $(STAR6E_CC)
-SRC := src/main.c src/backend_star6e.c src/star6e_mi.c $(STAR6E_ONLY_SRC) $(RECORDER_SRC) $(HELPER_SRC) $(CONFIG_SRC)
+SRC := src/backend_star6e.c src/star6e_mi.c $(STAR6E_ONLY_SRC) $(SIGMASTAR_SRC) $(SHARED_SRC)
 DRV :=
 DRV_EXTRA :=
 SOC_CFLAGS := -mfpu=neon-vfpv4 -mfloat-abi=hard -ftree-vectorize -include include/ssc338q_compat.h
@@ -160,7 +159,7 @@ BUILD_TESTS := 1
 TOOLCHAIN_TARGET := toolchain
 else ifeq ($(SOC_BUILD),cv610)
 CC := $(CV610_CC)
-SRC := $(CV610_SRC)
+SRC := $(CV610_SRC) $(SHARED_SRC)
 DRV := $(CV610_SDK_LIB)
 DRV_EXTRA :=
 SOC_CFLAGS := -I$(CV610_SDK_INC)/kernel/include/hi3516cv6xx \
@@ -441,9 +440,17 @@ TEST_SRCS    := tests/test_runner.c tests/test_venc_config.c \
                 tests/test_star6e_vpe_ports.c \
                 tests/test_maruko_scl_ports.c \
                 tests/test_cv610_pq_bin_load.c
-# Production sources compiled into the test binary (pure-logic modules only).
-# sensor_select.c is included here; its MI_SNR_* deps are stubbed in test_sensor_select.c.
-TEST_LIB_SRCS := src/backend.c src/venc_config.c src/venc_api.c src/venc_httpd.c src/venc_webui.c src/venc_recordings.c src/sensor_select.c src/venc_frame_ring.c src/file_util.c src/h26x_util.c src/h26x_param_sets.c src/intra_refresh.c src/frame_gate.c src/isp_runtime.c src/maruko_config.c src/maruko_video.c src/maruko_output.c src/maruko_audio.c src/codec_config.c src/pipeline_common.c src/cv610_pq_bin_load.c src/rtp_session.c src/sdk_quiet.c src/rtp_packetizer.c src/hevc_rtp.c src/star6e_hevc_rtp.c src/rs_fec.c src/venc_fec.c src/star6e_output.c src/star6e_audio.c src/audio_codec.c src/star6e_video.c src/star6e_recorder.c src/star6e_ts_recorder.c src/ts_mux.c src/venc_rec_writer.c src/rtp_sidecar.c src/stream_metrics.c src/output_socket.c src/timing.c src/idr_rate_limit.c src/debug_osd_draw.c src/venc_jpeg.c src/mdns_wire.c src/mdns_beacon.c src/device_id.c src/framing_kalman.c src/detect_dequant.c src/detect_wire.c src/star6e_vpe_ports.c src/maruko_scl_ports.c lib/cJSON.c
+# Compiled into the test binary: the shared files, minus main() and debug_osd.c
+# (device only), plus the backend files the tests cover.
+# sensor_select.c's MI_SNR_* deps are stubbed in test_sensor_select.c.
+TEST_LIB_SRCS := \
+	$(filter-out src/main.c src/debug_osd.c,$(SHARED_SRC)) \
+	$(SIGMASTAR_SRC) \
+	src/cv610_pq_bin_load.c src/detect_dequant.c \
+	src/maruko_audio.c src/maruko_config.c src/maruko_output.c \
+	src/maruko_scl_ports.c src/maruko_video.c \
+	src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_output.c \
+	src/star6e_video.c src/star6e_vpe_ports.c
 
 # Every header the test oracles can reach, not a hand-picked list.  They build
 # as one compiler invocation each, so there are no .d files to drive this the
