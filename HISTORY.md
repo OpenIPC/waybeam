@@ -1,5 +1,37 @@
 # History
 
+## [0.96.14] - 2026-12-05
+
+Star6E and Maruko: with `allowUnixEncoderStall`, `fillPct` and
+`inPressure` now show a stalled encoder (#158). The same fix #157 made on
+CV610.
+
+- **Cause:** stall mode gives the `unix://` socket no send timeout, so a
+  full consumer queue blocks the send instead of failing it. The
+  calibration of the fill denominator runs only on a failed send, so it
+  never ran. A consumer whose socket is shallower than the
+  `net.unix.max_dgram_qlen` venc read at start (it was created while the
+  sysctl was lower) then reads as a fraction full while the encoder is
+  stalled.
+- **Fix:** in stall mode the batch flush (`sendmmsg`) does not wait until
+  the queue first fills; that calibrates, and the rest blocks as before.
+  The single-datagram fallback does the same through the new
+  `output_socket_send_parts_stall()`. A send with room costs nothing
+  extra; a full queue costs one failed syscall before the blocking send.
+  Stall off and `udp://` are unchanged.
+- **Measured on Star6E** (SSC338Q, IMX415 720p100, sidecar subscribed, a
+  `unix://` consumer created at qlen 32 while venc read 256, draining at
+  150 datagrams/s against ~700/s, so the encoder stalls to ~11 fps). At
+  8000 kbit/s: `fillPct` p50 15 -> 77 %, `inPressure` 0 -> 87 % of
+  frames, the one-time NOTE prints ("~33 datagrams"). Full-speed phases
+  show no pressure in either build.
+- **Limit:** the fill is in bytes and the consumer's limit is in
+  datagrams, so a stream of short datagrams reads below 100 % when the
+  queue is full by count. At 4000 kbit/s (6 datagrams per frame) the fix
+  calibrates (11 -> 58 %) but stays under the 75 % pressure threshold.
+  This predates the change and applies to CV610 too.
+- Maruko builds and passes the unit tests; not run on hardware.
+
 ## [0.96.13] - 2026-12-05
 
 CV610: the small non-VCL NALs ahead of a picture go out as one RTP

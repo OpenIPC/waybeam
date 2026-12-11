@@ -31,7 +31,9 @@ static void *delayed_unix_drain(void *opaque)
 	UnixDrainThread *drain = opaque;
 	uint8_t packet[2048];
 
-	usleep(20000);
+	/* Long enough that the sender reliably meets the full queue first:
+	 * the stall tests check that it calibrates on it. */
+	usleep(100000);
 	while (!__atomic_load_n(&drain->stop, __ATOMIC_ACQUIRE)) {
 		ssize_t n;
 
@@ -1570,6 +1572,72 @@ static int test_star6e_output_unix_stall_mode_resumes_without_drops(void)
 		__atomic_load_n(&output.socket_writes, __ATOMIC_RELAXED) ==
 		STAR6E_OUTPUT_BATCH_MAX * 4);
 	CHECK("unix stall consumer drained", drain.packets_read > 0);
+	/* The blocking send never fails, so only the non-blocking first try
+	 * can see the full queue that calibrates the fill denominator. */
+	CHECK("unix stall calibrated capacity",
+		output.send_queue.unix_capacity > 0);
+
+	star6e_output_teardown(&output);
+	close(recv_fd);
+	return failures;
+}
+
+/* The same for a datagram sent outside a frame batch (the fallback for a
+ * packet too big for a batch slot): it waits for the consumer, is not
+ * dropped, and calibrates. */
+static int test_star6e_output_unix_stall_single_send_calibrates(void)
+{
+	char abstract_name[64];
+	char uri[80];
+	Star6eOutputSetup setup;
+	Star6eOutput output;
+	UnixDrainThread drain = {0};
+	pthread_t drain_thread;
+	int recv_fd;
+	int failures = 0;
+	uint8_t hdr[12] = {0x80};
+	uint8_t payload[1400];
+
+	memset(payload, 'T', sizeof(payload));
+	snprintf(abstract_name, sizeof(abstract_name),
+		"test_unix_stall1_%ld", (long)getpid());
+	recv_fd = create_unix_receiver(abstract_name);
+	CHECK("unix stall single recv socket", recv_fd >= 0);
+	snprintf(uri, sizeof(uri), "unix://%s", abstract_name);
+	CHECK("unix stall single prepare",
+		star6e_output_prepare(&setup, uri, 0) == 0);
+	setup.allow_unix_encoder_stall = 1;
+	CHECK("unix stall single init",
+		star6e_output_init(&output, &setup) == 0);
+	{
+		int flags = fcntl(output.socket_handle, F_GETFL, 0);
+
+		(void)fcntl(output.socket_handle, F_SETFL, flags | O_NONBLOCK);
+		while (sendto(output.socket_handle, payload, sizeof(payload), 0,
+		    (const struct sockaddr *)&output.dst, output.dst_len) > 0)
+			;
+		(void)fcntl(output.socket_handle, F_SETFL, flags);
+	}
+	drain.socket_handle = recv_fd;
+	if (pthread_create(&drain_thread, NULL, delayed_unix_drain, &drain) != 0) {
+		CHECK("unix stall single drain thread", 0);
+		star6e_output_teardown(&output);
+		close(recv_fd);
+		return failures;
+	}
+
+	/* No begin_frame: the batch is inactive, so this is the direct send. */
+	CHECK("unix stall single sent",
+		star6e_output_send_rtp_parts(&output, hdr, sizeof(hdr),
+			payload, sizeof(payload), NULL, 0) == 0);
+	__atomic_store_n(&drain.stop, 1, __ATOMIC_RELEASE);
+	pthread_join(drain_thread, NULL);
+
+	CHECK("unix stall single no drop",
+		__atomic_load_n(&output.socket_drops, __ATOMIC_RELAXED) == 0 &&
+		output.send_errors == 0);
+	CHECK("unix stall single calibrated capacity",
+		output.send_queue.unix_capacity > 0);
 
 	star6e_output_teardown(&output);
 	close(recv_fd);
@@ -2226,6 +2294,7 @@ int test_star6e_output(void)
 	failures += test_output_socket_dontwait_calibrates_a_blocking_socket();
 	failures += test_star6e_output_unix_flush_is_bounded();
 	failures += test_star6e_output_unix_stall_mode_resumes_without_drops();
+	failures += test_star6e_output_unix_stall_single_send_calibrates();
 	failures += test_star6e_output_always_sends_under_pressure();
 	failures += test_star6e_output_frame_ring_full_drop_is_inert();
 	failures += test_star6e_output_frame_ring_truncation_abort();
