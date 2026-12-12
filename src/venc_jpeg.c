@@ -64,22 +64,38 @@ void venc_jpeg_shutdown(void)
 	pthread_mutex_unlock(&g_jpeg_mutex);
 }
 
-int venc_jpeg_capture(uint8_t **out_buf, size_t *out_len,
-	uint32_t timeout_ms)
+int venc_jpeg_capture_q(uint8_t **out_buf, size_t *out_len,
+	uint32_t timeout_ms, uint32_t quality)
 {
+	int other = 0;
+
 	if (!out_buf || !out_len)
 		return -EINVAL;
 	*out_buf = NULL;
 	*out_len = 0;
+	if (quality > 99)
+		quality = 99;
 
 	pthread_mutex_lock(&g_jpeg_mutex);
 	if (!g_initialized || !g_cfg.enabled) {
 		pthread_mutex_unlock(&g_jpeg_mutex);
 		return -ENODEV;
 	}
+	/* This picture's own quality, and the configured one back after it:
+	 * the channel is shared with /api/v1/snapshot.jpg. */
+	if (quality && quality != g_cfg.quality)
+		other = venc_jpeg_backend_set_quality(quality) == 0;
 	int rc = venc_jpeg_backend_capture(out_buf, out_len, timeout_ms);
+	if (other)
+		(void)venc_jpeg_backend_set_quality(g_cfg.quality);
 	pthread_mutex_unlock(&g_jpeg_mutex);
 	return rc;
+}
+
+int venc_jpeg_capture(uint8_t **out_buf, size_t *out_len,
+	uint32_t timeout_ms)
+{
+	return venc_jpeg_capture_q(out_buf, out_len, timeout_ms, 0);
 }
 
 void venc_jpeg_free(uint8_t *buf)

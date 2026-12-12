@@ -102,6 +102,10 @@ code,pre,.mono{font-family:'JetBrains Mono',monospace;font-size:.85em}
 .tbar-item.clickable{cursor:pointer;transition:color .15s}
 .tbar-item.clickable:hover{color:var(--text-bright)}
 
+.tbar-item a{color:var(--text);text-decoration:none;border-bottom:1px dotted var(--text-dim)}
+
+.tbar-item a:hover{color:var(--text-bright)}
+
 /* ── Settings Sections ── */
 
 .section{background:var(--card);border:1px solid var(--border);border-radius:6px;margin-bottom:.8rem;overflow:hidden}
@@ -323,6 +327,8 @@ select{cursor:pointer;-webkit-appearance:none;appearance:none;background-image:u
   <div class="tbar-item"><div class="tbar-dot live-fps"></div>FPS <b id="tbar-fps">-</b></div>
 
   <div class="tbar-item clickable" onclick="switchTab('recordings')" title="Open Recordings tab">REC <div class="tbar-dot off" id="tbar-rec"></div></div>
+
+  <div class="tbar-item" id="tbar-liveview" style="display:none" title="Live video in this browser, one viewer at a time">LIVE <a href="/liveview" target="_blank">H.265</a> <a href="/liveview?mode=jpeg" target="_blank">JPEG</a></div>
 
   <div class="tbar-right">
 
@@ -1847,6 +1853,14 @@ async function init(){
 }
 
 init();
+
+/* Live video (/liveview): the links show where this backend serves it. */
+
+api('/api/v1/liveview/status').then(r => {
+
+  if(r.ok) document.getElementById('tbar-liveview').style.display = '';
+
+}).catch(()=>{});
 
 </script>
 

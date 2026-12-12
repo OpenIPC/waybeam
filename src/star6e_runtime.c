@@ -21,6 +21,8 @@
 #include "venc_api.h"
 #include "venc_config.h"
 #include "venc_httpd.h"
+#include "venc_jpeg.h"
+#include "venc_live.h"
 #include "venc_respawn.h"
 
 #include <ctype.h>
@@ -1612,6 +1614,20 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		 * loads plus a compare per frame off frame-shm. */
 		star6e_service_ring_low_water(&ps->output);
 
+		/* Live view in a browser, when someone watches: one contiguous
+		 * copy into its own queue, never a wait. */
+		if (venc_live_wants_video()) {
+			size_t au_len = 0;
+			int au_idr = 0;
+			uint8_t *au = star6e_output_stream_flatten(&stream,
+				&au_len, &au_idr);
+
+			if (au) {
+				venc_live_push_video(au, au_len, au_idr,
+					wb_monotonic_us(), &ps->video.param_sets);
+				free(au);
+			}
+		}
 	}
 
 	/* Orientation (image.flip / image.mirror) is applied once at bring-up
@@ -1993,6 +2009,20 @@ static int star6e_runner_init(void *opaque)
 		return ret;
 	}
 	ctx->pipeline_started = 1;
+	/* Live view in a browser: pictures from the snapshot channel the
+	 * pipeline just made, or this encoder's frames.  Non-fatal:
+	 * /api/v1/liveview.* answer 503 when it did not start. */
+	{
+		static const VencLiveOps live_ops = {
+			.jpeg_capture = venc_jpeg_capture_q,
+			.jpeg_free = venc_jpeg_free,
+			.request_idr = runtime_request_idr,
+		};
+
+		venc_live_set_video_info(ctx->ps.image_width,
+			ctx->ps.image_height, ctx->vcfg.video0.fps);
+		(void)venc_live_start(&live_ops);
+	}
 	/* Snapshot the base size the pipeline started with (before any live
 	 * SET mutates ctx->vcfg in place via the aliased g_cfg). */
 	ctx->started_base_w = ctx->vcfg.video0.width;
@@ -2180,6 +2210,9 @@ static void star6e_runner_teardown(void *opaque)
 	if (ctx->pipeline_started) {
 		star6e_iq_cleanup();
 		star6e_controls_reset();
+		/* Its thread may be inside a capture on the snapshot channel
+		 * that pipeline_stop() destroys. */
+		venc_live_stop();
 		star6e_pipeline_stop(&ctx->ps);
 		ctx->pipeline_started = 0;
 	}

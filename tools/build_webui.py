@@ -30,6 +30,11 @@ BLOBS = [
     # (html source, C target, array name)
     (ROOT / "web" / "dashboard.html",
      ROOT / "src" / "venc_webui.c", "dashboard_gz"),
+    # The live view's player page and its muxer script (CV610, Star6E).
+    (ROOT / "web" / "liveview.html",
+     ROOT / "src" / "venc_live_page.c", "liveview_gz"),
+    (ROOT / "web" / "jmuxer.min.js",
+     ROOT / "src" / "venc_live_page.c", "jmuxer_gz"),
 ]
 
 
