@@ -32,7 +32,6 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/prctl.h>
-#include <sys/syscall.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2005,7 +2004,7 @@ static int star6e_runner_init(void *opaque)
 	return 0;
 }
 
-static int star6e_runner_run(void *opaque)
+static int star6e_runner_loop(void *opaque)
 {
 	Star6eRunnerContext *ctx = opaque;
 	struct timespec cus3a_ts_last = {0};
@@ -2017,45 +2016,6 @@ static int star6e_runner_run(void *opaque)
 
 	clock_gettime(CLOCK_MONOTONIC, &cus3a_ts_last);
 	clock_gettime(CLOCK_MONOTONIC, &run_start);
-
-	/* Pin encoder to CPU 0 and run the GetStream->packetize->send path at
-	 * an elevated SCHED_FIFO priority.  At the previous minimum priority (1)
-	 * this thread was preempted mid-frame by other userspace RT threads
-	 * (audio capture, also FIFO/1) and SCHED_OTHER work, surfacing as
-	 * a periodic ~one-frame RTP delivery stall (a single idle gap on the
-	 * wire, no catch-up burst).  The SDK pipeline kernel threads run at
-	 * SCHED_RR/98 and MUST keep outranking us — we depend on them to produce
-	 * frames — so the priority is clamped well below 98 (audio testing also
-	 * found ~90 made timing worse, likely priority inversion).
-	 *
-	 * Tunable for on-device A/B without a rebuild via the VENC_RT_PRIO env
-	 * var (clamped 1..80); VENC_RT_PRIO=1 reproduces the old behaviour.
-	 * Silent fallback if unprivileged or single-core. */
-	{
-		unsigned long mask = 1UL;  /* CPU 0 */
-		syscall(__NR_sched_setaffinity, 0, sizeof(mask), &mask);
-
-		int rt_prio = 50;
-		const char *env = getenv("VENC_RT_PRIO");
-		if (env && *env) {
-			int v = atoi(env);
-			if (v < 1)
-				v = 1;
-			else if (v > 80)
-				v = 80;
-			rt_prio = v;
-		}
-
-		struct sched_param sp;
-		sp.sched_priority = rt_prio;
-		if (pthread_setschedparam(pthread_self(), SCHED_FIFO,
-		    &sp) != 0)
-			printf("> note: RT priority not available"
-				" (run as root)\n");
-		else
-			printf("> encoder thread: SCHED_FIFO prio %d,"
-				" pinned CPU0\n", rt_prio);
-	}
 
 	while (g_running) {
 		ret = star6e_runtime_handle_reinit(&handled);
@@ -2093,6 +2053,75 @@ static int star6e_runner_run(void *opaque)
 	}
 
 	return 0;
+}
+
+/* Run the encode loop pinned to CPU 0 at an elevated SCHED_FIFO priority.
+ * At the previous minimum priority (1) this thread was preempted mid-frame
+ * by other userspace RT threads (audio capture, also FIFO/1) and SCHED_OTHER
+ * work, surfacing as a periodic ~one-frame RTP delivery stall (a single idle
+ * gap on the wire, no catch-up burst).  The SDK pipeline kernel threads run at
+ * SCHED_RR/98 and MUST keep outranking us — we depend on them to produce
+ * frames — so the priority is clamped well below 98 (audio testing also
+ * found ~90 made timing worse, likely priority inversion).
+ *
+ * Tunable for on-device A/B without a rebuild via the VENC_RT_PRIO env var
+ * (clamped 1..80); VENC_RT_PRIO=1 reproduces the old behaviour.  Silent
+ * fallback if unprivileged or single-core.
+ *
+ * This is the main thread, and after it returns main() may fork and exec a
+ * respawn.  Scheduling policy and CPU affinity both survive fork and exec,
+ * so the original policy and CPU set are put back first; otherwise every
+ * thread of the respawned process would start at RT on CPU 0. */
+static int star6e_runner_run(void *opaque)
+{
+	struct sched_param orig_sp, sp;
+	int orig_policy;
+	cpu_set_t orig_cpus, cpu0;
+	int have_policy, have_cpus;
+	const char *env = getenv("VENC_RT_PRIO");
+	int ret;
+
+	have_policy = pthread_getschedparam(pthread_self(), &orig_policy,
+		&orig_sp) == 0;
+	have_cpus = sched_getaffinity(0, sizeof(orig_cpus), &orig_cpus) == 0;
+
+	/* Each setting is changed only when its original was saved, so the
+	 * restore below can always undo it. */
+	if (have_cpus) {
+		CPU_ZERO(&cpu0);
+		CPU_SET(0, &cpu0);
+		(void)sched_setaffinity(0, sizeof(cpu0), &cpu0);
+	}
+
+	sp.sched_priority = 50;
+	if (env && *env) {
+		/* strtol saturates out-of-range input, so the clamp holds. */
+		long v = strtol(env, NULL, 10);
+
+		sp.sched_priority = v < 1 ? 1 : v > 80 ? 80 : (int)v;
+	}
+	if (!have_policy ||
+	    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+		fprintf(stderr, "> note: RT priority not available"
+			" (run as root)\n");
+	else
+		printf("> encoder thread: SCHED_FIFO prio %d, pinned CPU0\n",
+			sp.sched_priority);
+
+	ret = star6e_runner_loop(opaque);
+
+	/* CPU set first: a thread this loop left at FIFO on CPU 0 (the stab
+	 * blit thread) must not hold this one off CPU 0 during teardown once
+	 * it is back at normal priority. */
+	if (have_cpus &&
+	    sched_setaffinity(0, sizeof(orig_cpus), &orig_cpus) != 0)
+		fprintf(stderr, "> WARNING: could not restore the encoder "
+			"thread's CPU set; a respawn inherits the CPU 0 pin\n");
+	if (have_policy &&
+	    pthread_setschedparam(pthread_self(), orig_policy, &orig_sp) != 0)
+		fprintf(stderr, "> WARNING: could not restore the encoder "
+			"thread's scheduling policy; a respawn inherits it\n");
+	return ret;
 }
 
 static void star6e_runner_teardown(void *opaque)
