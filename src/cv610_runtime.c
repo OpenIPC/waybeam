@@ -1727,9 +1727,11 @@ static void cv610_signal_handler(int signo)
 
 /* Seqlock read of the transport state, once per frame on the producer thread.
  * Retries while cv610_apply_server() holds an odd generation.  Mirrors the
- * reader in maruko_output_begin_frame(); yields rather than spinning, because
- * the writer is a short memcpy-class critical section on another thread and a
- * spin here burns the frame budget on a single-core SoC. */
+ * reader in maruko_output_begin_frame().  Sleeps 100 us between tries rather
+ * than yielding: this thread runs at SCHED_FIFO, and sched_yield() never
+ * hands the CPU to the normal-priority HTTP thread that holds the odd
+ * generation across socket() and bind(), so on a shared CPU the reader would
+ * spin until RT throttling let the writer finish. */
 static void cv610_transport_begin_frame(Cv610RunnerContext *ctx)
 {
 	unsigned gen_before, gen_after;
@@ -1738,7 +1740,7 @@ static void cv610_transport_begin_frame(Cv610RunnerContext *ctx)
 		gen_before = __atomic_load_n(&ctx->transport_gen,
 			__ATOMIC_ACQUIRE);
 		if (gen_before & 1u) {
-			sched_yield();
+			usleep(100);
 			continue;
 		}
 		ctx->tx.socket_handle = ctx->socket_handle;
@@ -3504,9 +3506,10 @@ static int cv610_stream_loop(void *opaque)
  * this.  No CPU pin: pinning to CPU 0 measured no gain here.
  *
  * VENC_RT_PRIO overrides the priority (clamped 1..80), as on Star6E.
- * Threads this one creates inherit it (the recording writer).  It drops
- * back to SCHED_OTHER before returning: a policy survives fork and exec,
- * so a respawned process would otherwise start every thread at RT. */
+ * The recording threads this loop starts ask for normal priority (see
+ * venc_rec_writer.c).  It drops back to SCHED_OTHER before returning: a
+ * policy survives fork and exec, so a respawned process would otherwise
+ * start every thread at RT. */
 static int cv610_run(void *opaque)
 {
 	struct sched_param sp = { .sched_priority = 50 };
@@ -3514,12 +3517,15 @@ static int cv610_run(void *opaque)
 	int ret;
 
 	if (env && *env) {
-		int v = atoi(env);
+		/* strtol saturates out-of-range input, so the clamp holds;
+		 * atoi's result there is undefined. */
+		long v = strtol(env, NULL, 10);
 
-		sp.sched_priority = v < 1 ? 1 : v > 80 ? 80 : v;
+		sp.sched_priority = v < 1 ? 1 : v > 80 ? 80 : (int)v;
 	}
 	if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
-		printf("> note: RT priority not available (run as root)\n");
+		fprintf(stderr, "> note: RT priority not available "
+			"(run as root)\n");
 	else
 		printf("> CV610 stream thread: SCHED_FIFO prio %d\n",
 			sp.sched_priority);

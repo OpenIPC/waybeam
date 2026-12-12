@@ -11,8 +11,14 @@
   busy loops normal priority let one second reach 10 ms above typical.
   Mean latency, CPU use and drops did not change. The thread drops back to
   normal priority before a respawn, so the new process does not start at
-  real-time priority. Threads it starts inherit the priority, as on
-  Star6E (the recording writer).
+  real-time priority. If an `outgoing.server` change is in progress when a
+  frame arrives, the loop now sleeps 100 us between checks instead of
+  yielding: a yield never lets the normal-priority HTTP thread finish it.
+- **Recording threads at normal priority (all backends):** the writer and
+  its reaper now ask for `SCHED_OTHER`. Started over HTTP from the encode
+  loop they used to inherit its `SCHED_FIFO` priority, where mux and disk
+  work could hold the CPU against frame delivery. Recordings started at
+  boot already ran at normal priority. CPU affinity is still inherited.
 - No HTTP API or config change.
 
 ## [0.96.19] - 2026-12-11
