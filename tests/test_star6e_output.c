@@ -1802,6 +1802,57 @@ static int test_star6e_output_frame_ring_full_drop_is_inert(void)
 	return failures;
 }
 
+/* The IDR flag a frame-shm consumer reads must not depend on how the SDK
+ * shaped the keyframe: a pack that is one NAL (packNum == 0) names its type
+ * in naluType, and packetInfo[] is not filled then. */
+static int test_star6e_output_frame_ring_single_nal_idr(void)
+{
+	Star6eOutputSetup setup;
+	Star6eOutput output;
+	MI_VENC_Pack_t pack;
+	MI_VENC_Stream_t stream;
+	uint8_t data[8] = { 0, 0, 0, 1, 0, 0x01, 0xAA, 0xBB };
+	uint8_t slot[64];
+	uint32_t len = 0;
+	const VencFrameMeta *meta = (const VencFrameMeta *)slot;
+	static const struct { unsigned int packnum, type; int idr; } c[] = {
+		{ 0, 19, 1 },  /* one NAL, IDR_W_RADL */
+		{ 0, 20, 1 },  /* one NAL, IDR_N_LP */
+		{ 0, 1, 0 },   /* one NAL, TRAIL_R */
+		{ 1, 19, 1 },  /* packetInfo[] path, unchanged */
+	};
+	int failures = 0;
+	int read_ok;
+	unsigned int i;
+
+	CHECK("ring idr prepare", star6e_output_prepare(&setup,
+		"frame-shm://test_single_nal_idr", 0) == 0);
+	CHECK("ring idr init", star6e_output_init(&output, &setup) == 0);
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); ++i) {
+		data[4] = (uint8_t)(c[i].type << 1);  /* bytes agree with the metadata */
+		test_ring_fill_p_frame(&pack, &stream, data, sizeof(data));
+		pack.packNum = c[i].packnum;
+		if (c[i].packnum == 0) {
+			memset(pack.packetInfo, 0, sizeof(pack.packetInfo));
+			pack.naluType.h265Nalu = c[i].type;
+		} else {
+			pack.packetInfo[0].packType.h265Nalu = c[i].type;
+		}
+		CHECK("ring idr written",
+			star6e_output_send_frame(&output, &stream,
+				NULL, NULL) == sizeof(data));
+		memset(slot, 0, sizeof(slot));
+		read_ok = venc_frame_ring_read(output.frame_ring, slot,
+			sizeof(slot), &len) == 0 &&
+			len == VENC_FRAME_META_SIZE + sizeof(data);
+		CHECK("ring idr read", read_ok);
+		CHECK("ring idr flag matches the NAL type", read_ok &&
+			!!(meta->flags & VENC_FRAME_FLAG_IDR) == c[i].idr);
+	}
+	star6e_output_teardown(&output);
+	return failures;
+}
+
 /* A pack reporting more NALs than packetInfo holds must abort the frame —
  * never ship it truncated — and leave the ring usable. */
 static int test_star6e_output_frame_ring_truncation_abort(void)
@@ -2326,6 +2377,7 @@ int test_star6e_output(void)
 	failures += test_star6e_output_always_sends_under_pressure();
 	failures += test_star6e_output_frame_ring_full_drop_is_inert();
 	failures += test_star6e_output_frame_ring_truncation_abort();
+	failures += test_star6e_output_frame_ring_single_nal_idr();
 	failures += test_star6e_output_packet_info_validation();
 	failures += test_star6e_flatten_concatenates_nals_in_order();
 	failures += test_flatten_refuses_an_access_unit_over_the_queue_cap();

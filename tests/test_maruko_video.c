@@ -385,6 +385,63 @@ static int test_maruko_output_unix_stall_calibrates(void)
 	return failures;
 }
 
+/* The frame-shm IDR flag for a keyframe delivered as one NAL
+ * (packNum == 0, type in naluType): the Star6E contract. */
+static int test_maruko_frame_ring_single_nal_idr(void)
+{
+	MarukoOutput output;
+	MarukoBackendConfig cfg;
+	MarukoRtpState rtp;
+	H26xParamSets params;
+	i6c_venc_pack pack;
+	i6c_venc_strm stream;
+	uint8_t data[8] = { 0, 0, 0, 1, 0, 0x01, 0xAA, 0xBB };
+	uint8_t slot[64];
+	uint32_t len = 0;
+	const VencFrameMeta *meta = (const VencFrameMeta *)slot;
+	static const struct { unsigned int packnum, type; int idr; } c[] = {
+		{ 0, 19, 1 }, { 0, 20, 1 }, { 0, 1, 0 }, { 1, 19, 1 },
+	};
+	int failures = 0;
+	int read_ok;
+	unsigned int i;
+
+	memset(&output, 0, sizeof(output));
+	memset(&cfg, 0, sizeof(cfg));
+	memset(&params, 0, sizeof(params));
+	cfg.rc_codec = PT_H265;
+	maruko_video_init_rtp_state(&rtp, PT_H265, 60);
+	CHECK("mk ring idr: output",
+		maruko_output_init_frame_shm(&output, "test_mk_single_nal_idr") == 0);
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); ++i) {
+		data[4] = (uint8_t)(c[i].type << 1);  /* bytes agree with the metadata */
+		memset(&pack, 0, sizeof(pack));
+		memset(&stream, 0, sizeof(stream));
+		pack.data = data;
+		pack.length = sizeof(data);
+		pack.packNum = c[i].packnum;
+		if (c[i].packnum == 0) {
+			pack.naluType.h265Nalu = c[i].type;
+		} else {
+			pack.packetInfo[0].length = sizeof(data);
+			pack.packetInfo[0].packType.h265Nalu = c[i].type;
+		}
+		stream.count = 1;
+		stream.packet = &pack;
+		CHECK("mk ring idr: written", maruko_video_send_frame(&stream,
+			&output, &rtp, &params, &cfg, NULL) == sizeof(data));
+		memset(slot, 0, sizeof(slot));
+		read_ok = venc_frame_ring_read(output.frame_ring, slot,
+			sizeof(slot), &len) == 0 &&
+			len == VENC_FRAME_META_SIZE + sizeof(data);
+		CHECK("mk ring idr: read", read_ok);
+		CHECK("mk ring idr: flag matches the NAL type", read_ok &&
+			!!(meta->flags & VENC_FRAME_FLAG_IDR) == c[i].idr);
+	}
+	maruko_output_teardown(&output);
+	return failures;
+}
+
 int test_maruko_video(void)
 {
 	MarukoOutput output;
@@ -396,6 +453,7 @@ int test_maruko_video(void)
 	failures += test_maruko_flatten_matches_the_star6e_contract();
 	failures += test_maruko_flatten_refuses_an_access_unit_over_the_queue_cap();
 	failures += test_maruko_video_fec();
+	failures += test_maruko_frame_ring_single_nal_idr();
 	failures += test_maruko_output_unix_stall_calibrates();
 	unsigned int info_cap;
 

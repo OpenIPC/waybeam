@@ -363,7 +363,11 @@ static size_t maruko_send_frame_ring(const i6c_venc_strm *stream,
 
 	frame_ring = output->frame_ring;
 
-	/* IDR detection from packType.h265Nalu (types 19, 20) */
+	/* IDR detection (types 19, 20): per NAL from packetInfo[], or, for a
+	 * pack that is one NAL (packNum == 0), from the pack's own naluType --
+	 * packetInfo[] is not filled then.  The data/length test mirrors the
+	 * write loop below; the completeness check before this already drops
+	 * an access unit with such a pack. */
 	for (i = 0; i < stream->count && !is_idr; ++i) {
 		const i6c_venc_pack *pack = &stream->packet[i];
 		if (pack->packNum > 0) {
@@ -377,6 +381,11 @@ static size_t maruko_send_frame_ring(const i6c_venc_strm *stream,
 					break;
 				}
 			}
+		} else if (pack->data && pack->length > pack->offset) {
+			unsigned int nt = (unsigned int)pack->naluType.h265Nalu;
+
+			if (nt == 19 || nt == 20)
+				is_idr = 1;
 		}
 	}
 

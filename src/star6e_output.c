@@ -858,7 +858,11 @@ static size_t star6e_output_send_frame_ring(Star6eOutput *output,
 	if (!output || !output->frame_ring || !stream)
 		return 0;
 
-	/* IDR detection from packType.h265Nalu (types 19, 20) */
+	/* IDR detection (types 19, 20): per NAL from packetInfo[], or, for a
+	 * pack that is one NAL (packNum == 0), from the pack's own naluType --
+	 * packetInfo[] is not filled then.  The data/length test mirrors the
+	 * write loop below; the completeness check before this already drops
+	 * an access unit with such a pack. */
 	for (i = 0; i < stream->count && !is_idr; ++i) {
 		const MI_VENC_Pack_t *pack = &stream->packet[i];
 		if (pack->packNum > 0) {
@@ -872,6 +876,11 @@ static size_t star6e_output_send_frame_ring(Star6eOutput *output,
 					break;
 				}
 			}
+		} else if (pack->data && pack->length > pack->offset) {
+			unsigned int nt = (unsigned int)pack->naluType.h265Nalu;
+
+			if (nt == 19 || nt == 20)
+				is_idr = 1;
 		}
 	}
 
