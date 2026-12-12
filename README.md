@@ -1114,9 +1114,10 @@ crop  640x352+640+364
 The Star6E encode path — `MI_VENC_GetStream` → RTP packetize → `sendto`, plus
 the `stab-fill` blit/compose thread — runs on `SCHED_FIFO` priority **50**,
 pinned to CPU 0. On CV610 the stream loop runs at the same priority but is
-not pinned (pinning measured no gain there). On both, the thread puts its
-original priority (and on Star6E its CPU set) back before a respawn, so the
-new process does not start at real-time priority. Recording threads run at normal priority on every
+not pinned (pinning measured no gain there). Before a respawn, Star6E puts
+back the scheduling policy and CPU set the service started with, and CV610
+switches its thread to `SCHED_OTHER`; a service started at normal priority
+therefore respawns at normal priority. Recording threads run at normal priority on every
 backend, even when a recording is started from the encode loop. At the previous minimum RT priority (`1`) these threads were
 occasionally preempted mid-frame by other userspace RT threads and
 `SCHED_OTHER` work, producing a periodic ~one-frame RTP delivery stall (a

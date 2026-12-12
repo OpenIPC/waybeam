@@ -2085,9 +2085,13 @@ static int star6e_runner_run(void *opaque)
 		&orig_sp) == 0;
 	have_cpus = sched_getaffinity(0, sizeof(orig_cpus), &orig_cpus) == 0;
 
-	CPU_ZERO(&cpu0);
-	CPU_SET(0, &cpu0);
-	(void)sched_setaffinity(0, sizeof(cpu0), &cpu0);
+	/* Each setting is changed only when its original was saved, so the
+	 * restore below can always undo it. */
+	if (have_cpus) {
+		CPU_ZERO(&cpu0);
+		CPU_SET(0, &cpu0);
+		(void)sched_setaffinity(0, sizeof(cpu0), &cpu0);
+	}
 
 	sp.sched_priority = 50;
 	if (env && *env) {
@@ -2096,7 +2100,8 @@ static int star6e_runner_run(void *opaque)
 
 		sp.sched_priority = v < 1 ? 1 : v > 80 ? 80 : (int)v;
 	}
-	if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+	if (!have_policy ||
+	    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
 		fprintf(stderr, "> note: RT priority not available"
 			" (run as root)\n");
 	else
@@ -2105,11 +2110,17 @@ static int star6e_runner_run(void *opaque)
 
 	ret = star6e_runner_loop(opaque);
 
-	if (have_policy)
-		(void)pthread_setschedparam(pthread_self(), orig_policy,
-			&orig_sp);
-	if (have_cpus)
-		(void)sched_setaffinity(0, sizeof(orig_cpus), &orig_cpus);
+	/* CPU set first: a thread this loop left at FIFO on CPU 0 (the stab
+	 * blit thread) must not hold this one off CPU 0 during teardown once
+	 * it is back at normal priority. */
+	if (have_cpus &&
+	    sched_setaffinity(0, sizeof(orig_cpus), &orig_cpus) != 0)
+		fprintf(stderr, "> WARNING: could not restore the encoder "
+			"thread's CPU set; a respawn inherits the CPU 0 pin\n");
+	if (have_policy &&
+	    pthread_setschedparam(pthread_self(), orig_policy, &orig_sp) != 0)
+		fprintf(stderr, "> WARNING: could not restore the encoder "
+			"thread's scheduling policy; a respawn inherits it\n");
 	return ret;
 }
 

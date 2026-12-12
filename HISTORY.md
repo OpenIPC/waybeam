@@ -8,8 +8,9 @@
   (`/api/v1/restart`, SIGHUP, a restart-class setting). Policy and CPU
   affinity both survive fork and exec, so the new process started all its
   threads (HTTP, audio, ISP, AWB) at FIFO 50 pinned to CPU 0. The loop now
-  saves its original policy and CPU set and puts both back before it
-  returns, as CV610 does since 0.96.20.
+  saves the policy and CPU set the service started with and puts both back
+  before it returns (logging a restore that fails). CV610 has switched its
+  thread to `SCHED_OTHER` before returning since 0.96.20.
 - **Star6E destination change:** while `outgoing.server` is being changed
   the encode loop now sleeps 100 us between checks instead of yielding,
   which at FIFO priority never lets the normal-priority HTTP thread finish.
