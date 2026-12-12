@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waybeam live video</title>
+<style>
+:root{--bg:#0a0a12;--card:#141520;--border:#1e2035;--text:#c8cad0;--text-dim:#6b6e7a;--text-bright:#eef0f4;--accent:#e94560}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+.bar{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;padding:.5rem .8rem;background:var(--card);border-bottom:1px solid var(--border)}
+.bar b{color:var(--text-bright)}
+.bar a,.bar button{color:var(--text);background:none;border:1px solid var(--border);border-radius:4px;padding:.2rem .6rem;font:inherit;text-decoration:none;cursor:pointer}
+.bar button.on{border-color:var(--accent);color:var(--text-bright)}
+.bar .right{margin-left:auto}
+#note{padding:.4rem .8rem;color:var(--text-dim);min-height:2.2em}
+#box{position:relative;margin:0 auto;max-width:calc((100vh - 6.5rem) * 16 / 9);aspect-ratio:16/9;background:#000;cursor:pointer}
+#box .livepic{width:100%;height:100%;display:block;object-fit:contain}
+</style>
+</head>
+<body>
+<!--
+  Live video for one viewer, served by waybeam_liveview: /stream.h265 fed to
+  the browser's own H.265 decoder (jmuxer.min.js wraps it into MP4 for Media
+  Source Extensions), or venc's snapshot picture, fetched again and again.
+
+    /                   H.265, JPEG pictures when the browser cannot play it
+    /?mode=jpeg         JPEG pictures
+    /?mode=jpeg&fps=5   at most this many a second (1-30)
+-->
+<div class="bar">
+  <b>Live video</b>
+  <button id="m-hevc" title="The encoder's own stream: full frame rate. JPEG pictures when this browser cannot play it.">H.265</button>
+  <button id="m-jpeg" title="Single pictures: every browser shows them, fewer a second and at far more bitrate.">JPEG</button>
+  <a class="right" id="dash" href="#" style="display:none">Dashboard</a>
+</div>
+<div id="box"></div>
+<div id="note"></div>
+<script src="/jmuxer.min.js"></script>
+<script>
+/* Two ways to get the picture, tried in this order:
+ *   H.265  the stream the encoder makes anyway.  Only where the browser
+ *          decodes H.265.
+ *   JPEG   the encoder's snapshot picture, fetched again and again: every
+ *          browser shows it.
+ *
+ * "auto" takes H.265 when the browser says it can play it, and changes to
+ * JPEG when it cannot, when no picture shows within a few seconds, or when
+ * the video stops moving while frames still arrive.  A lost connection is not
+ * a reason to change: the same way is tried again until the camera answers.
+ *
+ * The H.265 stream serves one viewer, and a new one takes it from the old.
+ * Two pages asking again and again would take it from each other for ever,
+ * so a page that lost a running stream three times within 20 s leaves it to
+ * the other ('taken') until its picture is clicked.
+ *
+ * box gets a <video> or <img> as its first child.  The callback gets
+ * { way: 'h265' | 'jpeg' | '', state: 'starting' | 'playing' | 'waiting' |
+ *   'taken', why: '' or why H.265 was left, fps, kbps, width, height }.
+ * LiveView.describe(that) is a sentence for it.
+ */
+function LiveView(box, jpegFps, report) {
+  'use strict';
+  const START_MS = 4000, STUCK_MS = 5000, QUIET_MS = 4000, RETRY_MS = 1500, TAKEN_N = 3, TAKEN_MS = 20000;
+  const streams = typeof ReadableStream === 'function' && 'body' in Response.prototype;
+  let gen = 0, mode = '', why = '', el = null, mux = null, ctl = null, ticker = null, again = null, blobUrl = '';
+  let st = {}, ends = [];
+
+  const tell = more => { Object.assign(st, more); report(Object.assign({}, st)); };
+  const put = node => { if (el) el.remove(); el = node; box.insertBefore(node, box.firstChild); };
+  const join = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+
+  function canH265() {
+    const MS = window.MediaSource || window.ManagedMediaSource;
+    return streams && typeof JMuxer === 'function' && !!MS &&
+      MS.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.B0"');
+  }
+
+  /* One endless response, read as it comes.  `eat` takes the bytes so far and
+   * returns how many it used; `redo` asks for the response once more when it
+   * ends, unless another viewer keeps taking it. */
+  function pull(url, my, eat, redo) {
+    let buf = new Uint8Array(0), any = false;
+    const lost = state => {
+      const now = Date.now();
+      if (any) ends.push(now);
+      ends = ends.filter(t => now - t < TAKEN_MS);
+      if (ends.length >= TAKEN_N) { close(); return tell({ state: 'taken', fps: 0, kbps: 0 }); }
+      tell({ state: state, fps: 0, kbps: 0 });
+      retry(redo);
+    };
+    ctl = new AbortController();
+    fetch(url, { signal: ctl.signal, cache: 'no-store' }).then(r => {
+      if (!r.ok || !r.body) throw new Error('refused');
+      const rd = r.body.getReader();
+      const next = () => rd.read().then(({ done, value }) => {
+        if (my !== gen) return rd.cancel().catch(() => {});
+        if (done) throw new Error('ended');
+        any = true;
+        buf = buf.length ? join(buf, value) : value;
+        const used = eat(buf);
+        if (used) buf = buf.subarray(used);
+        return next();
+      });
+      return next();
+    }).catch(() => { if (my === gen) lost('waiting'); });
+  }
+
+  /* Frames and bytes of the last two seconds, for the callback once a second. */
+  function meter() {
+    let marks = [], told = 0;
+    return bytes => {
+      const now = Date.now();
+      marks.push([now, bytes]);
+      while (marks.length > 2 && now - marks[0][0] > 2000) marks.shift();
+      const span = (now - marks[0][0]) / 1000;
+      if (span < 0.5 || now - told < 1000) return null;
+      told = now;
+      return { fps: Math.round((marks.length - 1) / span),
+               kbps: Math.round(marks.slice(1).reduce((a, m) => a + m[1], 0) * 8 / span / 1000) };
+    };
+  }
+
+  function retry(fn) { clearTimeout(again); again = setTimeout(fn, RETRY_MS); }
+
+  function close() {
+    gen++;
+    clearInterval(ticker); clearTimeout(again); ticker = again = null;
+    if (ctl) { ctl.abort(); ctl = null; }
+    if (mux) { try { mux.destroy(); } catch (e) { /* already gone */ } mux = null; }
+    if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = ''; }
+  }
+
+  /* ---- H.265 ---- */
+  function h265() {
+    close();
+    const my = gen, v = document.createElement('video'), count = meter();
+    let lastTs = null, first = 0, got = Date.now(), shown = false, pos = -1, moved = Date.now(), nudged = false;
+    const leave = reason => { if (my === gen) { why = reason; jpeg(); } };
+    v.muted = true; v.autoplay = true; v.playsInline = true; v.className = 'livepic';
+    put(v);
+    st = { way: 'h265', state: 'starting', why: '', fps: 0, kbps: 0, width: 0, height: 0 };
+    tell({});
+    try {
+      mux = new JMuxer({
+        node: v, mode: 'video', videoCodec: 'H265', flushingTime: 0, maxDelay: 2500, clearBuffer: true, fps: 30,
+        onUnsupportedCodec: () => leave('this browser does not play the camera\'s H.265 video'),
+        onError: () => leave('the browser\'s video player gave up'),
+      });
+    } catch (e) { return leave('this browser cannot be fed video by a page'); }
+
+    pull('/stream.h265', my, buf => {
+      let at = 0;
+      while (buf.length - at >= 12) {
+        const dv = new DataView(buf.buffer, buf.byteOffset + at, 12), len = dv.getUint32(0);
+        if (len > 16 << 20) { leave('the camera\'s video stream could not be read'); return buf.length; }
+        if (buf.length - at < 12 + len) break;
+        const body = buf.subarray(at + 12, at + 12 + len), ts = dv.getUint32(4);
+        at += 12 + len;
+        if (dv.getUint8(9) === 0 && mux) {
+          /* A frame lasts as long as the camera took to make it: the
+           * player's clock then runs with the camera's, with no gaps. */
+          const d = lastTs === null ? 33 : Math.min(1000, Math.max(1, (ts - lastTs) >>> 0));
+          lastTs = ts;
+          if (!first) first = Date.now();
+          got = Date.now();
+          mux.feed({ video: body, duration: d, isLastVideoFrameComplete: true });
+          const m = count(len + 12);
+          if (m && shown) tell(m);
+        }
+      }
+      return at;
+    }, h265);
+
+    ticker = setInterval(() => {
+      const now = Date.now(), b = v.buffered;
+      if (document.hidden) { moved = now; return; }
+      if (v.currentTime !== pos) { pos = v.currentTime; moved = now; nudged = false; }
+      if (!shown && v.videoWidth && v.currentTime > 0) {
+        shown = true;
+        tell({ state: 'playing', width: v.videoWidth, height: v.videoHeight });
+      }
+      if (!shown && first && now - first > START_MS) return leave('the video did not start in this browser');
+      if (b.length) {
+        /* Stay near the newest frame: speed up a little when behind, jump
+         * when far behind (after a stall). */
+        const end = b.end(b.length - 1), lag = end - v.currentTime;
+        if (lag > 1.2 || (!nudged && now - moved > STUCK_MS / 2)) {
+          nudged = now - moved > STUCK_MS / 2;
+          v.currentTime = Math.max(0, end - 0.15);
+        }
+        v.playbackRate = lag > 0.35 ? 1.12 : 1;
+        if (v.paused) v.play().catch(() => {});
+      }
+      /* Frames arrive but the picture stands still. */
+      if (shown && now - got < 1000 && now - moved > STUCK_MS) return leave('the video stopped in this browser');
+      /* Nothing arrives: the camera is busy or gone.  Ask again. */
+      if (now - got > QUIET_MS) { tell({ state: 'waiting', fps: 0, kbps: 0 }); h265(); }
+    }, 250);
+  }
+
+  /* ---- JPEG ---- */
+  function jpeg() {
+    close();
+    const my = gen, img = new Image(), count = meter(), gap = 1000 / jpegFps;
+    img.alt = ''; img.className = 'livepic';
+    put(img);
+    st = { way: 'jpeg', state: 'starting', why: why, fps: 0, kbps: 0, width: 0, height: 0 };
+    tell({});
+    ctl = new AbortController();
+    /* One picture after the other: the next is asked for when this one has
+     * come, so a slow link gets fewer and never a queue of them. */
+    const next = () => {
+      const t0 = Date.now();
+      fetch('/snapshot.jpg?t=' + t0, { signal: ctl.signal, cache: 'no-store' }).then(r => {
+        if (!r.ok) throw new Error('refused');
+        return r.blob();
+      }).then(b => {
+        if (my !== gen) return;
+        const u = URL.createObjectURL(b);
+        img.onload = () => {
+          if (my !== gen) return;
+          if (st.state !== 'playing' || st.width !== img.naturalWidth)
+            tell({ state: 'playing', width: img.naturalWidth, height: img.naturalHeight });
+        };
+        img.src = u;
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        blobUrl = u;
+        const r = count(b.size);
+        if (r) tell(r);
+        again = setTimeout(next, Math.max(0, gap - (Date.now() - t0)));
+      }).catch(() => { if (my === gen) { tell({ state: 'waiting', fps: 0, kbps: 0 }); retry(next); } });
+    };
+    next();
+  }
+
+  function run() {
+    if (!mode || document.hidden) return;
+    if (mode === 'auto' && !why && !canH265()) why = 'this browser does not play H.265 video';
+    if (mode === 'jpeg' || why) jpeg(); else h265();
+  }
+  box.addEventListener('click', () => { if (mode && st.state === 'taken') { ends = []; run(); } });
+  /* A page nobody looks at takes nothing from the camera. */
+  document.addEventListener('visibilitychange', () => {
+    if (!mode) return;
+    if (document.hidden) { close(); st.state = 'waiting'; } else { ends = []; run(); }
+  });
+
+  return {
+    /* 'auto' tries H.265 again, even when it was left before. */
+    start(m) { mode = m === 'jpeg' ? 'jpeg' : 'auto'; why = ''; ends = []; run(); },
+  };
+}
+
+LiveView.describe = s => {
+  if (!s || !s.way) return '';
+  if (s.state === 'waiting') return 'Live video: waiting for the camera.';
+  if (s.state === 'taken') return 'Live video: another viewer has it, and one is served at a time. Click the picture to take it back.';
+  const because = s.way === 'jpeg' && s.why ? ', because ' + s.why : '';
+  if (s.state === 'starting') return 'Live video: starting' + (s.way === 'jpeg' ? ' as JPEG pictures' + because : '') + '...';
+  const rate = s.fps ? ' (' + s.fps + (s.way === 'h265' ? ' frames' : ' pictures') + ' a second, ' + (s.kbps / 1000).toFixed(1) + ' Mbit/s)' : '';
+  return s.way === 'h265' ? 'Live video: the camera\'s H.265 stream' + rate + '.' : 'Live video as JPEG pictures' + rate + because + '.';
+};
+
+const q = new URLSearchParams(location.search), $ = id => document.getElementById(id);
+const num = (key, lo, hi, dflt) => { const v = parseInt(q.get(key), 10); return v >= lo && v <= hi ? v : dflt; };
+const live = LiveView($('box'), num('fps', 1, 30, 15), s => {
+  $('note').textContent = LiveView.describe(s);
+  if (s.width && s.height) {
+    $('box').style.aspectRatio = s.width + '/' + s.height;
+    $('box').style.maxWidth = 'calc((100vh - 6.5rem) * ' + s.width + ' / ' + s.height + ')';
+  }
+});
+function show(mode) {
+  $('m-hevc').classList.toggle('on', mode !== 'jpeg'); $('m-jpeg').classList.toggle('on', mode === 'jpeg');
+  live.start(mode === 'jpeg' ? 'jpeg' : 'auto');
+}
+$('m-hevc').onclick = () => show('hevc');
+$('m-jpeg').onclick = () => show('jpeg');
+show(q.get('mode') === 'jpeg' ? 'jpeg' : 'hevc');
+/* venc's own page: on this host when the viewer reaches venc locally. */
+fetch('/status').then(r => r.json()).then(j => {
+  const d = j.data, here = !d.venc_host || d.venc_host === '127.0.0.1' || d.venc_host === 'localhost';
+  if (!d.venc_port) return;
+  $('dash').href = 'http://' + (here ? location.hostname : d.venc_host) + ':' + d.venc_port + '/';
+  $('dash').style.display = '';
+}).catch(() => {});
+</script>
+</body>
+</html>

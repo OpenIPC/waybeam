@@ -1,0 +1,217 @@
+/* test_h265_depay.c — unit tests for tools/liveview/h265_depay.c
+ *
+ * RTP packets as venc sends them (single NAL, Aggregation Packet,
+ * Fragmentation Unit) go in; whole frames must come out, and nothing after
+ * a lost packet until the next keyframe.
+ */
+
+#include "test_helpers.h"
+#include "h265_depay.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define PT 97
+
+static struct {
+	int frames, keys;
+	uint8_t last[512];
+	size_t last_len;
+	int last_key;
+	uint32_t last_ts;
+} got;
+
+static void on_frame(void *ctx, uint8_t *au, size_t len, int key, uint32_t ts)
+{
+	(void)ctx;
+	got.frames++;
+	got.keys += key;
+	got.last_len = len < sizeof(got.last) ? len : sizeof(got.last);
+	memcpy(got.last, au, got.last_len);
+	got.last_key = key;
+	got.last_ts = ts;
+	free(au);
+}
+
+/* One RTP packet: 12-byte header, then the payload. */
+static void rtp(H265Depay *d, uint8_t pt, uint16_t seq, uint32_t ts, int marker,
+	const uint8_t *payload, size_t len)
+{
+	uint8_t pkt[256] = { 0x80, (uint8_t)(pt | (marker ? 0x80 : 0)),
+		(uint8_t)(seq >> 8), (uint8_t)seq,
+		(uint8_t)(ts >> 24), (uint8_t)(ts >> 16), (uint8_t)(ts >> 8),
+		(uint8_t)ts, 1, 2, 3, 4 };
+
+	memcpy(pkt + 12, payload, len);
+	h265_depay_push(d, pkt, 12 + len, on_frame, NULL);
+}
+
+/* NAL headers: type << 1, then layer/temporal id. */
+static const uint8_t vps[] = { 0x40, 0x01, 0xA0 };
+static const uint8_t sps[] = { 0x42, 0x01, 0xA1 };
+static const uint8_t pps[] = { 0x44, 0x01, 0xA2 };
+static const uint8_t idr[] = { 0x26, 0x01, 0xB0, 0xB1 };
+static const uint8_t p_slice[] = { 0x02, 0x01, 0xC0, 0xC1, 0xC2 };
+
+/* A keyframe as Star6E sends it: each NAL in a packet of its own. */
+static uint16_t send_key(H265Depay *d, uint16_t seq, uint32_t ts)
+{
+	rtp(d, PT, seq++, ts, 0, vps, sizeof(vps));
+	rtp(d, PT, seq++, ts, 0, sps, sizeof(sps));
+	rtp(d, PT, seq++, ts, 0, pps, sizeof(pps));
+	rtp(d, PT, seq++, ts, 1, idr, sizeof(idr));
+	return seq;
+}
+
+int test_h265_depay(void)
+{
+	static const uint8_t key_au[] = {
+		0, 0, 0, 1, 0x40, 0x01, 0xA0, 0, 0, 0, 1, 0x42, 0x01, 0xA1,
+		0, 0, 0, 1, 0x44, 0x01, 0xA2, 0, 0, 0, 1, 0x26, 0x01, 0xB0, 0xB1 };
+	static const uint8_t p_au[] = { 0, 0, 0, 1, 0x02, 0x01, 0xC0, 0xC1, 0xC2 };
+	H265Depay d;
+	int failures = 0;
+	uint16_t seq = 65530;   /* wraps on the way */
+
+	memset(&got, 0, sizeof(got));
+	h265_depay_init(&d, PT, 1024 * 1024);
+
+	/* ── nothing before a keyframe ── */
+	rtp(&d, PT, seq++, 1000, 1, p_slice, sizeof(p_slice));
+	CHECK("a P frame before any keyframe is not given", got.frames == 0);
+	CHECK("and a keyframe is needed", d.need_key);
+
+	/* ── single NAL packets ── */
+	seq = send_key(&d, seq, 4000);
+	CHECK("keyframe of four packets is one frame", got.frames == 1 && got.keys == 1);
+	CHECK("with start codes, in order", got.last_len == sizeof(key_au) &&
+		memcmp(got.last, key_au, sizeof(key_au)) == 0);
+	CHECK("timestamp passed on", got.last_ts == 4000);
+	CHECK("no keyframe needed any more", !d.need_key);
+	rtp(&d, PT, seq++, 7000, 1, p_slice, sizeof(p_slice));
+	CHECK("P frame follows", got.frames == 2 && !got.last_key &&
+		got.last_len == sizeof(p_au) && memcmp(got.last, p_au, sizeof(p_au)) == 0);
+
+	/* ── other payload types have their own sequence numbers ── */
+	rtp(&d, 100, 5, 7000, 0, p_slice, sizeof(p_slice));   /* RS parity */
+	rtp(&d, 98, 9, 123, 1, p_slice, sizeof(p_slice));     /* audio */
+	rtp(&d, PT, seq++, 10000, 1, p_slice, sizeof(p_slice));
+	CHECK("parity and audio are skipped without harm",
+		got.frames == 3 && d.other == 2 && d.lost == 0);
+
+	/* ── Fragmentation Units ── */
+	{
+		/* p_slice in three pieces: header 49, then S/E + type 1. */
+		const uint8_t f1[] = { 0x62, 0x01, 0x81, 0xC0 };
+		const uint8_t f2[] = { 0x62, 0x01, 0x01, 0xC1 };
+		const uint8_t f3[] = { 0x62, 0x01, 0x41, 0xC2 };
+
+		rtp(&d, PT, seq++, 13000, 0, f1, sizeof(f1));
+		rtp(&d, PT, seq++, 13000, 0, f2, sizeof(f2));
+		CHECK("no frame before the last piece", got.frames == 3);
+		rtp(&d, PT, seq++, 13000, 1, f3, sizeof(f3));
+		CHECK("three pieces make the NAL again", got.frames == 4 &&
+			got.last_len == sizeof(p_au) &&
+			memcmp(got.last, p_au, sizeof(p_au)) == 0);
+
+		/* The middle piece is lost. */
+		rtp(&d, PT, seq++, 16000, 0, f1, sizeof(f1));
+		seq++;
+		rtp(&d, PT, seq++, 16000, 1, f3, sizeof(f3));
+		CHECK("a frame with a lost piece is not given", got.frames == 4);
+		CHECK("the loss is counted", d.lost == 1 && d.spoiled == 1);
+		CHECK("and a keyframe is needed again", d.need_key);
+		rtp(&d, PT, seq++, 19000, 1, p_slice, sizeof(p_slice));
+		CHECK("whole P frames after it are not given either", got.frames == 4);
+	}
+
+	/* ── Aggregation Packet (CV610): VPS, SPS and PPS in one ── */
+	{
+		const uint8_t ap[] = { 0x60, 0x01,
+			0, 3, 0x40, 0x01, 0xA0, 0, 3, 0x42, 0x01, 0xA1,
+			0, 3, 0x44, 0x01, 0xA2 };
+
+		rtp(&d, PT, seq++, 22000, 0, ap, sizeof(ap));
+		rtp(&d, PT, seq++, 22000, 1, idr, sizeof(idr));
+		CHECK("aggregated sets and the slice are one keyframe",
+			got.frames == 5 && got.last_key &&
+			got.last_len == sizeof(key_au) &&
+			memcmp(got.last, key_au, sizeof(key_au)) == 0);
+	}
+
+	/* ── a keyframe without its sets gets the last ones seen ── */
+	rtp(&d, PT, seq++, 25000, 1, idr, sizeof(idr));
+	CHECK("bare keyframe is given with VPS, SPS and PPS in front",
+		got.frames == 6 && got.last_key && got.last_len == sizeof(key_au) &&
+		memcmp(got.last, key_au, sizeof(key_au)) == 0);
+
+	/* ── the marker is lost with the frame's last packet ── */
+	rtp(&d, PT, seq++, 28000, 0, p_slice, sizeof(p_slice));
+	seq++;                                  /* its second slice, marked */
+	rtp(&d, PT, seq++, 31000, 1, p_slice, sizeof(p_slice));
+	CHECK("neither that frame nor the next is given", got.frames == 6 &&
+		d.need_key);
+	seq = send_key(&d, seq, 34000);
+	CHECK("the next keyframe starts it again", got.frames == 7 && !d.need_key);
+
+	/* ── a frame ends at a new timestamp when no marker came ── */
+	rtp(&d, PT, seq++, 37000, 0, p_slice, sizeof(p_slice));
+	CHECK("no marker, no frame yet", got.frames == 7);
+	rtp(&d, PT, seq++, 40000, 1, p_slice, sizeof(p_slice));
+	CHECK("the new timestamp ended it", got.frames == 9);
+
+	/* ── a packet twice, or late, is not used ── */
+	rtp(&d, PT, (uint16_t)(seq - 1), 40000, 1, p_slice, sizeof(p_slice));
+	CHECK("a repeated packet makes no frame and no loss",
+		got.frames == 9 && d.lost == 2);
+
+	/* ── header extension and padding ── */
+	{
+		uint8_t pkt[64] = { 0xB0, 0x80 | PT, (uint8_t)(seq >> 8), (uint8_t)seq,
+			0, 0, 0xA7, 0xF8, 1, 2, 3, 4,
+			0xBE, 0xDE, 0, 1, 9, 9, 9, 9 };   /* one extension word */
+
+		memcpy(pkt + 20, p_slice, sizeof(p_slice));
+		pkt[20 + sizeof(p_slice) + 2] = 3;        /* three bytes of padding */
+		h265_depay_push(&d, pkt, 20 + sizeof(p_slice) + 3, on_frame, NULL);
+		seq++;
+		CHECK("extension and padding are stepped over", got.frames == 10 &&
+			got.last_len == sizeof(p_au) &&
+			memcmp(got.last, p_au, sizeof(p_au)) == 0);
+	}
+
+	/* ── bad input ── */
+	{
+		const uint8_t junk[] = { 0x00, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2 };
+		const uint8_t bad_ap[] = { 0x60, 0x01, 0, 200, 0x02, 0x01 };
+
+		h265_depay_push(&d, junk, sizeof(junk), on_frame, NULL);
+		h265_depay_push(&d, junk, 5, on_frame, NULL);
+		CHECK("not RTP: ignored", got.frames == 10);
+		rtp(&d, PT, seq++, 46000, 1, bad_ap, sizeof(bad_ap));
+		CHECK("an aggregation packet that overruns spoils the frame",
+			got.frames == 10 && d.need_key);
+	}
+
+	/* ── a frame larger than allowed ── */
+	h265_depay_free(&d);
+	h265_depay_init(&d, PT, 16);
+	seq = send_key(&d, 100, 1000);
+	CHECK("too large a frame is not given", got.frames == 10 && d.need_key);
+
+	/* ── reset: a new viewer starts at a keyframe ── */
+	h265_depay_free(&d);
+	h265_depay_init(&d, PT, 1024 * 1024);
+	seq = send_key(&d, 200, 1000);
+	rtp(&d, PT, seq++, 4000, 1, p_slice, sizeof(p_slice));
+	CHECK("running again", got.frames == 12);
+	h265_depay_reset(&d);
+	rtp(&d, PT, (uint16_t)(seq + 500), 90000, 1, p_slice, sizeof(p_slice));
+	CHECK("after a reset a P frame is not given", got.frames == 12);
+	CHECK("and the jump in sequence numbers is no loss", d.lost == 0);
+	seq = send_key(&d, (uint16_t)(seq + 501), 93000);
+	CHECK("the keyframe is", got.frames == 13 && got.last_key);
+
+	h265_depay_free(&d);
+	return failures;
+}

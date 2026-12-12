@@ -30,6 +30,11 @@ BLOBS = [
     # (html source, C target, array name)
     (ROOT / "web" / "dashboard.html",
      ROOT / "src" / "venc_webui.c", "dashboard_gz"),
+    # waybeam_liveview, the viewer beside venc (tools/liveview/).
+    (ROOT / "tools" / "liveview" / "web" / "liveview.html",
+     ROOT / "tools" / "liveview" / "liveview_page.c", "liveview_gz"),
+    (ROOT / "tools" / "liveview" / "web" / "jmuxer.min.js",
+     ROOT / "tools" / "liveview" / "liveview_page.c", "jmuxer_gz"),
 ]
 
 

@@ -51,6 +51,8 @@ extern int test_maruko_scl_ports(void);
 extern int test_cv610_pq_bin_load(void);
 extern int test_audio_out(void);
 extern int test_ogg_opus(void);
+extern int test_h265_depay(void);
+extern int test_live_stream(void);
 
 int main(void)
 {
@@ -187,6 +189,12 @@ int main(void)
 
 	printf("\n--- test_ogg_opus ---\n");
 	failures += test_ogg_opus();
+
+	printf("\n--- test_h265_depay ---\n");
+	failures += test_h265_depay();
+
+	printf("\n--- test_live_stream ---\n");
+	failures += test_live_stream();
 
 	printf("\n--- test_audio_out ---\n");
 	failures += test_audio_out();
