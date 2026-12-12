@@ -301,7 +301,7 @@ static int maruko_rc_commit_intent(int require_bounds)
  * set_chn_attr keyframes implicitly too: measured on a Maruko (0.89.0),
  * three spaced video0.bitrate writes and one outgoing.fec toggle each gave
  * exactly one IRAP access unit in the pcap, and none came between them. */
-static int maruko_program_bitrate(uint32_t kbps, int fec)
+static int maruko_program_bitrate(uint32_t kbps, uint32_t fec_split_pm)
 {
 	i6c_venc_chn attr = {0};
 	if (maruko_mi_venc_get_chn_attr(g_ctx.venc_dev,
@@ -309,7 +309,7 @@ static int maruko_program_bitrate(uint32_t kbps, int fec)
 		return -1;
 	/* With RS parity on, kbps is the wire total and the encoder gets
 	 * its video share. */
-	kbps = venc_fec_video_kbps(fec, kbps);
+	kbps = venc_fec_video_kbps(fec_split_pm, kbps);
 	if (kbps > VENC_BITRATE_MAX_KBPS)
 		kbps = VENC_BITRATE_MAX_KBPS;
 	if (kbps < VENC_BITRATE_MIN_KBPS)
@@ -339,36 +339,63 @@ static int maruko_program_bitrate(uint32_t kbps, int fec)
 
 static MarukoOutput *g_maruko_output_ptr;
 
+/* The parity share for the encoder split, 0 with RS parity off. */
+static uint32_t maruko_fec_split_pm(void)
+{
+	const MarukoOutput *o = g_maruko_output_ptr;
+
+	if (!o || !__atomic_load_n(&o->fec.on, __ATOMIC_RELAXED))
+		return 0;
+	return venc_fec_split_pm(&o->fec,
+		__atomic_load_n(&o->fec.percent, __ATOMIC_RELAXED), g_ctx.vcfg);
+}
+
 static int maruko_apply_bitrate(uint32_t kbps)
 {
-	return maruko_program_bitrate(kbps, g_maruko_output_ptr &&
-		__atomic_load_n(&g_maruko_output_ptr->fec.on, __ATOMIC_RELAXED));
+	return maruko_program_bitrate(kbps, maruko_fec_split_pm());
 }
 
 /* Star6E's apply_fec order: the encoder drops to its video share before
- * parity starts, and returns to the total only after parity stopped, so
- * the wire never carries more than video0.bitrate. */
-static int maruko_apply_fec(bool on)
+ * parity starts or grows, and parity stops or shrinks before the encoder
+ * gets more, so the wire never carries more than video0.bitrate. */
+static int maruko_apply_fec(bool on, uint16_t percent)
 {
 	MarukoOutput *o = g_maruko_output_ptr;
-	uint32_t total;
+	uint32_t total, split;
+	unsigned old_pct;
+	int was_on;
 
 	if (!o || !g_ctx.vcfg)
 		return -1;
-	if (__atomic_load_n(&o->fec.on, __ATOMIC_RELAXED) == (int)on)
+	was_on = __atomic_load_n(&o->fec.on, __ATOMIC_RELAXED);
+	old_pct = __atomic_load_n(&o->fec.percent, __ATOMIC_RELAXED);
+	if (was_on == (int)on && (!on || old_pct == percent))
 		return 0;
 	total = g_ctx.vcfg->video0.bitrate;
-	if (on && maruko_program_bitrate(total, 1) != 0)
+	if (!on) {
+		if (maruko_output_set_fec(o, 0) != 0)
+			return -1;
+		if (maruko_program_bitrate(total, 0) != 0) {
+			(void)maruko_output_set_fec(o, 1);
+			return -1;
+		}
+		fprintf(stderr, "> outgoing.fec off (live)\n");
+		return 0;
+	}
+	split = venc_fec_split_pm(&o->fec, percent, g_ctx.vcfg);
+	if (percent < old_pct)  /* parity shrinks before the video grows */
+		venc_fec_set_percent(&o->fec, percent);
+	if (maruko_program_bitrate(total, split) != 0) {
+		venc_fec_set_percent(&o->fec, old_pct);
 		return -1;
-	if (maruko_output_set_fec(o, on) != 0) {
+	}
+	venc_fec_set_percent(&o->fec, percent);
+	if (!was_on && maruko_output_set_fec(o, 1) != 0) {
+		venc_fec_set_percent(&o->fec, old_pct);
 		(void)maruko_program_bitrate(total, 0);
 		return -1;
 	}
-	if (!on && maruko_program_bitrate(total, 0) != 0) {
-		(void)maruko_output_set_fec(o, 1);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec %s (live)\n", on ? "on" : "off");
+	fprintf(stderr, "> outgoing.fec on, %u %% (live)\n", (unsigned)percent);
 	return 0;
 }
 

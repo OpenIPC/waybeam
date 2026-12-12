@@ -1,7 +1,9 @@
 # Plan: RS parity encoder speed, and the parity amount as a packet count
 
-Status: **plan, awaiting approval.**  The parity drop counting fix that came
-out of the same review is done separately (venc 0.96.24, `fecParityDrops`).
+Status: **Part 2 decided and implemented** (venc 0.96.24): a percent, not a
+count, with a one-parity floor and a 60 % cap; see "Decision" at the end.
+**Part 1 awaits hardware numbers.**  The parity drop counting fix that came
+out of the same review is in the same release (`fecParityDrops`).
 
 ## Part 1: encoder speed
 
@@ -182,3 +184,17 @@ per frame), `src/star6e_controls.c`, `src/maruko_controls.c`,
 `test_venc_config`), `documentation/HTTP_API_CONTRACT.md`, HISTORY.
 **No wire or receiver change:** every parity datagram already carries k and
 its index.
+
+### Decision (2026-12-12)
+
+The count was dropped for **`outgoing.fecPercent`** (5..60, default 25) with
+a **floor of one parity datagram per block** and a **cap at 60 %** of the
+video.  At matched overhead the two protect alike (table above); a percent
+keeps the overhead fixed as bitrate, fps and slice count change, and the
+floor covers the count's one advantage, that no frame goes unprotected.
+The floor is borrowed against later frames' budget, so the average stays
+at the percent.  Where it cannot be repaid (frames of a few packets, one
+parity costing more than the percent) it holds up to the 60 % cap, and the
+encoder split follows what the floor really costs (measured, or estimated
+from the config before the stream has run), so `video0.bitrate` stays the
+wire total.  See HISTORY 0.96.24 and `HTTP_API_CONTRACT.md`.

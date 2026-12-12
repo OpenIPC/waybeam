@@ -2,6 +2,42 @@
 
 ## [0.96.24] - 2026-12-12
 
+- **New `outgoing.fecPercent`: the RS parity amount is now a setting
+  (Star6E, Maruko, CV610; live, 5..60, default 25).** Parity was fixed at
+  25 % of the video (20 % of the wire). Now:
+  - **Percent:** parity bytes are that share of the video's datagram bytes,
+    on average, through the same byte budget carried between frames. At 25
+    it is the old behaviour, except for the floor.
+  - **Floor:** every block (a frame of up to 40 packets) gets at least one
+    parity datagram. Before, a frame of one to three packets often got none
+    (`fecUnprotected`): the budget let small frames "share" protection. A
+    floor datagram the budget cannot pay for is borrowed and repaid by
+    later frames, so the average stays at the percent.
+  - **Cap:** on frames of only a few packets one parity datagram costs more
+    than the percent (about 130/packets %: 43 % at 3 packets), and the
+    floor then wins, up to 60 % of the video. A block the 60 % cannot pay
+    for goes without and counts in `fecUnprotected`.
+  - **The wire total holds:** `video0.bitrate` stays the total. The encoder
+    gets `total x 100 / (100 + p)`, with `p` the percent or, when more,
+    what the floor really costs (measured once the stream has sent parity
+    for 16 frames; estimated from bitrate, fps, `sliceCount` and
+    `maxPayloadSize` before that), at most 60. It is re-worked out on every
+    `video0.bitrate` write. Without this, a `sliceCount: 1` stream at
+    120 fps with a 3780 B payload (about 2 packets a frame) would have
+    sent parity on top of a video rate with no room for it.
+  - **Live:** a change while `outgoing.fec` is on re-programs the encoder
+    bitrate (one IDR on Star6E and Maruko, none on CV610) and takes effect
+    at the next frame. Same live group as `outgoing.fec`, so
+    `fec=true&fecPercent=40` is one change. Outside 5..60 the API answers
+    409; a config file value is clamped.
+  - **Why a percent, not a packet count:** a simulation of both
+    (`specs/2026-12-12-fec-perf-and-parity-count/tools/fec_sim.py`) gives
+    the same broken-frame rate at the same overhead, under random and
+    bursty loss. A percent keeps the overhead fixed as bitrate, fps and
+    slice count change; the floor covers the count's one advantage, that
+    no frame goes unprotected.
+- No wire change: every parity datagram already carries its block's k and
+  its own index, so receivers need nothing new.
 - **RS parity drops no longer count as video drops (Star6E, Maruko,
   CV610).** With `outgoing.fec` on, a parity datagram the socket refused
   (`EAGAIN`/`ENOBUFS`, a send error, or the frame's flush budget running

@@ -44,6 +44,7 @@ typedef struct {
 	int allow_unix_encoder_stall;
 	int has_server;
 	int fec; /* outgoing.fec: RS parity after each frame (udp/unix RTP) */
+	unsigned fec_percent; /* outgoing.fecPercent */
 } Star6eOutputSetup;
 
 /* Per-frame sendmmsg batch. We own `scratch[slot]` containing

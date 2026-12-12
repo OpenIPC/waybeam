@@ -158,6 +158,49 @@ static int test_venc_fec_last_parity(void)
 	return failures;
 }
 
+/* The encoder split: fecPercent, or the one-parity floor's cost when that
+ * is more (estimated from the config until the stream has been measured),
+ * at most 60 %. */
+static int test_venc_fec_split(void)
+{
+	VencConfig cfg;
+	VencFec fec;
+	int failures = 0;
+
+	venc_config_defaults(&cfg);
+	cfg.video0.bitrate = 8000;
+	cfg.outgoing.max_payload_size = 3780;
+	cfg.video0.fps = 60;
+	cfg.video0.slice_count = 6;   /* 6 packets: floor 1300/6 = 216 */
+	CHECK("fec split: percent above the floor",
+		venc_fec_split_pm(NULL, 25, &cfg) == 250);
+	CHECK("fec split: floor above the percent",
+		venc_fec_split_pm(NULL, 10, &cfg) == 216);
+	cfg.video0.fps = 120;
+	cfg.video0.slice_count = 1;   /* one 8333 B slice in 3 packets */
+	CHECK("fec split: one slice, 3 packets -> 433",
+		venc_fec_split_pm(NULL, 25, &cfg) == 433);
+	cfg.video0.bitrate = 2000;    /* one 2083 B packet: floor 130 % */
+	CHECK("fec split: capped at 60 %",
+		venc_fec_split_pm(NULL, 25, &cfg) == 600);
+	cfg.video0.bitrate = 8000;    /* back to 3 packets: estimate 433 */
+	memset(&fec, 0, sizeof(fec));
+	fec.percent = 25;
+	fec.actual_pm = 300;
+	CHECK("fec split: measured cost replaces the estimate",
+		venc_fec_split_pm(&fec, 25, &cfg) == 300);
+	CHECK("fec split: a new percent uses the estimate, not the old one's cost",
+		venc_fec_split_pm(&fec, 50, &cfg) == 500 &&
+		venc_fec_split_pm(&fec, 10, &cfg) == 433);
+	fec.actual_pm = 100;
+	CHECK("fec split: never below the percent",
+		venc_fec_split_pm(&fec, 25, &cfg) == 250);
+	CHECK("fec split: the encoder gets 1000/(1000+split)",
+		venc_fec_video_kbps(250, 8000) == 6400 &&
+		venc_fec_video_kbps(0, 8000) == 8000);
+	return failures;
+}
+
 int test_rs_fec(void)
 {
 	static uint8_t sym[26][2 + 40];
@@ -186,5 +229,6 @@ int test_rs_fec(void)
 	}
 	failures += test_rs_fec_long_symbols();
 	failures += test_venc_fec_last_parity();
+	failures += test_venc_fec_split();
 	return failures;
 }

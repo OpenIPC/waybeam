@@ -58,7 +58,9 @@ typedef struct {
 	int (*apply_max_payload_size)(uint16_t size);
 	/* Live-toggle RS parity (protocols/venc-fec.md); re-splits the bitrate.
 	 * NULL on backends without a parity sender. */
-	int (*apply_fec)(bool on);
+	/* outgoing.fec and outgoing.fec_percent, one live group: both values
+	 * every call; a backend re-splits the bitrate only when one moved. */
+	int (*apply_fec)(bool on, uint16_t percent);
 	/* Live-update the RC QP bounds (MinQp/MaxQp) in the RC param struct.
 	 * 0 leaves that bound at whatever the driver reported, so a config
 	 * that sets neither behaves exactly as before. These are knobs the SDK

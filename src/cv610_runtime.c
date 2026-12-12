@@ -337,6 +337,15 @@ static int cv610_update_venc_attr(uint32_t bitrate, uint32_t gop,
 	return ret == TD_SUCCESS ? 0 : -1;
 }
 
+/* The parity share for the encoder split, 0 with RS parity off. */
+static uint32_t cv610_fec_split_pm(const Cv610RunnerContext *ctx)
+{
+	if (!__atomic_load_n(&ctx->fec.on, __ATOMIC_RELAXED))
+		return 0;
+	return venc_fec_split_pm(&ctx->fec,
+		__atomic_load_n(&ctx->fec.percent, __ATOMIC_RELAXED), &ctx->config);
+}
+
 /* video0.bitrate is the wire total: with RS parity on, the encoder gets
  * its video share (venc_fec_video_kbps). */
 static int cv610_apply_bitrate(uint32_t kbps)
@@ -346,8 +355,7 @@ static int cv610_apply_bitrate(uint32_t kbps)
 	if (!g_cv610_runner)
 		return -1;
 	ret = cv610_update_venc_attr(venc_fec_video_kbps(
-		__atomic_load_n(&g_cv610_runner->fec.on, __ATOMIC_RELAXED), kbps),
-		0, 1u);
+		cv610_fec_split_pm(g_cv610_runner), kbps), 0, 1u);
 
 	if (ret == 0)
 		__atomic_store_n(&g_cv610_runner->live_bitrate, kbps,
@@ -355,31 +363,48 @@ static int cv610_apply_bitrate(uint32_t kbps)
 	return ret;
 }
 
-/* Live outgoing.fec, in Star6E's order (apply_fec in star6e_controls.c).
- * Validation holds it to a udp:// / unix:// server; a frame-shm ring is
- * only still here while a respawn is pending. */
-static int cv610_apply_fec(bool on)
+/* Live outgoing.fec / fecPercent, in Star6E's order (apply_fec in
+ * star6e_controls.c).  Validation holds it to a udp:// / unix:// server; a
+ * frame-shm ring is only still here while a respawn is pending. */
+static int cv610_apply_fec(bool on, uint16_t percent)
 {
 	Cv610RunnerContext *ctx = g_cv610_runner;
-	uint32_t total;
+	uint32_t total, split;
+	unsigned old_pct;
+	int was_on;
 
 	if (!ctx || ctx->frame_ring)
 		return -1;
-	if (__atomic_load_n(&ctx->fec.on, __ATOMIC_RELAXED) == (int)on)
+	was_on = __atomic_load_n(&ctx->fec.on, __ATOMIC_RELAXED);
+	old_pct = __atomic_load_n(&ctx->fec.percent, __ATOMIC_RELAXED);
+	if (was_on == (int)on && (!on || old_pct == percent))
 		return 0;
 	total = __atomic_load_n(&ctx->live_bitrate, __ATOMIC_ACQUIRE);
-	if (on && cv610_update_venc_attr(venc_fec_video_kbps(1, total), 0,
-	    1u) != 0)
+	if (!on) {
+		if (venc_fec_set(&ctx->fec, 0) != 0)
+			return -1;
+		if (cv610_update_venc_attr(total, 0, 1u) != 0) {
+			(void)venc_fec_set(&ctx->fec, 1);
+			return -1;
+		}
+		fprintf(stderr, "> outgoing.fec off (live)\n");
+		return 0;
+	}
+	split = venc_fec_split_pm(&ctx->fec, percent, &ctx->config);
+	if (percent < old_pct)  /* parity shrinks before the video grows */
+		venc_fec_set_percent(&ctx->fec, percent);
+	if (cv610_update_venc_attr(venc_fec_video_kbps(split, total), 0,
+	    1u) != 0) {
+		venc_fec_set_percent(&ctx->fec, old_pct);
 		return -1;
-	if (venc_fec_set(&ctx->fec, on) != 0) {
+	}
+	venc_fec_set_percent(&ctx->fec, percent);
+	if (!was_on && venc_fec_set(&ctx->fec, 1) != 0) {
+		venc_fec_set_percent(&ctx->fec, old_pct);
 		(void)cv610_update_venc_attr(total, 0, 1u);
 		return -1;
 	}
-	if (!on && cv610_update_venc_attr(total, 0, 1u) != 0) {
-		(void)venc_fec_set(&ctx->fec, 1);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec %s (live)\n", on ? "on" : "off");
+	fprintf(stderr, "> outgoing.fec on, %u %% (live)\n", (unsigned)percent);
 	return 0;
 }
 
@@ -2490,7 +2515,9 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 	attr.rc_attr.h265_cbr.src_frame_rate = ctx->pipeline.fps;
 	attr.rc_attr.h265_cbr.dst_frame_rate = ctx->pipeline.fps;
 	attr.rc_attr.h265_cbr.bit_rate = venc_fec_video_kbps(
-		ctx->config.outgoing.fec, ctx->config.video0.bitrate);
+		ctx->config.outgoing.fec ? venc_fec_split_pm(&ctx->fec,
+		ctx->config.outgoing.fec_percent, &ctx->config) : 0,
+		ctx->config.video0.bitrate);
 	attr.gop_attr.gop_mode = OT_VENC_GOP_MODE_NORMAL_P;
 	/* normal_p.ip_qp_delta is deliberately left at 0.  The CBR rate
 	 * controller stores it and ignores it -- measured across -12..+12, live
@@ -2662,6 +2689,7 @@ static int cv610_output_start(Cv610RunnerContext *ctx)
 	 * encoder its video share, and a craft that boots disabled must send
 	 * parity once enabled.  Load validation holds fec:true to a udp:// /
 	 * unix:// RTP server. */
+	venc_fec_set_percent(&ctx->fec, ctx->config.outgoing.fec_percent);
 	if (ctx->config.outgoing.fec && venc_fec_set(&ctx->fec, 1) != 0)
 		return -1;
 

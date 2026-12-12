@@ -1819,7 +1819,8 @@ static int prepare_pipeline_config(Star6ePipelineState *state,
 	pconf->image_width     = pconf->sensor_width;
 	pconf->image_height    = pconf->sensor_height;
 	pconf->sensor_framerate = vcfg->video0.fps;
-	pconf->venc_max_rate   = venc_fec_video_kbps(vcfg->outgoing.fec,
+	pconf->venc_max_rate   = venc_fec_video_kbps(vcfg->outgoing.fec ?
+		venc_fec_split_pm(NULL, vcfg->outgoing.fec_percent, vcfg) : 0,
 		vcfg->video0.bitrate);
 
 	if (codec_config_resolve_codec_rc(vcfg->video0.rc_mode,
@@ -1838,6 +1839,7 @@ static int prepare_pipeline_config(Star6ePipelineState *state,
 	pconf->output_setup.allow_unix_encoder_stall =
 		vcfg->outgoing.allow_unix_encoder_stall ? 1 : 0;
 	pconf->output_setup.fec = vcfg->outgoing.fec ? 1 : 0;
+	pconf->output_setup.fec_percent = vcfg->outgoing.fec_percent;
 
 	/* Auto-cap exposure to frame period so the AE shutter never exceeds
 	 * the frame period.  Without this, the AE converges on a long
@@ -2252,6 +2254,8 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 		state->output.allow_unix_encoder_stall =
 			pconf->output_setup.allow_unix_encoder_stall;
 		/* Parity too: the encoder was already given the FEC share. */
+		venc_fec_set_percent(&state->output.fec,
+			pconf->output_setup.fec_percent);
 		if (pconf->output_setup.fec &&
 		    star6e_output_set_fec(&state->output, 1) != 0)
 			fprintf(stderr, "ERROR: outgoing.fec could not allocate its "

@@ -385,12 +385,39 @@ static int fec_check_parity(uint8_t (*pkts)[1500], const ssize_t *lens,
 	return parity;
 }
 
+/* 1500 frames of k0 + f % kn packets at `pct`; 0 when parity datagram
+ * bytes land within [lo, hi] per mille of source datagram bytes. */
+static int fec_ratio(Star6eOutput *output, int rx, uint16_t *seq,
+	unsigned k0, unsigned kn, size_t (*len_of)(unsigned), unsigned pct,
+	unsigned lo, unsigned hi)
+{
+	static uint8_t pkts[64][1500];
+	static ssize_t lens[64];
+	uint64_t src = 0, par = 0;
+
+	venc_fec_set_percent(&output->fec, pct);
+	for (unsigned f = 0; f < 1500; f++) {
+		const unsigned k = k0 + f % kn;
+		const int n = fec_send_frame(output, rx, *seq, k, len_of, pkts,
+			lens, 64);
+
+		for (int p = 0; p < n; p++)
+			*(p < (int)k ? &src : &par) += (uint64_t)lens[p];
+		*seq = (uint16_t)(*seq + k);
+	}
+	if (par * 1000 < src * lo || par * 1000 > src * hi) {
+		fprintf(stderr, "  fec ratio at %u %%: %llu per mille\n", pct,
+			(unsigned long long)(par * 1000 / src));
+		return -1;
+	}
+	return 0;
+}
+
 static int test_star6e_output_fec(void)
 {
 	static uint8_t pkts[256][1500];
 	static ssize_t lens[256];
 	Star6eOutput output;
-	uint64_t src_bytes = 0, par_bytes = 0;
 	unsigned ks[8] = { 0 };
 	int failures = 0, rx = -1, n, parity;
 	uint16_t seq = 65530; /* first frame wraps the media seq */
@@ -425,21 +452,22 @@ static int test_star6e_output_fec(void)
 		fec_check_parity(pkts, lens, n, 12, seq, fec_len_small, NULL) >= 1);
 	seq = (uint16_t)(seq + 12);
 
-	/* Ratio: parity datagram bytes stay at 1/4 of source datagram bytes,
-	 * including 1-3 packet frames where r is mostly 0. */
-	for (unsigned f = 0; f < 3000; f++) {
-		const unsigned k = 1 + f % 3 + (f % 7 == 0 ? 9 : 0);
-
-		n = fec_send_frame(&output, rx, seq, k, fec_len_small, pkts, lens, 256);
-		for (int p = 0; p < n; p++)
-			*(p < (int)k ? &src_bytes : &par_bytes) += (uint64_t)lens[p];
-		seq = (uint16_t)(seq + k);
-	}
-	CHECK("fec ratio = 0.25 +- 1 %",
-		par_bytes * 1000 >= src_bytes * 240 &&
-		par_bytes * 1000 <= src_bytes * 260);
-	CHECK("fec counters move",
-		output.fec.parity_pkts > 0 && output.fec.unprotected > 0);
+	/* Frames of 8-12 packets afford the one-parity floor, so parity
+	 * datagram bytes stay at fecPercent of source datagram bytes, and
+	 * every frame is protected. */
+	CHECK("fec ratio 25 %", fec_ratio(&output, rx, &seq, 8, 5,
+		fec_len_mixed, 25, 240, 260) == 0 && output.fec.unprotected == 0);
+	CHECK("fec ratio 50 %", fec_ratio(&output, rx, &seq, 8, 5,
+		fec_len_mixed, 50, 490, 510) == 0 && output.fec.unprotected == 0);
+	CHECK("fec ratio 10 %: the floor lifts it, every frame protected",
+		fec_ratio(&output, rx, &seq, 8, 5, fec_len_mixed, 10, 110, 400) ==
+		0 && output.fec.unprotected == 0);
+	/* One-packet frames: one parity costs 111 % of the frame.  The floor
+	 * holds only while parity stays within 60 % of the video. */
+	CHECK("fec cap: one-packet frames, parity held to 60 %",
+		fec_ratio(&output, rx, &seq, 1, 1, fec_len_small, 25, 560, 605) ==
+		0 && output.fec.unprotected > 0);
+	CHECK("fec counters move", output.fec.parity_pkts > 0);
 	star6e_output_teardown(&output);
 	close(rx);
 	return failures;

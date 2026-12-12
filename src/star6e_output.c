@@ -404,6 +404,8 @@ int star6e_output_init(Star6eOutput *output, const Star6eOutputSetup *setup)
 	output->allow_unix_encoder_stall = setup->allow_unix_encoder_stall;
 	/* RS parity rides the udp:// / unix:// RTP batch only; no server yet
 	 * counts, since a live server change cannot leave those two. */
+	if (setup->fec_percent)
+		venc_fec_set_percent(&output->fec, setup->fec_percent);
 	if (setup->fec && (setup->uri.type == VENC_OUTPUT_URI_UDP ||
 	    setup->uri.type == VENC_OUTPUT_URI_UNIX) &&
 	    star6e_output_set_fec(output, 1) != 0)
