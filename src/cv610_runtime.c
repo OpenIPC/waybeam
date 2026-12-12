@@ -17,6 +17,7 @@
 #include "star6e_recorder.h"
 #include "star6e_ts_recorder.h"
 #include "venc_jpeg.h"
+#include "venc_live.h"
 #include "venc_rec_writer.h"
 #include "output_socket.h"
 #include "rtp_session.h"
@@ -2593,6 +2594,21 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 		(void)venc_jpeg_init(&jcfg);
 	}
 
+	/* Live view in a browser: its thread takes pictures from the snapshot
+	 * channel just made, or this encoder's frames.  Non-fatal like the
+	 * snapshot: /api/v1/liveview.* answer 503 when it did not start. */
+	{
+		static const VencLiveOps live_ops = {
+			.jpeg_capture = venc_jpeg_capture_q,
+			.jpeg_free = venc_jpeg_free,
+			.request_idr = cv610_request_idr,
+		};
+
+		venc_live_set_video_info(ctx->pipeline.out_width,
+			ctx->pipeline.out_height, ctx->pipeline.fps);
+		(void)venc_live_start(&live_ops);
+	}
+
 	printf("> CV610 H.265 %ux%u@%u CBR=%u kbit/s GOP=%.2fs/%uf\n",
 		ctx->pipeline.out_width, ctx->pipeline.out_height, ctx->pipeline.fps,
 		ctx->config.video0.bitrate, (double)gop / ctx->pipeline.fps, gop);
@@ -2603,6 +2619,10 @@ static void cv610_venc_stop(Cv610RunnerContext *ctx)
 {
 	ot_mpp_chn source = { OT_ID_VPSS, CV610_VPSS_GRP, CV610_VPSS_CHN };
 	ot_mpp_chn destination = { OT_ID_VENC, 0, CV610_VENC_CHN };
+
+	/* The live view's thread may be inside a capture on the snapshot
+	 * channel: joined before that channel goes. */
+	venc_live_stop();
 
 	/* Before the source it is bound to goes away — the snapshot channel is
 	 * the other consumer of `source`. */
@@ -3436,6 +3456,12 @@ static int cv610_run(void *opaque)
 			if (ctx->debug_osd)
 				debug_osd_sample_cpu(ctx->debug_osd);
 			cv610_report_frame_status(ctx);
+
+			/* Live view in a browser, when someone watches: a copy
+			 * into its own queue, never a wait. */
+			if (venc_live_wants_video())
+				venc_live_push_video(frame, frame_len, is_idr,
+					wb_monotonic_us(), &ctx->param_sets);
 
 			/* Mirror-mode recording: hand the SAME buffer the
 			 * transport just used to the writer thread and let it

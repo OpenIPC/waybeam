@@ -1,5 +1,55 @@
 # History
 
+## [0.96.20] - 2026-12-12
+
+Live video in a browser on CV610 and Star6E, for one viewer.
+
+- **New page `/liveview`**, linked from the dashboard's status bar as
+  **LIVE H.265 / JPEG**. It plays the camera's own H.265 stream where the
+  browser decodes it, or a stream of JPEG pictures that every browser
+  shows; the H.265 choice falls back to JPEG by itself (browser without
+  H.265, or no picture in 4 s). The links show only where
+  `/api/v1/liveview/status` answers, so Maruko dashboards are unchanged.
+- **New routes (CV610, Star6E):** `/api/v1/liveview.h265` (access units behind a
+  12-byte record header), `/api/v1/liveview.mjpeg?fps=N&q=Q`
+  (`multipart/x-mixed-replace`, plays in a plain `<img>`),
+  `/api/v1/liveview/status`. One viewer; a new one replaces the old one.
+- **How it sits in the code:** one module (`src/venc_live.c`, its page in
+  `src/venc_live_page.c`) with its own thread. The HTTP handler hands the
+  connection over and returns, so the single-threaded server stays free.
+  The CV610 and Star6E frame loops copy a frame into the module's bounded
+  queue only while someone watches and never wait for it (Star6E joins the
+  frame's packs first, with the recorder's `star6e_output_stream_flatten()`). JPEG pictures come from the
+  snapshot channel through the new `venc_jpeg_capture_q()` (a quality for
+  one picture; `venc_jpeg_capture()` is unchanged). To take the feature out:
+  remove the new files and the lines that name `venc_live` in `Makefile`,
+  `src/cv610_runtime.c`, `src/star6e_runtime.c`, `src/venc_api.c`, `tests/test_runner.c`,
+  `tools/build_webui.py` and `tbar-liveview` in `web/dashboard.html`.
+- **Browser side:** the page builds the MP4 for the browser's player with
+  jMuxer 2.1.4 (MIT, `web/jmuxer.min.js`, 13 KB gzip in the binary). The
+  binaries grow by 22 KB (CV610 219,696 to 241,452 bytes; Star6E 254,872
+  to 276,616). Maruko is not wired: its frame loop would take the same
+  hand-off as Star6E's, untested so far.
+- **Verified on hardware** (Hi3516CV610 + IMX335, 1920x1080 at 30 fps,
+  4000 kbit/s, Firefox 156 on Linux): dashboard links shown; H.265 plays at
+  30 fps with the stream whole (30.0 frames a second sent, none dropped by
+  the module), about 0.35 s behind the scene; JPEG 14 pictures a second at
+  quality 45, 20 a second at quality 30; with H.265 switched off in the
+  browser the page shows JPEG and says why. The encoder stayed at 30 fps,
+  and `/api/v1/snapshot.jpg` answered in 0.11 s beside either stream at its
+  configured quality.
+- **Verified on Star6E** (SSC338Q + IMX415, 1920x1080 at 60 fps, 4000
+  kbit/s): dashboard links shown; the H.265 stream read directly was whole
+  (601 frames in 10 s, first frame a keyframe with VPS/SPS/PPS, none
+  dropped by the module), and the page played it at 60 fps; JPEG about 8
+  pictures a second at any quality, which is the snapshot channel's own
+  rate (`snapshot.jpg` alone takes about 150 ms there); fallback to JPEG
+  with H.265 off in the browser; encoder stayed at 60 fps; `/api/v1/restart`
+  with a viewer closed its connection at once and the server was back in
+  1.8 s with the live view working. Not tried: Chrome, Edge, Safari,
+  Maruko.
+- Contract 0.48.0.
+
 ## [0.96.19] - 2026-12-11
 
 CV610 follow-ups to speaker playback.

@@ -27,6 +27,7 @@
 #include "star6e_recorder.h"
 #include "venc_httpd.h"
 #include "venc_jpeg.h"
+#include "venc_live.h"
 #include "venc_webui.h"
 #include "cJSON.h"
 
@@ -4308,6 +4309,9 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 	r |= venc_httpd_route("GET", "/api/v1/intra/status", handle_intra_status, NULL);
 	r |= venc_httpd_route("GET", "/api/v1/resilience/status",
 		handle_resilience_status, NULL);
+#endif
+#if HAVE_BACKEND_CV610 || HAVE_BACKEND_STAR6E
+	r |= venc_live_register();
 #endif
 	r |= venc_webui_register();
 	if (r != 0) {

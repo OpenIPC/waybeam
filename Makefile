@@ -113,6 +113,10 @@ CV610_SRC := src/backend_cv610.c src/cv610_runtime.c \
 	src/cv610_pq_bin_load.c \
 	src/cv610_jpeg.c \
 	src/cv610_pipeline.c src/cv610_validation.c
+# Live view in a browser (/liveview, /api/v1/liveview.*): include/venc_live.h.
+LIVE_SRC := src/venc_live.c src/venc_live_page.c
+CV610_SRC += $(LIVE_SRC)
+STAR6E_ONLY_SRC += $(LIVE_SRC)
 # Image-stabilization framing module (Star6E).  STAB=1 (default) compiles it
 # in; STAB=0 drops the source + the -DHAVE_FRAMING_STAB define, so the binary
 # carries no stabilization code and framing="stab" validate-rejects to off.
@@ -455,6 +459,8 @@ TEST_LIB_SRCS := \
 	src/maruko_scl_ports.c src/maruko_video.c \
 	src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_output.c \
 	src/star6e_video.c src/star6e_vpe_ports.c
+TEST_SRCS     += tests/test_venc_live.c
+TEST_LIB_SRCS += $(LIVE_SRC)
 
 # Every header the test oracles can reach, not a hand-picked list.  They build
 # as one compiler invocation each, so there are no .d files to drive this the

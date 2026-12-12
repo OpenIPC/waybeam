@@ -40,6 +40,7 @@ extern int test_debug_osd(void);
 extern int test_intra_refresh(void);
 extern int test_frame_gate(void);
 extern int test_venc_jpeg(void);
+extern int test_venc_live(void);
 extern int test_mdns_beacon(void);
 extern int test_framing_kalman(void);
 extern int test_framing_stab_accuracy(void);
@@ -157,6 +158,9 @@ int main(void)
 
 	printf("\n--- test_venc_jpeg ---\n");
 	failures += test_venc_jpeg();
+
+	printf("\n--- test_venc_live ---\n");
+	failures += test_venc_live();
 
 	printf("\n--- test_mdns_beacon ---\n");
 	failures += test_mdns_beacon();

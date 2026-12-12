@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.47.0`
+- `contract_version`: `0.48.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -94,6 +94,8 @@ present in the schema is live on the craft in front of them.
 | `record_active` | 409 | Action blocked while recording is in progress |
 | `not_implemented` | 501 | Apply callback not available for this field |
 | `internal_error` | 500 | Server-side failure |
+| `live_unavailable` | 503 | Live view asked for while the pipeline is not running |
+| `live_failed` | 500 | Live view could not take the connection over |
 
 ## Endpoints
 
@@ -110,8 +112,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.19",
-    "contract_version": "0.47.0",
+    "app_version": "0.96.20",
+    "contract_version": "0.48.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -986,6 +988,72 @@ honoured; quality maps to `ss_mpi_venc_set_jpeg_param(qfactor)`.
 
 ```bash
 curl -s http://<device-ip>/api/v1/snapshot.jpg -o frame.jpg
+```
+
+### Live view in a browser (`/liveview`, `/api/v1/liveview.*`) — CV610 and Star6E
+
+Live video for **one viewer** in a browser, without a player on the PC.
+Registered on CV610 and Star6E (`404` on Maruko). A new viewer replaces the
+one before it, on either stream.
+
+| Address | Answer |
+|---|---|
+| `GET /liveview` | The player page (HTML, gzip). `?mode=jpeg` starts on the JPEG stream; otherwise it plays H.265 and falls back to JPEG by itself when the browser cannot play H.265 or the video does not start in 4 s. `?fps=N` and `?q=Q` set the JPEG stream's rate and quality (defaults 15 and 45). |
+| `GET /liveview/jmuxer.min.js` | The page's muxer script (jMuxer 2.1.4, MIT), gzip. |
+| `GET /api/v1/liveview.h265` | The main stream's H.265 access units, endless, in the record format below. |
+| `GET /api/v1/liveview.mjpeg[?fps=N][&q=Q]` | `multipart/x-mixed-replace; boundary=frame`, one JPEG per part with its `Content-Length`. `fps` 1-30 (default 10), `q` 1-99 (default: `snapshot.quality`). Plays in a plain `<img>`. |
+| `GET /api/v1/liveview/status` | JSON envelope: `running`, `viewer`, `kind` (`"h265"`, `"mjpeg"` or `""`), `fps`, `quality`, `viewers` (count since start), `sent_frames`, `sent_bytes`, `dropped`, `rate_fps`, `rate_kbps`, `queued`. |
+
+The two streams are not JSON on success. Errors use the standard envelope:
+`503 live_unavailable` while the pipeline is not running, `500 live_failed`
+when the connection could not be handed to the stream's thread.
+
+**H.265 record format.** The body is a sequence of records, each a 12-byte
+header and a payload:
+
+| Bytes | Field |
+|---|---|
+| 0-3 | payload length, big-endian |
+| 4-7 | timestamp in ms, big-endian (monotonic, wraps) |
+| 8 | flags: bit 0 = keyframe |
+| 9 | type: `0` = one access unit (Annex B), `1` = info |
+| 10-11 | zero |
+
+The first record is an info record: `{"codec":"h265","width":W,"height":H,"fps":F}`.
+The stream then starts at a keyframe (one is requested when a viewer
+connects, at most every 500 ms) and every keyframe carries VPS, SPS and PPS.
+
+**What it costs.** Nothing while nobody watches. With a viewer the H.265
+stream copies each encoded frame into a queue of at most 64 frames / 3 MB;
+a viewer that falls behind loses the queue and resumes at the next keyframe,
+and one that takes nothing for 4 s is dropped. The encoder's loop never
+waits for it. The JPEG stream takes its pictures from the snapshot channel
+(so it needs `snapshot.enabled`, and it has no OSD), each at its own quality
+with the configured one put back after it; `/api/v1/snapshot.jpg` keeps
+working beside it.
+
+**Measured** with Firefox 156 on Linux:
+
+| | CV610 (Hi3516CV610 + IMX335) | Star6E (SSC338Q + IMX415) |
+|---|---|---|
+| Stream | 1920x1080, 30 fps, 4000 kbit/s | 1920x1080, 60 fps, 4000 kbit/s |
+| H.265 | 30 fps, none dropped by the camera; about 0.35 s behind the scene | 60 fps, none dropped by the camera |
+| JPEG | 14-15 a second at quality 45 (about 140 KB), up to 25 at quality 30; 0.15-0.2 s behind | about 8 a second at any quality |
+| Encoder with a viewer | stayed at 30 fps | stayed at 60 fps |
+
+The JPEG rate is the snapshot channel's: each picture starts and stops the
+channel (`snapshot.jpg` alone takes about 150 ms on Star6E). A browser that
+decodes H.265 in software may drop frames at 60 fps on a busy PC; the
+camera still sends them all.
+
+**Browsers.** The JPEG stream plays everywhere. H.265 needs a browser that
+decodes it through Media Source Extensions (Chrome and Edge with hardware
+decoding, Firefox 134+ on Windows and 137+ on Linux, Safari); only Firefox
+on Linux has been tried.
+
+```bash
+curl -s http://<device-ip>/api/v1/liveview/status
+curl -s "http://<device-ip>/api/v1/liveview.mjpeg?fps=5&q=40" -o stream.mjpeg --max-time 3
 ```
 
 ### `GET /` (Web Dashboard)
@@ -1944,6 +2012,7 @@ in Notes. As of `contract_version: 0.29.0`:
 | `/api/v1/record/status` | live counters | live counters | Both backends register a status callback against the live `Star6eTsRecorderState`; Maruko reflects daemon-config-driven recording (mirror/dual). **CV610 from 0.20.0** registers the same callback. |
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
+| `/liveview`, `/api/v1/liveview.h265`, `.mjpeg`, `/status` | yes | **404** | **CV610 and Star6E from 0.96.20.** Live video for one viewer in a browser; the dashboard shows its links only where `/api/v1/liveview/status` answers. |
 | `/api/v1/audio/play`, `/stop`, `/playback` | **404** | **404** | **CV610-only from 0.96.18**, and only with `audio.speaker=true`. Speaker playback of WAV and Ogg Opus clips, tones and an RTP Opus stream. |
 | `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,channel,bitrate,fps,gop` when on).  `/dual/idr` returns 200 when active, 404 when not. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
 | `/api/v1/dual/set` | yes | **501** | Star6E-only: the underlying `MI_VENC_*ChnAttr` write path binds to `i6_venc_chn`, but Maruko's venc library expects `i6c_venc_chn` (different layout). Maruko returns 501 until the call path is ported. |
@@ -1963,6 +2032,11 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`), programmed through `pipeline_common_roi_region`. `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **A negative `roi_qp` only ever raises QP (from 0.96.12).** The whole map is lifted by `|roi_qp|`: the innermost band is programmed at delta 0, the outer bands at `|roi_qp|` minus their taper, and a full-frame region at index 0 puts everything outside the bands at `+|roi_qp|` (so `roi_steps + 1` regions, at most 5). The centre is still `|roi_qp|` sharper than the edges, but CBR now pays for it by *lowering* the frame QP instead of raising it. Before 0.96.12 the delta was subtracted from the frame QP, CBR raised the base QP roughly 1:1 to compensate and pinned at the RC ceiling once `base_qp + |roi_qp|` passed it, and the target was missed by multiples: on CV610 (OS02K10 1080p100, `roiQp -20`) **25x** a 1000 kbps target with every frame at QP 51, and 1.4x / 5.8x / 12.0x with `max_qp` 45/40/35. With the lift the same bench held 98-100% of target at 1000, 4000, 10000 and 20000 kbps while the frame QP fell by 2-3 (45.5 -> 42.7 at 1000 kbps). `video0.max_qp` no longer interacts with `roi_qp` that way: a frame QP already at the ceiling only leaves the edges no room to get coarser. Since 0.80.0 a sustained overrun from any cause is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.48.0` (additive; from venc 0.96.20): live view in a browser on CV610
+  and Star6E.
+  `GET /liveview` (player page), `/api/v1/liveview.h265`,
+  `/api/v1/liveview.mjpeg` and `/api/v1/liveview/status`; error codes
+  `live_unavailable` (503) and `live_failed` (500). Maruko answers 404.
 - `0.47.0` (additive; from venc 0.96.18): speaker playback on CV610.
   `GET /api/v1/audio/play`, `/api/v1/audio/stop` and
   `/api/v1/audio/playback`, registered when `audio.speaker=true`; files are

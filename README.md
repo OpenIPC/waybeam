@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.19","backend":"star6e","contract_version":"0.47.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.20","backend":"star6e","contract_version":"0.48.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1759,6 +1759,21 @@ compatibility.
 The top telemetry bar shows version, backend type, live FPS
 (auto-refreshes every 2 s), recording status indicator, and an Export
 Config button to download the full configuration as JSON.
+
+### Live Video (CV610, Star6E)
+
+On CV610 and Star6E the status bar carries **LIVE H.265 / JPEG** links. Each opens
+`/liveview`, a page that plays the camera's video in the browser for one
+viewer at a time: the H.265 stream itself where the browser decodes it
+(about 0.35 s behind), or a stream of JPEG pictures that every browser
+shows (about 15 a second on CV610, 8 on Star6E). The H.265 choice falls back to JPEG by itself.
+The links are hidden on backends without it. Addresses, stream format and
+costs: `documentation/HTTP_API_CONTRACT.md`, "Live view in a browser".
+
+The page builds the MP4 for the browser's player with
+[jMuxer](https://github.com/samirkumardas/jmuxer) 2.1.4 (MIT), kept as
+`web/jmuxer.min.js` with its licence text and embedded in the binary
+(13 KB gzip).
 
 ## Inspiration & Credits
 

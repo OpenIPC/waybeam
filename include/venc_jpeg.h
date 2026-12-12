@@ -60,6 +60,11 @@ void venc_jpeg_shutdown(void);
 int venc_jpeg_capture(uint8_t **out_buf, size_t *out_len,
 	uint32_t timeout_ms);
 
+/* The same at `quality` (1..99) for this one picture; 0 = the configured
+ * quality.  For the live view's pictures, which a slow link needs smaller
+ * than a snapshot. */
+int venc_jpeg_capture_q(uint8_t **out_buf, size_t *out_len,
+	uint32_t timeout_ms, uint32_t quality);
 /* Free a buffer returned by venc_jpeg_capture(). */
 void venc_jpeg_free(uint8_t *buf);
 
