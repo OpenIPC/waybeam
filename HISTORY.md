@@ -1,5 +1,23 @@
 # History
 
+## [0.96.21] - 2026-12-12
+
+- **Star6E respawn no longer starts every thread at real-time priority on
+  CPU 0:** the encode loop runs on the main thread, pinned to CPU 0 at
+  `SCHED_FIFO` 50, and `main()` respawns from that thread after a reinit
+  (`/api/v1/restart`, SIGHUP, a restart-class setting). Policy and CPU
+  affinity both survive fork and exec, so the new process started all its
+  threads (HTTP, audio, ISP, AWB) at FIFO 50 pinned to CPU 0. The loop now
+  saves its original policy and CPU set and puts both back before it
+  returns, as CV610 does since 0.96.20.
+- **Star6E destination change:** while `outgoing.server` is being changed
+  the encode loop now sleeps 100 us between checks instead of yielding,
+  which at FIFO priority never lets the normal-priority HTTP thread finish.
+  Same change as CV610 in 0.96.20.
+- `VENC_RT_PRIO` on Star6E is parsed with `strtol`, so out-of-range values
+  clamp; the "RT priority not available" note goes to stderr.
+- No HTTP API or config change.
+
 ## [0.96.20] - 2026-12-11
 
 - **CV610 stream thread at real-time priority:** the loop that takes

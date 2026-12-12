@@ -644,12 +644,13 @@ void star6e_output_begin_frame(Star6eOutput *output)
 			__ATOMIC_ACQUIRE);
 		if (gen_before & 1u) {
 			/* Writer in progress.  apply_server() holds the odd
-			 * generation across socket()/setsockopt()/connect(),
-			 * so yield rather than burning the encode thread's
-			 * slice against the HTTP thread — this thread is
-			 * pinned to CPU 0 and can otherwise starve the writer
-			 * it is waiting on. */
-			sched_yield();
+			 * generation across socket()/setsockopt()/connect()
+			 * on the normal-priority HTTP thread.  Sleep rather
+			 * than yield: this thread runs SCHED_FIFO pinned to
+			 * CPU 0, and sched_yield() never hands the CPU to a
+			 * lower-priority thread, so the writer could not
+			 * finish while it shares that CPU. */
+			usleep(100);
 			continue;
 		}
 		b->socket_handle = output->socket_handle;
