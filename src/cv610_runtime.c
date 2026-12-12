@@ -171,6 +171,10 @@ typedef struct {
 	 * Star6E's discard_remaining.  Cleared per frame in
 	 * cv610_send_rtp_frame. */
 	int discard_rest;
+	/* Sending this frame's parity: a datagram it loses counts as
+	 * fec.parity_drops, not output_drops (the sidecar's transport_drops
+	 * and the frame's drops0 baseline, which count video only). */
+	int tx_parity;
 	/* The RTP access unit being sent, from cv610_rtp_frame_begin() to
 	 * cv610_rtp_frame_end().  Whole-frame output opens and closes it in one
 	 * call; video0.low_latency keeps it open across a frame's slices. */
@@ -1213,6 +1217,7 @@ static char *cv610_query_transport_status(void)
 			"\"fillPct\":%u,\"inPressure\":%s,"
 			"\"pressureDrops\":%u,\"transportDrops\":%llu,"
 			"\"packetsSent\":%llu,\"fecParityPkts\":%u,"
+			"\"fecParityDrops\":%u,"
 			"\"fecUnprotected\":%u,\"rtpPayload\":%u,"
 			"\"frameEndLatencyUs\":%u,\"frameEndLatencyMaxUs\":%u}}",
 			ts.name, (unsigned)ts.fill_pct,
@@ -1221,6 +1226,8 @@ static char *cv610_query_transport_status(void)
 			(unsigned long long)ts.transport_drops,
 			(unsigned long long)ts.packets_sent,
 			(unsigned)__atomic_load_n(&ctx->fec.parity_pkts,
+				__ATOMIC_RELAXED),
+			(unsigned)__atomic_load_n(&ctx->fec.parity_drops,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&ctx->fec.unprotected,
 				__ATOMIC_RELAXED),
@@ -1756,6 +1763,14 @@ static void cv610_transport_begin_frame(Cv610RunnerContext *ctx)
 	}
 }
 
+static void cv610_count_drop(Cv610RunnerContext *ctx)
+{
+	if (ctx->tx_parity)
+		__atomic_add_fetch(&ctx->fec.parity_drops, 1, __ATOMIC_RELAXED);
+	else
+		__atomic_add_fetch(&ctx->output_drops, 1, __ATOMIC_RELAXED);
+}
+
 static int cv610_output_write(const uint8_t *header, size_t header_len,
 	const uint8_t *payload1, size_t payload1_len,
 	const uint8_t *payload2, size_t payload2_len, void *opaque)
@@ -1774,7 +1789,7 @@ static int cv610_output_write(const uint8_t *header, size_t header_len,
 	 * snapshot provides none of the protection this comment used to claim.
 	 * See the seqlock note on transport_gen. */
 	if (ctx->discard_rest) {
-		__atomic_add_fetch(&ctx->output_drops, 1, __ATOMIC_RELAXED);
+		cv610_count_drop(ctx);
 		return 0;
 	}
 	/* With allowUnixEncoderStall the send blocks and never times out, so
@@ -1797,7 +1812,7 @@ static int cv610_output_write(const uint8_t *header, size_t header_len,
 			payload1_len, payload2, payload2_len, 0);
 	}
 	if (ret != 0) {
-		__atomic_add_fetch(&ctx->output_drops, 1, __ATOMIC_RELAXED);
+		cv610_count_drop(ctx);
 		/* A full queue (the bounded unix:// wait expired) drops the
 		 * rest of the frame, as documented and as Star6E does: one
 		 * timeout per frame, never one per packet.  The rest is
@@ -1982,14 +1997,17 @@ static void cv610_rtp_frame_end(Cv610RunnerContext *ctx, uint64_t pts)
 	/* Parity after the video, and none for a frame that lost a packet
 	 * (an EAGAIN drop or a hard failure): the queue is already full, and
 	 * the spec sends no parity for a frame the sender had to drop from,
-	 * as Star6E does.  Counted as it reaches the socket. */
+	 * as Star6E does.  Counted as it reaches the socket, or as
+	 * fec.parity_drops when it does not. */
 	if (ctx->txf.status == 0 && ctx->fec.count &&
 	    __atomic_load_n(&ctx->output_drops, __ATOMIC_RELAXED) ==
 	    ctx->txf.drops0) {
 		const uint64_t sent0 = __atomic_load_n(&ctx->packets_sent,
 			__ATOMIC_RELAXED);
 
+		ctx->tx_parity = 1;
 		venc_fec_emit(&ctx->fec, cv610_output_write, ctx);
+		ctx->tx_parity = 0;
 		__atomic_fetch_add(&ctx->fec.parity_pkts, (uint32_t)(
 			__atomic_load_n(&ctx->packets_sent, __ATOMIC_RELAXED) -
 			sent0), __ATOMIC_RELAXED);

@@ -527,6 +527,64 @@ static int test_star6e_output_fec_live(void)
 	return failures;
 }
 
+/* Parity the socket refuses is fec.parity_drops, never socket_drops or
+ * send_errors: those count video (the sidecar's transport_drops and the
+ * frame's fec_lost0 baseline).  A unix:// peer queue with room for exactly
+ * the frame's video refuses its parity. */
+static int test_star6e_output_fec_parity_drops(void)
+{
+	static uint8_t fill[1400];
+	uint8_t header[12] = { 0x80, 97, 0, 0, 0, 0, 0x10, 0, 0x12, 0x34, 0x56, 0x78 };
+	uint8_t payload[1400];
+	Star6eOutputSetup setup;
+	Star6eOutput output;
+	char name[64], uri[96];
+	int failures = 0, rx, flags, queued = 0;
+	const int video = 8;
+
+	snprintf(name, sizeof(name), "test_star6e_fec_pdrop_%ld", (long)getpid());
+	rx = create_unix_receiver(name);
+	CHECK("fec pdrop: receiver", rx >= 0);
+	snprintf(uri, sizeof(uri), "unix://%s", name);
+	CHECK("fec pdrop: prepare", star6e_output_prepare(&setup, uri, 0) == 0);
+	setup.fec = 1;
+	CHECK("fec pdrop: init", star6e_output_init(&output, &setup) == 0 &&
+		output.fec.arena);
+
+	/* Fill the peer queue, then free exactly `video` datagrams of the
+	 * size the frame sends: the video fits, its larger parity does not. */
+	memset(fill, 'F', sizeof(fill));
+	flags = fcntl(output.socket_handle, F_GETFL, 0);
+	(void)fcntl(output.socket_handle, F_SETFL, flags | O_NONBLOCK);
+	while (sendto(output.socket_handle, fill, 12 + sizeof(payload), 0,
+	    (const struct sockaddr *)&output.dst, output.dst_len) > 0)
+		queued++;
+	(void)fcntl(output.socket_handle, F_SETFL, flags);
+	CHECK("fec pdrop: queue holds more than the frame", queued > video);
+	for (int i = 0; i < video; i++)
+		(void)recv(rx, fill, sizeof(fill), 0);
+
+	memset(payload, 'V', sizeof(payload));
+	star6e_output_begin_frame(&output);
+	for (int i = 0; i < video; i++) {
+		header[1] = (uint8_t)(97 | (i == video - 1 ? 0x80 : 0));
+		header[3] = (uint8_t)i;
+		(void)star6e_output_send_rtp_parts(&output, header, 12, payload, 3,
+			payload + 3, sizeof(payload) - 3);
+	}
+	(void)star6e_output_end_frame(&output);
+
+	CHECK("fec pdrop: the video went out, uncounted as lost",
+		output.socket_drops == 0 && output.send_errors == 0);
+	CHECK("fec pdrop: refused parity is fec.parity_drops",
+		output.fec.parity_drops > 0 && output.fec.parity_pkts == 0);
+	CHECK("fec pdrop: not unprotected (parity was built)",
+		output.fec.unprotected == 0);
+	star6e_output_teardown(&output);
+	close(rx);
+	return failures;
+}
+
 static int test_star6e_output_unix_send_rtp(void)
 {
 	Star6eOutputSetup setup;
@@ -2355,6 +2413,7 @@ int test_star6e_output(void)
 	failures += test_star6e_output_udp_send_rtp();
 	failures += test_star6e_output_fec();
 	failures += test_star6e_output_fec_live();
+	failures += test_star6e_output_fec_parity_drops();
 	failures += test_star6e_output_unix_send_rtp();
 	failures += test_star6e_output_send_frame_rtp_dispatch();
 	failures += test_star6e_output_empty_server_prepare();

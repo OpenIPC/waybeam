@@ -1784,6 +1784,7 @@ static char *query_transport_status(void)
 			"\"transportDrops\":%u,"
 			"\"packetsSent\":%u,"
 			"\"fecParityPkts\":%u,"
+			"\"fecParityDrops\":%u,"
 			"\"fecUnprotected\":%u,"
 			"\"rtpPayload\":%u,"
 			"\"badAuDrops\":%llu}}",
@@ -1796,6 +1797,8 @@ static char *query_transport_status(void)
 			(unsigned)__atomic_load_n(&ps->output.socket_writes,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&ps->output.fec.parity_pkts,
+				__ATOMIC_RELAXED),
+			(unsigned)__atomic_load_n(&ps->output.fec.parity_drops,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&ps->output.fec.unprotected,
 				__ATOMIC_RELAXED),

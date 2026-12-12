@@ -1,5 +1,24 @@
 # History
 
+## [0.96.24] - 2026-12-12
+
+- **RS parity drops no longer count as video drops (Star6E, Maruko,
+  CV610).** With `outgoing.fec` on, a parity datagram the socket refused
+  (`EAGAIN`/`ENOBUFS`, a send error, or the frame's flush budget running
+  out during parity) was counted in the video loss counters:
+  `socket_drops` / `output_drops`, which reach `transportDrops` and the RTP
+  sidecar's `transport_drops`, and on Star6E and Maruko `send_errors` too.
+  A ground reading `transport_drops` could not tell lost parity from lost
+  video, and on a congested `unix://` link up to a frame's worth of parity
+  per frame landed there. Each backend now marks its parity send, and a
+  loss during it goes to a new `fec.parity_drops`.
+- `GET /api/v1/transport/status` on `udp://` and `unix://` gains
+  `fecParityDrops` on every backend (contract 0.48.0, additive;
+  `transportDrops` now counts video only).
+- Host tests for Star6E and Maruko fill a `unix://` peer queue to leave
+  room for exactly one frame's video, and check its parity lands in
+  `fec.parity_drops` with the video counters at 0. Both fail on 0.96.23.
+
 ## [0.96.23] - 2026-12-12
 
 - **frame-shm keyframe flag for a single-NAL keyframe (Star6E, Maruko):**

@@ -1559,6 +1559,7 @@ static char *maruko_query_transport_status(void)
 			"\"transportDrops\":%u,"
 			"\"packetsSent\":%u,"
 			"\"fecParityPkts\":%u,"
+			"\"fecParityDrops\":%u,"
 			"\"fecUnprotected\":%u,"
 			"\"rtpPayload\":%u,"
 			"\"badAuDrops\":%llu}}",
@@ -1571,6 +1572,8 @@ static char *maruko_query_transport_status(void)
 			(unsigned)__atomic_load_n(&backend->output.socket_writes,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&backend->output.fec.parity_pkts,
+				__ATOMIC_RELAXED),
+			(unsigned)__atomic_load_n(&backend->output.fec.parity_drops,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&backend->output.fec.unprotected,
 				__ATOMIC_RELAXED),

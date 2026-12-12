@@ -56,6 +56,7 @@ typedef struct {
 	uint32_t flush_budget_us;
 	int discard_remaining;
 	int discard_as_error;
+	int parity; /* sending parity: losses count as fec.parity_drops */
 } MarukoOutputBatch;
 
 /** Maruko output module — manages socket/SHM lifecycle and destination. */

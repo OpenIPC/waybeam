@@ -217,6 +217,23 @@ static void star6e_output_abort_oversize(Star6eOutput *output)
 			VENC_FRAME_META_SIZE));
 }
 
+/* Datagrams lost to congestion (socket_drops) or a real error
+ * (send_errors), or parity lost either way: parity has its own counter, so
+ * socket_drops (the sidecar's transport_drops) and the frame's fec_lost0
+ * baseline count video only. */
+static void star6e_count_lost(Star6eOutput *output, uint32_t packets,
+	int as_error)
+{
+	if (output->batch.parity)
+		__atomic_fetch_add(&output->fec.parity_drops, packets,
+			__ATOMIC_RELAXED);
+	else if (as_error)
+		output->send_errors += packets;
+	else
+		__atomic_fetch_add(&output->socket_drops, packets,
+			__ATOMIC_RELAXED);
+}
+
 /* Classify a failed send.  Congestion — the peer's datagram queue stayed
  * full for the whole SO_SNDTIMEO window, or the device queue is full — is a
  * transport drop, not a fault, and the EAGAIN case also calibrates the
@@ -225,13 +242,12 @@ static void star6e_output_abort_oversize(Star6eOutput *output)
 static void star6e_account_send_failure(Star6eOutput *output, int fd,
 	uint32_t packets)
 {
-	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+	const int congested = errno == EAGAIN || errno == EWOULDBLOCK ||
+		errno == ENOBUFS;
+
+	if (congested)
 		output_socket_note_saturation(fd, &output->send_queue);
-		__atomic_fetch_add(&output->socket_drops, packets,
-			__ATOMIC_RELAXED);
-	} else {
-		output->send_errors += packets;
-	}
+	star6e_count_lost(output, packets, !congested);
 }
 
 static int resolve_shared_audio_target(const Star6eAudioOutput *audio_output,
@@ -497,11 +513,8 @@ static int star6e_batch_flush(Star6eOutput *output)
 	if (b->count == 0)
 		return 0;
 	if (b->discard_remaining) {
-		if (b->discard_as_error)
-			output->send_errors += (uint32_t)b->count;
-		else
-			__atomic_fetch_add(&output->socket_drops,
-				(uint32_t)b->count, __ATOMIC_RELAXED);
+		star6e_count_lost(output, (uint32_t)b->count,
+			b->discard_as_error);
 		b->count = 0;
 		return 0;
 	}
@@ -511,7 +524,7 @@ static int star6e_batch_flush(Star6eOutput *output)
 	 * begin_frame and here. */
 	fd = b->socket_handle;
 	if (fd < 0) {
-		output->send_errors += (uint32_t)b->count;
+		star6e_count_lost(output, (uint32_t)b->count, 1);
 		b->discard_remaining = 1;
 		b->discard_as_error = 1;
 		b->count = 0;
@@ -550,9 +563,8 @@ static int star6e_batch_flush(Star6eOutput *output)
 				}
 				if (wb_monotonic_us() < deadline)
 					continue;
-				__atomic_fetch_add(&output->socket_drops,
-					(uint32_t)(b->count - sent_total),
-					__ATOMIC_RELAXED);
+				star6e_count_lost(output,
+					(uint32_t)(b->count - sent_total), 0);
 				b->discard_remaining = 1;
 				break;
 			}
@@ -562,16 +574,15 @@ static int star6e_batch_flush(Star6eOutput *output)
 				 * no sleep, so retrying here would spin the
 				 * encode thread for the whole budget.  Count
 				 * as congestion and move on. */
-				__atomic_fetch_add(&output->socket_drops,
-					(uint32_t)(b->count - sent_total),
-					__ATOMIC_RELAXED);
+				star6e_count_lost(output,
+					(uint32_t)(b->count - sent_total), 0);
 				b->discard_remaining = 1;
 				break;
 			}
 			/* Permanent error on the next unsent message:
 			 * account remaining as drops and bail. */
-			output->send_errors +=
-				(uint32_t)(b->count - sent_total);
+			star6e_count_lost(output,
+				(uint32_t)(b->count - sent_total), 1);
 			b->discard_remaining = 1;
 			b->discard_as_error = 1;
 			break;
@@ -579,8 +590,8 @@ static int star6e_batch_flush(Star6eOutput *output)
 		if (n == 0) {
 			/* Defensive: sendmmsg returning 0 should not happen,
 			 * but treat as permanent to avoid a spin. */
-			output->send_errors +=
-				(uint32_t)(b->count - sent_total);
+			star6e_count_lost(output,
+				(uint32_t)(b->count - sent_total), 1);
 			b->discard_remaining = 1;
 			b->discard_as_error = 1;
 			break;
@@ -595,9 +606,8 @@ static int star6e_batch_flush(Star6eOutput *output)
 				continue;
 			}
 			if (wb_monotonic_us() >= deadline) {
-				__atomic_fetch_add(&output->socket_drops,
-					(uint32_t)(b->count - sent_total),
-					__ATOMIC_RELAXED);
+				star6e_count_lost(output,
+					(uint32_t)(b->count - sent_total), 0);
 				b->discard_remaining = 1;
 				break;
 			}
@@ -698,7 +708,8 @@ int star6e_output_end_frame(Star6eOutput *output)
 	 * parity once the frame's budget is spent or the socket gave up; the
 	 * frame counts as unprotected only if its video all went out, since a
 	 * refused packet is already a transport drop.  fec.count is 0 unless
-	 * fec.frame latched on.  Parity is counted as it reaches the socket. */
+	 * fec.frame latched on.  Parity is counted as it reaches the socket,
+	 * and a parity datagram that does not as fec.parity_drops. */
 	sent = star6e_batch_flush(output);
 	if (output->fec.count && output->batch.discard_remaining) {
 		if (star6e_output_lost(output) == output->fec_lost0)
@@ -708,8 +719,10 @@ int star6e_output_end_frame(Star6eOutput *output)
 		const uint32_t w0 = __atomic_load_n(&output->socket_writes,
 			__ATOMIC_RELAXED);
 
+		output->batch.parity = 1;
 		venc_fec_emit(&output->fec, star6e_fec_write, output);
 		sent += star6e_batch_flush(output);
+		output->batch.parity = 0;
 		__atomic_fetch_add(&output->fec.parity_pkts,
 			__atomic_load_n(&output->socket_writes, __ATOMIC_RELAXED) - w0,
 			__ATOMIC_RELAXED);
@@ -743,22 +756,14 @@ static int star6e_batch_enqueue(Star6eOutput *output,
 	if (scratch_len > STAR6E_OUTPUT_BATCH_SLOT_SCRATCH)
 		return -1;
 	if (b->discard_remaining) {
-		if (b->discard_as_error)
-			output->send_errors++;
-		else
-			__atomic_fetch_add(&output->socket_drops, 1,
-				__ATOMIC_RELAXED);
+		star6e_count_lost(output, 1, b->discard_as_error);
 		return 0;
 	}
 
 	if (b->count >= STAR6E_OUTPUT_BATCH_MAX) {
 		star6e_batch_flush(output);
 		if (b->discard_remaining) {
-			if (b->discard_as_error)
-				output->send_errors++;
-			else
-				__atomic_fetch_add(&output->socket_drops, 1,
-					__ATOMIC_RELAXED);
+			star6e_count_lost(output, 1, b->discard_as_error);
 			return 0;
 		}
 	}

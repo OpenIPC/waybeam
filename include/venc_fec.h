@@ -18,7 +18,7 @@
 #define VENC_FEC_HDR 6
 
 /* Producer thread only, except `on` (venc_fec_set, latched into `frame` at
- * begin_frame) and the two counters (atomic relaxed, read by the API). */
+ * begin_frame) and the three counters (atomic relaxed, read by the API). */
 typedef struct {
 	int on;
 	int frame;      /* this frame: 0 off, 1 capturing, 2 capture ended */
@@ -28,6 +28,7 @@ typedef struct {
 	RtpPacketizerState rtp;
 	int64_t credit; /* parity bytes owed, x VENC_FEC_PARITY_DIV */
 	uint32_t parity_pkts; /* counted by the backend as parity reaches the socket */
+	uint32_t parity_drops; /* parity the socket refused, never in video drops */
 	uint32_t unprotected;
 } VencFec;
 
