@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
 #include <unistd.h>
 
 /* Intrusive singly-linked FIFO of heap buffers.  A linked list rather than a
@@ -105,6 +106,21 @@ static void *writer_thread(void *opaque)
 	return NULL;
 }
 
+/* Recording threads run at normal priority, whoever starts them.  A new
+ * thread inherits its creator's policy, and a recording started over HTTP
+ * is started from the encode loop, which runs at SCHED_FIFO on Star6E and
+ * CV610: an inherited FIFO writer at the loop's own priority would not be
+ * preempted by it, so mux and disk work could delay frame delivery.  A
+ * recording started at boot already ran at normal priority. */
+static void attr_normal_priority(pthread_attr_t *attr)
+{
+	struct sched_param sp = { .sched_priority = 0 };
+
+	(void)pthread_attr_setinheritsched(attr, PTHREAD_EXPLICIT_SCHED);
+	(void)pthread_attr_setschedpolicy(attr, SCHED_OTHER);
+	(void)pthread_attr_setschedparam(attr, &sp);
+}
+
 int venc_rec_writer_start(VencRecWriter **out, VencRecSinkFn sink, void *ctx)
 {
 	VencRecWriter *w;
@@ -149,6 +165,7 @@ int venc_rec_writer_start(VencRecWriter **out, VencRecSinkFn sink, void *ctx)
 		return -EIO;
 	}
 	(void)pthread_attr_setstacksize(&attr, VENC_REC_WRITER_STACK_BYTES);
+	attr_normal_priority(&attr);
 	if (pthread_create(&w->thread, &attr, writer_thread, w) != 0) {
 		fprintf(stderr, "[rec_writer] thread create failed: %s\n",
 			strerror(errno));
@@ -361,6 +378,7 @@ void venc_rec_writer_stop_bounded_async(VencRecWriter *w, unsigned grace_ms,
 	if (pthread_attr_init(&rattr) == 0) {
 		(void)pthread_attr_setdetachstate(&rattr,
 			PTHREAD_CREATE_DETACHED);
+		attr_normal_priority(&rattr);
 		if (pthread_create(&reaper, &rattr, reaper_thread, w) == 0) {
 			pthread_attr_destroy(&rattr);
 			return;
