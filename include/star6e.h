@@ -403,6 +403,7 @@ typedef struct {
 	MI_U32 u32MaxPSize;
 	MI_U32 u32MinStillPercent;
 	MI_U32 u32MaxStillQp;
+	MI_U32 u32MotionSensitivity;
 } MI_VENC_ParamH264Avbr_t;
 
 typedef struct {
@@ -436,6 +437,7 @@ typedef struct {
 	MI_U32 u32MaxPSize;
 	MI_U32 u32MinStillPercent;
 	MI_U32 u32MaxStillQp;
+	MI_U32 u32MotionSensitivity;
 } MI_VENC_ParamH265Avbr_t;
 
 typedef struct {
@@ -458,6 +460,18 @@ typedef struct {
 	};
 	void *pRcParam;
 } MI_VENC_RcParam_t;
+
+/* Sizes the shipped MI libraries copy, read from their disassembly (see
+ * documentation/MI_STRUCT_SIZES.md).  A struct smaller than the copy lets
+ * the library read or write past it on our stack. */
+#if __SIZEOF_POINTER__ == 4
+/* MI_VENC_Get/SetRcParam: 56 bytes, Star6E and Maruko. */
+_Static_assert(sizeof(MI_VENC_RcParam_t) == 56, "MI_VENC_RcParam_t != 56");
+#endif
+#ifndef PLATFORM_MARUKO
+/* MI_VIF_SetDevAttr: 52 bytes, Star6E. */
+_Static_assert(sizeof(MI_VIF_DevAttr_t) == 52, "MI_VIF_DevAttr_t != 52");
+#endif
 
 /* Intra refresh (GDR-style rolling stripe) — identical layout on star6e and
  * maruko (mi_venc_datatype.h:992 for both).  Only the function arity differs
