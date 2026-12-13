@@ -37,7 +37,8 @@ MPI wrappers encode the struct size in the ioctl number, which matches them
 
 ```sh
 LIB=libs/star6e/libmi_venc.so SYM=MI_VENC_GetRcParam
-read a s < <(arm-linux-gnueabihf-objdump -T $LIB | awk -v S=$SYM '$NF==S{print $1,$5}')
+set -- $(arm-linux-gnueabihf-objdump -T $LIB | awk -v S=$SYM '$NF==S{print $1,$5}')
+a=$1 s=$2
 arm-linux-gnueabihf-objdump -d --no-show-raw-insn \
     --start-address=0x$a --stop-address=$(printf '0x%x' $((0x$a+0x$s))) $LIB
 ```
