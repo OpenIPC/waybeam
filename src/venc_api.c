@@ -3689,6 +3689,8 @@ static int handle_record_status(int fd, const HttpRequest *req, void *ctx)
 static struct {
 	int active;
 	int channel;
+	int is_stream;      /* dual-stream: nothing records from ch1, so it may sleep */
+	int awake;          /* ch1 takes pictures; cleared by dual/set?awake=0 */
 	uint32_t bitrate;   /* current kbps (may differ from config after adaptive) */
 	uint32_t fps;
 	uint32_t gop;
@@ -3702,10 +3704,12 @@ static struct {
 static pthread_mutex_t g_dual_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void venc_api_dual_register(int channel, uint32_t bitrate, uint32_t fps,
-	uint32_t gop)
+	uint32_t gop, int is_stream)
 {
 	pthread_mutex_lock(&g_dual_mutex);
 	g_dual.channel = channel;
+	g_dual.is_stream = is_stream ? 1 : 0;
+	g_dual.awake = 1;  /* the backends start ch1 receiving */
 	g_dual.bitrate = bitrate;
 	g_dual.fps = fps;
 	g_dual.gop = gop;
@@ -3723,7 +3727,7 @@ void venc_api_dual_unregister(void)
 static int handle_dual_status(int fd, const HttpRequest *req, void *ctx)
 {
 	char buf[512];
-	int active, ch;
+	int active, ch, awake;
 	uint32_t br, fps, gop;
 
 	(void)req; (void)ctx;
@@ -3731,6 +3735,7 @@ static int handle_dual_status(int fd, const HttpRequest *req, void *ctx)
 	pthread_mutex_lock(&g_dual_mutex);
 	active = g_dual.active;
 	ch = (int)g_dual.channel;
+	awake = g_dual.awake;
 	br = g_dual.bitrate;
 	fps = g_dual.fps;
 	gop = g_dual.gop;
@@ -3743,12 +3748,13 @@ static int handle_dual_status(int fd, const HttpRequest *req, void *ctx)
 	snprintf(buf, sizeof(buf),
 		"{\"ok\":true,\"data\":{"
 		"\"active\":true,"
+		"\"awake\":%s,"
 		"\"channel\":%d,"
 		"\"bitrate\":%u,"
 		"\"fps\":%u,"
 		"\"gop\":%u"
 		"}}",
-		ch, br, fps, gop);
+		awake ? "true" : "false", ch, br, fps, gop);
 	return httpd_send_json(fd, 200, buf);
 }
 
@@ -3823,6 +3829,26 @@ static int dual_apply_gop(uint32_t gop_frames)
 	g_dual.gop = gop_frames;
 	return 0;
 }
+
+/* Sleep stops ch1 taking pictures but keeps its VPE bind: the soft pause
+ * the JPEG channel idles in between captures (star6e_jpeg.c) and that
+ * pipeline teardown relies on not deadlocking while bound.  Wake is
+ * StartRecvPic, which on SigmaStar emits an IDR by itself: the keyframe a
+ * viewer joining ch1 needs.  Neither rebinds, so ch0 stays the channel
+ * bound last (star6e_runtime_start_dual). */
+static int dual_apply_awake(int awake)
+{
+	int ret;
+
+	if (awake == g_dual.awake)
+		return 0;
+	ret = awake ? MI_VENC_StartRecvPic(g_dual.channel)
+		: MI_VENC_StopRecvPic(g_dual.channel);
+	if (ret != 0)
+		return -1;
+	g_dual.awake = awake;
+	return 0;
+}
 #endif /* HAVE_BACKEND_STAR6E */
 
 static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
@@ -3853,10 +3879,37 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 	if (!*req->query) {
 		pthread_mutex_unlock(&g_dual_mutex);
 		return httpd_send_error(fd, 400, "missing_param",
-			"Usage: /api/v1/dual/set?bitrate=N or ?gop=N");
+			"Usage: /api/v1/dual/set?bitrate=N, ?gop=N or ?awake=0|1");
 	}
 
 	q = req->query;
+
+	if (strncmp(q, "awake=", 6) == 0) {
+		int awake = q[6] - '0';
+		if ((awake != 0 && awake != 1) ||
+		    (q[7] != '\0' && q[7] != '&')) {
+			pthread_mutex_unlock(&g_dual_mutex);
+			return httpd_send_error(fd, 400, "invalid_value",
+				"awake must be 0 or 1");
+		}
+		/* In dual mode ch1 is the recorder: sleeping it would stop
+		 * the SD file with nothing in the record status saying so. */
+		if (!g_dual.is_stream) {
+			pthread_mutex_unlock(&g_dual_mutex);
+			return httpd_send_error(fd, 409, "not_dual_stream",
+				"awake needs record.mode=dual-stream");
+		}
+		ret = dual_apply_awake(awake);
+		pthread_mutex_unlock(&g_dual_mutex);
+		if (ret != 0)
+			return httpd_send_error(fd, 500, "apply_failed",
+				awake ? "MI_VENC_StartRecvPic failed"
+				      : "MI_VENC_StopRecvPic failed");
+		snprintf(buf, sizeof(buf),
+			"{\"ok\":true,\"data\":{\"field\":\"awake\",\"value\":%s}}",
+			awake ? "true" : "false");
+		return httpd_send_json(fd, 200, buf);
+	}
 
 	if (strncmp(q, "bitrate=", 8) == 0) {
 		char *end;
@@ -3903,7 +3956,7 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 
 	pthread_mutex_unlock(&g_dual_mutex);
 	return httpd_send_error(fd, 400, "unknown_param",
-		"Supported: bitrate, gop");
+		"Supported: bitrate, gop, awake");
 #endif /* HAVE_BACKEND_STAR6E */
 }
 

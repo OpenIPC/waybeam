@@ -7,7 +7,7 @@
  * and fails if they drift.  0.73.0 shipped with the document on 0.22.0 and the
  * code still answering 0.21.0, so every craft advertised a contract it was not
  * serving. */
-#define VENC_CONTRACT_VERSION "0.48.0"
+#define VENC_CONTRACT_VERSION "0.49.0"
 #include "venc_config.h"
 
 #ifdef __cplusplus
@@ -182,10 +182,11 @@ void venc_api_get_record_dir(char *buf, size_t buf_size);
 
 /* Dual VENC channel API -- live controls for ch1 (dual-stream mode).
  * Call venc_api_dual_register() after pipeline_start_dual() to enable
- * the dual endpoints.  Call venc_api_dual_unregister() on
- * pipeline stop to disable them. */
+ * the dual endpoints, with ch1 receiving; is_stream is 1 for dual-stream
+ * (ch1 may then be put to sleep), 0 for dual (ch1 records).  Call
+ * venc_api_dual_unregister() on pipeline stop to disable them. */
 void venc_api_dual_register(int channel, uint32_t bitrate, uint32_t fps,
-	uint32_t gop);
+	uint32_t gop, int is_stream);
 void venc_api_dual_unregister(void);
 
 /* Sensor info — set by backend after sensor_select() to expose via /api/v1/modes. */

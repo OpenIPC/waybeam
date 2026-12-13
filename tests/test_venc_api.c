@@ -3018,6 +3018,47 @@ static int test_snapshot_routes(void)
 	return failures;
 }
 
+/* /api/v1/dual/status reports whether ch1 is awake, and a registration
+ * starts it awake (the backends start ch1 receiving).  The host build has
+ * no SigmaStar backend, so dual/set stays 501 here; the sleep/wake apply
+ * itself is Star6E-only and verified on hardware. */
+static int test_dual_awake_contract(void)
+{
+	int failures = 0;
+	VencConfig cfg;
+	VencApplyCallbacks cb;
+	int status = 0;
+	char response[1024];
+
+	venc_config_defaults(&cfg);
+	memset(&cb, 0, sizeof(cb));
+
+	venc_api_dual_register(1, 4000, 30, 30, 1);
+	CHECK("dual status handled",
+		apply_query_http_path(&cfg, "star6e", &cb,
+			"/api/v1/dual/status", "", &status, response,
+			sizeof(response)) == 0);
+	CHECK("dual status 200", status == 200);
+	CHECK("dual registered awake",
+		strstr(response, "\"awake\":true") != NULL);
+
+	CHECK("dual awake set handled",
+		apply_query_http_path(&cfg, "star6e", &cb,
+			"/api/v1/dual/set", "awake=0", &status, response,
+			sizeof(response)) == 0);
+	CHECK("dual awake set 501 without backend", status == 501);
+
+	venc_api_dual_unregister();
+	CHECK("dual status after unregister handled",
+		apply_query_http_path(&cfg, "star6e", &cb,
+			"/api/v1/dual/status", "", &status, response,
+			sizeof(response)) == 0);
+	CHECK("dual inactive after unregister",
+		strstr(response, "\"active\":false") != NULL &&
+		strstr(response, "awake") == NULL);
+	return failures;
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int test_venc_api(void)
@@ -3031,6 +3072,7 @@ int test_venc_api(void)
 	failures += test_outgoing_fec_live();
 	failures += test_audio_port_zero_needs_socket();
 	failures += test_cv610_restart_only_mutability();
+	failures += test_dual_awake_contract();
 	failures += test_multi_set_live_success();
 	failures += test_detect_model_path_live_reload();
 	failures += test_detect_model_path_no_callback();

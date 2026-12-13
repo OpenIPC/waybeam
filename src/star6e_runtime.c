@@ -1182,7 +1182,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 			dual_rec_thread_start(ps->dual);
 			venc_api_dual_register(ps->dual->channel,
 				ps->dual->bitrate, ps->dual->fps,
-				ps->dual->gop);
+				ps->dual->gop, ps->dual->is_dual_stream);
 		}
 	}
 

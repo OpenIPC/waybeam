@@ -377,7 +377,16 @@ wget -q -O- "http://<device>:<port>/api/v1/dual/set?gop=1.0"
 
 # Request IDR on ch1
 wget -q -O- "http://<device>:<port>/api/v1/dual/idr"
+
+# Put ch1 to sleep / wake it (dual-stream only, Star6E)
+wget -q -O- "http://<device>:<port>/api/v1/dual/set?awake=0"
+wget -q -O- "http://<device>:<port>/api/v1/dual/set?awake=1"
 ```
+
+A sleeping ch1 takes no pictures, so it costs no encoder time and sends
+nothing; waking it produces an IDR. This is meant for a ch1 that feeds an
+occasional viewer: the viewer wakes it when someone watches and puts it to
+sleep afterwards. ch1 starts awake on every pipeline start.
 
 All endpoints return 404 when dual VENC is not active. See
 `documentation/HTTP_API_CONTRACT.md` for the full specification.

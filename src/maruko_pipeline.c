@@ -3383,7 +3383,8 @@ int maruko_pipeline_start_dual(MarukoBackendContext *ctx,
 	if (have_attr)
 		pthread_attr_destroy(&thr_attr);
 	ctx->dual = d;
-	venc_api_dual_register(d->channel, d->bitrate, d->fps, d->gop);
+	venc_api_dual_register(d->channel, d->bitrate, d->fps, d->gop,
+		d->is_dual_stream);
 	return 0;
 }
 

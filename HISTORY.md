@@ -1,5 +1,24 @@
 # History
 
+## [0.96.32] - 2026-12-13
+
+- **Star6E: the `dual-stream` ch1 can sleep.** `GET
+  /api/v1/dual/set?awake=0` stops ch1 taking pictures
+  (`MI_VENC_StopRecvPic`) and keeps its VPE bind, the soft pause the JPEG
+  channel already idles in between captures; `awake=1` resumes it, and the
+  SDK emits an IDR on that resume, so a receiver joining ch1 gets a keyframe
+  without asking for one. A sleeping ch1 costs no encoder time and sends
+  nothing. Meant for a ch1 that feeds an occasional viewer (a live view
+  program beside venc wakes it while someone watches).
+  - `GET /api/v1/dual/status` gains `awake`.
+  - Runtime state only: never saved, and every pipeline start brings ch1
+    back awake, so nothing changes for a setup that does not call it.
+  - Refused with `409` in `dual` mode, where ch1 is the recorder.
+  - Neither call rebinds, so the live channel stays the one bound last on
+    the VPE port (the lower encoder delay, 0.96.28).
+  - Maruko keeps `dual/set` at 501; its port follows hardware validation.
+- Contract 0.49.0 (additive). No config change.
+
 ## [0.96.31] - 2026-12-13
 
 - **Star6E: the cold-VIF respawn option is gone (no behaviour change).** A
