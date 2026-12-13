@@ -1,5 +1,17 @@
 # History
 
+## [0.96.31] - 2026-12-13
+
+- **Star6E: the cold-VIF respawn option is gone (no behaviour change).** A
+  respawn after a `video0.size` change, or after a failed in-process
+  rebuild, asked the fd-scrub to also close the inherited `/dev/mi_vif` and
+  `/dev/mi_vpe`. Since 0.96.30 Star6E closes every MI fd itself at the end
+  of teardown, before the respawn fork, so there was nothing left to close.
+  Removed `venc_respawn_set_cold_vif()`, the size-change detection and its
+  `started_base_w/h` snapshot, and the cold-init branch of the respawn
+  fd-scrub. Maruko never used it.
+- No HTTP API or config change.
+
 ## [0.96.30] - 2026-12-13
 
 - **Star6E: a restart no longer comes up with no video now and then.** The

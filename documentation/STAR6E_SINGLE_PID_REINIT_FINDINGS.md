@@ -71,7 +71,7 @@ since then also forces one respawn, and the respawned process starts a new
 baseline.
 
 Two guards cover a rebuild that goes wrong:
-- **No frame within 3 s of the rebuilt pipeline starting:** a cold-VIF respawn. Verified by forcing the bad
+- **No frame within 3 s of the rebuilt pipeline starting:** a respawn. Verified by forcing the bad
   `multiDevMap` into one rebuild: the rebuild took 4955 ms, the respawn
   followed, and it streamed.
 - **Stop plus start not done in 10 s:** a deadline thread reboots
