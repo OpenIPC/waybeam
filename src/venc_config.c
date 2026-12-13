@@ -1713,11 +1713,23 @@ static int key_in(const char *path, const char *const *list)
 	return 0;
 }
 
-/* 1 = path may differ.  Records the first offender. */
+/* Some entry of list is path itself or one of its children. */
+static int key_covers(const char *path, const char *const *list)
+{
+	for (; list && *list; list++)
+		if (key_under(*list, path))
+			return 1;
+	return 0;
+}
+
+/* 1 = path may differ.  A path is denied when it is under a deny entry or
+ * holds one ("record" differing as a whole would hide "record.mode", e.g.
+ * when one side's object could not be built).  Records the first offender. */
 static int change_allowed(const char *path, const char *const *allow,
 	const char *const *deny, char *bad, size_t bad_len)
 {
-	if (key_in(path, allow) && !key_in(path, deny))
+	if (key_in(path, allow) && !key_in(path, deny) &&
+	    !key_covers(path, deny))
 		return 1;
 	if (bad && bad_len)
 		snprintf(bad, bad_len, "%s", path);

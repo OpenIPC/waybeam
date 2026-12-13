@@ -33,6 +33,7 @@ typedef struct {
 	 * fpsNum and the bitrate budget must be compensated (see
 	 * rc_compensate_kbps). */
 	volatile uint32_t delivered_fps;
+	int fps_raise_refused;     /* SetFps refused once: bind-only after */
 	uint32_t frame_width;
 	uint32_t frame_height;
 	Star6ePipelineState *pipeline;
@@ -571,20 +572,18 @@ static int program_sensor_fps(uint32_t fps)
  * SetFps and need a full reset to recover), and once refused, bind-only
  * from then on: the bind alone is what delivered before.  Returns the
  * sensor rate before the call, for a rollback (0 = untouched). */
-static int g_fps_raise_refused;
-
 static uint32_t raise_sensor_fps(uint32_t fps)
 {
 	Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
 	uint32_t prev;
 
-	if (!ps || g_fps_raise_refused || ps->sensor.fps_fallback ||
-	    ps->sensor.fps == 0 ||
+	if (!ps || g_star6e_control_ctx.fps_raise_refused ||
+	    ps->sensor.fps_fallback || ps->sensor.fps == 0 ||
 	    fps <= ps->sensor.fps)
 		return 0;
 	prev = ps->sensor.fps;
 	if (program_sensor_fps(fps) != 0) {
-		g_fps_raise_refused = 1;
+		g_star6e_control_ctx.fps_raise_refused = 1;
 		fprintf(stderr, "> Sensor refused %u fps; staying at %u, "
 			"bind-only\n", fps, prev);
 		return 0;
@@ -2042,7 +2041,6 @@ void star6e_controls_reset(void)
 	 * may get a new sensor mode. */
 	memset(&g_qp_defaults, 0, sizeof(g_qp_defaults));
 	memset(&g_rc_intent, 0, sizeof(g_rc_intent));
-	g_fps_raise_refused = 0;
 }
 
 const VencApplyCallbacks *star6e_controls_callbacks(void)

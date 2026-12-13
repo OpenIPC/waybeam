@@ -19,9 +19,15 @@
     the same process throughout, fds and RSS flat. Audio on and unchanged
     is covered. IMX335: 24 switches over all six modes (30–144 fps),
     357–609 ms each, first frame 0.43–0.82 s.
-  - **Guards:** a rebuild with no frame within 3 s respawns, cold-initing
-    VIF/VPE; verified with a forced bad VIF word. One that hangs past 10 s
-    reboots (`sysrq-b`), like the teardown watchdog.
+  - **Guards:** a rebuild with no frame within 3 s of start-up (or a
+    stream error before it) respawns, cold-initing VIF/VPE; verified with a
+    forced bad VIF word. One that hangs past 10 s reboots (`sysrq-b`; without
+    SysRq the process ends), like the teardown watchdog.
+  - Fixed along the way: `star6e_pipeline_stop` tore down the dual-stream
+    output before joining the thread that sends on it (masked at shutdown,
+    where that thread stops sending); the reused audio channel now gets the
+    configured mute both ways. Rebuilt worker threads start with the cold-start
+    scheduling, not the encoder thread's SCHED_FIFO/CPU 0.
   - This was blocked by the `MI_VIF_SetDevAttr` struct size fixed in
     0.96.26: the rebuild sent a stack pointer as `multiDevMap`, and the
     driver refused it. `STAR6E_SINGLE_PID_REINIT_FINDINGS.md` and

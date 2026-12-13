@@ -2454,8 +2454,6 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 
 	star6e_audio_teardown(&state->audio);
 	star6e_output_teardown(&state->output);
-	if (state->dual)
-		star6e_output_teardown(&state->dual->output);
 
 	/* Stop the recording thread FIRST.  The thread's GetStream and
 	 * the main thread's UnBindChnPort contend for the same kernel
@@ -2472,6 +2470,10 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 		state->dual->rec_started = 0;
 		printf("> Dual recording thread joined\n");
 	}
+	/* After the join: a dual-stream ch1 thread sends through this output
+	 * until it exits (with g_running still set in an in-process rebuild). */
+	if (state->dual)
+		star6e_output_teardown(&state->dual->output);
 
 	/* Tear down JPEG snapshot channel first — it's bound to the same
 	 * VPE port we're about to unbind, and its UnBindChnPort/DestroyChn

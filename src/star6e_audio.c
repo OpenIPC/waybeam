@@ -440,8 +440,8 @@ int star6e_audio_init(Star6eAudioState *state, const VencConfig *vcfg,
 		state->channel_enabled = 1;
 		state->lib.fnSetVolume(0, 0,
 			star6e_audio_volume_to_db(vcfg->audio.volume));
-		if (vcfg->audio.mute)
-			state->lib.fnSetMute(0, 0, 1);
+		/* Both ways: the reused channel keeps a live mute. */
+		state->lib.fnSetMute(0, 0, vcfg->audio.mute ? 1 : 0);
 	} else {
 		if (star6e_audio_lib_load(&state->lib) != 0) {
 			fprintf(stderr, "[audio] WARNING: audio enabled but libmi_ai.so not available\n");

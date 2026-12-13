@@ -218,6 +218,14 @@ typedef struct {
 	int rebuild_check;
 	struct timespec rebuild_t0;       /* the reinit began */
 	struct timespec rebuild_started;  /* the rebuilt pipeline started */
+	VencConfig next_cfg;              /* the reload a reinit compares */
+	/* The encoder thread's scheduling before star6e_runner_run raised it:
+	 * an in-process rebuild creates its workers with these. */
+	int sched_saved;
+	int orig_policy;
+	struct sched_param orig_sp;
+	int cpus_saved;
+	cpu_set_t orig_cpus;
 } Star6eRunnerContext;
 
 static void install_signal_handlers(void);
@@ -1198,10 +1206,10 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
  * detect is or was active.  The config is reloaded from disk, as a respawn
  * would, and compared with the one this pipeline was built from.  A key
  * changed live since then and outside the list forces one respawn. */
-static const char *const k_rebuild_allow[] = {
+static const char *const REBUILD_ALLOW[] = {
 	"sensor", "image", "video0", "isp", "record", NULL
 };
-static const char *const k_rebuild_deny[] = { "record.mode", NULL };
+static const char *const REBUILD_DENY[] = { "record.mode", NULL };
 
 /* Stop + start normally take ~0.5 s; this is for a hang, which the old
  * in-process failures ended in.  A stuck SDK call cannot be undone, so the
@@ -1212,8 +1220,6 @@ static const char *const k_rebuild_deny[] = { "record.mode", NULL };
 /* No frame this long after the rebuilt pipeline started: respawn. */
 #define REBUILD_FIRST_FRAME_MS 3000
 
-static int g_rebuild_finished;
-
 static long ms_since(const struct timespec *t0)
 {
 	struct timespec now;
@@ -1223,23 +1229,31 @@ static long ms_since(const struct timespec *t0)
 		(now.tv_nsec - t0->tv_nsec) / 1000000;
 }
 
+/* arg: the int the runner sets when the reinit is over. */
 static void *rebuild_deadline_thread(void *arg)
 {
+	const int *finished = arg;
 	struct timespec t0;
 
-	(void)arg;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
-	while (!__atomic_load_n(&g_rebuild_finished, __ATOMIC_ACQUIRE)) {
+	while (!__atomic_load_n(finished, __ATOMIC_ACQUIRE)) {
 		if (ms_since(&t0) >= REBUILD_DEADLINE_MS) {
 			static const char m[] = "[watchdog] in-process "
 				"rebuild hung, sysrq reboot\n";
 			int fd = open("/proc/sysrq-trigger", O_WRONLY);
 
 			(void)write(STDERR_FILENO, m, sizeof(m) - 1);
-			if (fd >= 0) {
-				(void)write(fd, "b", 1);
-				close(fd);
+			if (fd < 0 || write(fd, "b", 1) != 1) {
+				/* No SysRq: end the process (the teardown
+				 * watchdog's first step) rather than hang. */
+				static const char k[] =
+					"[watchdog] no sysrq, kill -9\n";
+
+				(void)write(STDERR_FILENO, k, sizeof(k) - 1);
+				kill(getpid(), SIGKILL);
 			}
+			if (fd >= 0)
+				close(fd);
 			return NULL;
 		}
 		usleep(10 * 1000);
@@ -1288,25 +1302,51 @@ static int star6e_runtime_rebuild(Star6eRunnerContext *ctx,
 {
 	int ret;
 
+	struct sched_param rt_sp;
+	cpu_set_t rt_cpus;
+	int rt_policy, have_policy, have_cpus;
+
 	star6e_runtime_stop_pipeline(ctx);
 	memset(&ctx->rate_watch, 0, sizeof(ctx->rate_watch));
 	ctx->vcfg = *next;
 	ctx->started_cfg = *next;
+
+	/* Threads inherit their creator's policy and CPU set, and this is the
+	 * encoder thread (SCHED_FIFO on CPU 0): start the workers with the
+	 * settings a cold start creates them with. */
+	have_policy = ctx->sched_saved &&
+		pthread_getschedparam(pthread_self(), &rt_policy, &rt_sp) == 0;
+	have_cpus = ctx->cpus_saved &&
+		sched_getaffinity(0, sizeof(rt_cpus), &rt_cpus) == 0;
+	if (have_cpus)
+		(void)sched_setaffinity(0, sizeof(ctx->orig_cpus),
+			&ctx->orig_cpus);
+	if (have_policy)
+		(void)pthread_setschedparam(pthread_self(), ctx->orig_policy,
+			&ctx->orig_sp);
+
 	ret = star6e_pipeline_start(&ctx->ps, &ctx->vcfg, &g_sdk_quiet);
-	if (ret != 0)
-		return ret;
-	ctx->pipeline_started = 1;
-	ctx->started_base_w = ctx->vcfg.video0.width;
-	ctx->started_base_h = ctx->vcfg.video0.height;
-	return star6e_runtime_apply_startup_controls(ctx);
+	if (ret == 0) {
+		ctx->pipeline_started = 1;
+		ctx->started_base_w = ctx->vcfg.video0.width;
+		ctx->started_base_h = ctx->vcfg.video0.height;
+		ret = star6e_runtime_apply_startup_controls(ctx);
+	}
+
+	if (have_policy)
+		(void)pthread_setschedparam(pthread_self(), rt_policy, &rt_sp);
+	if (have_cpus)
+		(void)sched_setaffinity(0, sizeof(rt_cpus), &rt_cpus);
+	return ret;
 }
 
 /* 0 = rebuilt in-process, 1 = not eligible (pipeline untouched), -1 = the
  * rebuild failed (pipeline down). */
 static int star6e_runtime_try_rebuild(Star6eRunnerContext *ctx)
 {
-	static VencConfig next;   /* large; only the runner thread uses it */
+	VencConfig *next = &ctx->next_cfg;
 	pthread_t deadline;
+	int finished = 0;
 	char bad[96];
 	int r;
 
@@ -1318,44 +1358,46 @@ static int star6e_runtime_try_rebuild(Star6eRunnerContext *ctx)
 		return 1;
 	}
 
+	/* Armed first: the httpd pause below waits for an in-flight handler,
+	 * which can itself be stuck in the SDK. */
 	clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_t0);
+	if (pthread_create(&deadline, NULL, rebuild_deadline_thread,
+	    &finished) != 0)
+		return 1;
 	/* Before the reload: a live set landing after it would be reverted
 	 * by the rebuild, in memory and on the pipeline. */
 	venc_httpd_pause();
 
 	/* As main() loads it: the file overlays the defaults. */
-	venc_config_defaults(&next);
-	r = venc_config_load(VENC_CONFIG_DEFAULT_PATH, &next) == 0 ? 1 : -1;
+	venc_config_defaults(next);
+	r = venc_config_load(VENC_CONFIG_DEFAULT_PATH, next) == 0 ? 1 : -1;
 	if (r == 1 && (ctx->started_cfg.detect.enabled ||
-	    ctx->vcfg.detect.enabled || next.detect.enabled)) {
+	    ctx->vcfg.detect.enabled || next->detect.enabled)) {
 		fprintf(stderr, "> Reinit: detect active, respawning\n");
 		r = 0;
 	}
 	if (r == 1) {
-		r = venc_config_changes_within(&ctx->started_cfg, &next,
-			k_rebuild_allow, k_rebuild_deny, bad, sizeof(bad));
+		r = venc_config_changes_within(&ctx->started_cfg, next,
+			REBUILD_ALLOW, REBUILD_DENY, bad, sizeof(bad));
 		if (r != 1)
 			fprintf(stderr, "> Reinit: %s changed, respawning\n",
 				r < 0 ? "(config compare failed)" : bad);
 	}
-	__atomic_store_n(&g_rebuild_finished, 0, __ATOMIC_RELEASE);
-	if (r != 1 ||
-	    pthread_create(&deadline, NULL, rebuild_deadline_thread, NULL) != 0) {
-		venc_httpd_resume();
-		return 1;
+	if (r == 1) {
+		r = star6e_runtime_rebuild(ctx, next) == 0 ? 0 : -1;
+		/* stderr: Star6E stdout is block-buffered (audio filter
+		 * pipe). */
+		fprintf(stderr, "> In-process rebuild %s in %ld ms\n",
+			r == 0 ? "done" : "FAILED", ms_since(&ctx->rebuild_t0));
+		ctx->rebuild_check = (r == 0);
+		clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_started);
+	} else {
+		r = 1;
 	}
-
-	r = star6e_runtime_rebuild(ctx, &next);
-	__atomic_store_n(&g_rebuild_finished, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
 	(void)pthread_join(deadline, NULL);
 	venc_httpd_resume();
-
-	/* stderr: Star6E stdout is block-buffered (audio filter pipe). */
-	fprintf(stderr, "> In-process rebuild %s in %ld ms\n",
-		r == 0 ? "done" : "FAILED", ms_since(&ctx->rebuild_t0));
-	ctx->rebuild_check = (r == 0);
-	clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_started);
-	return r == 0 ? 0 : -1;
+	return r;
 }
 
 /* After a rebuild: the first frame ends the check; none in time means the
@@ -2240,6 +2282,12 @@ static int star6e_runner_loop(void *opaque)
 		ret = star6e_runtime_process_stream(ctx, &cus3a_ts_last,
 			&idle_counter);
 		if (ret != 0) {
+			/* Before a rebuilt pipeline's first frame: the rebuild
+			 * failed, so respawn (cold VIF/VPE) rather than exit. */
+			if (ctx->rebuild_check) {
+				venc_respawn_set_cold_vif(1);
+				venc_respawn_request();
+			}
 			return ret;
 		}
 
@@ -2280,6 +2328,7 @@ static int star6e_runner_loop(void *opaque)
  * thread of the respawned process would start at RT on CPU 0. */
 static int star6e_runner_run(void *opaque)
 {
+	Star6eRunnerContext *ctx = opaque;
 	struct sched_param orig_sp, sp;
 	int orig_policy;
 	cpu_set_t orig_cpus, cpu0;
@@ -2290,6 +2339,11 @@ static int star6e_runner_run(void *opaque)
 	have_policy = pthread_getschedparam(pthread_self(), &orig_policy,
 		&orig_sp) == 0;
 	have_cpus = sched_getaffinity(0, sizeof(orig_cpus), &orig_cpus) == 0;
+	ctx->sched_saved = have_policy;
+	ctx->orig_policy = orig_policy;
+	ctx->orig_sp = orig_sp;
+	ctx->cpus_saved = have_cpus;
+	ctx->orig_cpus = orig_cpus;
 
 	/* Each setting is changed only when its original was saved, so the
 	 * restore below can always undo it. */
@@ -2314,7 +2368,7 @@ static int star6e_runner_run(void *opaque)
 		printf("> encoder thread: SCHED_FIFO prio %d, pinned CPU0\n",
 			sp.sched_priority);
 
-	ret = star6e_runner_loop(opaque);
+	ret = star6e_runner_loop(ctx);
 
 	/* CPU set first: a thread this loop left at FIFO on CPU 0 (the stab
 	 * blit thread) must not hold this one off CPU 0 during teardown once

@@ -744,7 +744,8 @@ takes a pipeline rebuild: set `sensor.mode` or `video0.size` (restart-class), or
 `/etc/venc.json` and call `/api/v1/restart`. On Star6E (from 0.96.29) a rebuild whose
 changes are all `sensor`/`image`/`video0`/`isp`/`record` keys (not `record.mode`) runs in
 the same process in ~0.5 s; other changes, and every Maruko and CV610 rebuild, still
-respawn the process (~20 s). Either way the response carries `"reinit_pending": true`.
+respawn the process (~20 s). Either way a restart-class set answers `"reinit_pending": true`
+and `/api/v1/restart` answers `"reinit": true`.
 
 ### `GET /api/v1/restart`
 
