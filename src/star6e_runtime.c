@@ -2183,9 +2183,31 @@ static void star6e_runner_teardown(void *opaque)
 	 * If even SIGKILL can't recover (driver holds an uninterruptible
 	 * lock), the child triggers sysrq-b (emergency reboot) as a
 	 * last resort to prevent an indefinitely hung system. */
+	/* The child holds a copy of every fd until it closes them.  It closes
+	 * them at once and reports it by closing wd_pipe[1] last; the sweep at
+	 * the end of teardown waits for that, so every MI device's last close
+	 * is this process's own, in star6e_close_mi_fds' order.  A final
+	 * release from another pid is the hazard: the respawn child's
+	 * /dev/mi_sys close deadlocked (venc_respawn.c), and the child's
+	 * fd-order exit left the next start without ISP frames. */
+	int wd_pipe[2] = { -1, -1 };
+	pid_t parent = getpid();
+
+	if (pipe(wd_pipe) != 0)
+		wd_pipe[0] = wd_pipe[1] = -1;
 	{
 		pid_t watchdog = fork();
 		if (watchdog == 0) {
+			int fd, i;
+
+			/* Before the rename below makes this child a target of
+			 * the stop's `killall waybeam-wd`: with the parent's
+			 * handlers that SIGTERM counted as a "second signal",
+			 * wrote the SCL clock preset mid-teardown and exited,
+			 * leaving the teardown unwatched. */
+			signal(SIGTERM, SIG_IGN);
+			signal(SIGINT, SIG_IGN);
+			signal(SIGHUP, SIG_IGN);
 			/* Rename so /proc/<pid>/comm reads "waybeam-wd"
 			 * instead of "waybeam".  Required for SIGHUP-respawn
 			 * flow: the new instance spawned by
@@ -2196,33 +2218,17 @@ static void star6e_runner_teardown(void *opaque)
 			 * and the respawn aborts with the "already running"
 			 * banner. */
 			(void)prctl(PR_SET_NAME, VENC_COMM_WATCHDOG, 0, 0, 0);
-			/* The parent's handlers came across with the fork.  A
-			 * stop's `killall waybeam-wd` would then run them here:
-			 * as a "second signal" they write the SCL clock preset
-			 * mid-teardown (with the parent's VPE still open) and
-			 * _exit, leaving the teardown unwatched. */
-			signal(SIGTERM, SIG_IGN);
-			signal(SIGINT, SIG_IGN);
-			signal(SIGHUP, SIG_IGN);
-			/* Drop the inherited MI fds: outliving the parent with
-			 * them would make this child's exit run the MI cleanup,
-			 * in its own fd order (see star6e_close_mi_fds). */
-			{
-				int fd;
-
-				for (fd = STDERR_FILENO + 1; fd < 1024; fd++)
+			/* Everything but stderr, including stdout, which may be
+			 * the audio stdout filter's pipe (held open, its read()
+			 * never sees EOF and audio teardown's join deadlocks). */
+			for (fd = STDOUT_FILENO; fd < 1024; fd++)
+				if (fd != STDERR_FILENO && fd != wd_pipe[1])
 					close(fd);
-			}
-			/* Close inherited stdout — it may be a pipe from the
-			 * audio stdout filter.  Keeping it open prevents the
-			 * filter thread's read() from seeing EOF, which
-			 * deadlocks pthread_join in audio teardown. */
-			close(STDOUT_FILENO);
+			if (wd_pipe[1] >= 0)
+				close(wd_pipe[1]);
 			/* Child: poll parent liveness, escalate if stuck.
-			 * Check every second — exit early if parent dies
-			 * normally so we don't linger as an orphan. */
-			pid_t parent = getppid();
-			int i;
+			 * Exit as soon as the parent is gone, so we don't
+			 * linger as an orphan. */
 			for (i = 0; i < 6; i++) {
 				usleep(500 * 1000);
 				if (kill(parent, 0) != 0) {
@@ -2240,8 +2246,7 @@ static void star6e_runner_teardown(void *opaque)
 						"[watchdog] D-state, sysrq reboot\n";
 					(void)write(STDERR_FILENO, m2,
 						sizeof(m2) - 1);
-					int fd = open("/proc/sysrq-trigger",
-						O_WRONLY);
+					fd = open("/proc/sysrq-trigger", O_WRONLY);
 					if (fd >= 0) {
 						(void)write(fd, "b", 1);
 						close(fd);
@@ -2251,6 +2256,12 @@ static void star6e_runner_teardown(void *opaque)
 			_exit(0);
 		}
 		/* Parent: ignore watchdog errors, continue teardown */
+		if (wd_pipe[1] >= 0)
+			close(wd_pipe[1]);
+		if (watchdog < 0 && wd_pipe[0] >= 0) {
+			close(wd_pipe[0]);
+			wd_pipe[0] = -1;
+		}
 	}
 	alarm(0);  /* cancel SIGALRM — watchdog replaces it */
 
@@ -2301,6 +2312,13 @@ static void star6e_runner_teardown(void *opaque)
 		star6e_pipeline_vpe_scl_preset_shutdown();
 	}
 	star6e_mi_deinit();
+	if (wd_pipe[0] >= 0) {
+		struct pollfd pfd = { .fd = wd_pipe[0], .events = POLLIN };
+
+		/* EOF once the watchdog child has closed its copies. */
+		(void)poll(&pfd, 1, 1000);
+		close(wd_pipe[0]);
+	}
 	star6e_close_mi_fds();
 }
 

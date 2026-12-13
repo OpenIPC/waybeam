@@ -12,17 +12,23 @@
   "waiting for encoder data" forever, and the encode thread in D state
   until a reboot. Teardown now closes any MI fds still open itself, sensor
   next to last and sys last.
-  - The teardown watchdog child (forked, so it held every fd) could outlive
-    the parent and run that cleanup in its own fd order. It now closes its
-    inherited fds at once. It also ignores SIGTERM/SIGINT/SIGHUP: with the
-    parent's handlers it took the stop's `killall waybeam-wd` as a second
-    signal, wrote the emergency SCL preset mid-teardown and exited, leaving
-    the teardown unwatched.
+  - The teardown watchdog child (forked, so it held every fd) could make
+    those last closes itself, from another pid. It now closes its inherited
+    fds at once and signals it through a pipe, and the sweep waits for that,
+    so every MI release comes from venc's own process. It takes the parent's
+    pid before the fork, and ignores SIGTERM/SIGINT/SIGHUP before it renames
+    itself: with the parent's handlers it took the stop's `killall
+    waybeam-wd` as a second signal, wrote the emergency SCL preset
+    mid-teardown and exited, leaving the teardown unwatched.
+  - A SIGHUP respawn no longer hands the new process the old MI fds
+    (`[respawn] fd-scrub: ... skipped=0`), which leaked about one fd per
+    respawn.
   - Measured on IMX335 (dual recording, the waybeam-now camera stack), with
     the binary replaced before each `S95waybeam restart`, the trigger that
     reproduced it most often: before, 7 of 14 restarts came up with no
-    frames (stock 0.96.10 fails too); after, 9 of 9 streamed, with the
-    release order venc, vpe, vif, ai, sensor, sys every time.
+    frames (stock 0.96.10 fails too); after, 9 of 9 and 7 of 7 streamed,
+    with the release order venc, vpe, vif, ai, sensor, sys every time. Four
+    sensor-mode respawns streamed.
 - The "VPE SCL preset stored" line is no longer cut short (wrong length).
 - No HTTP API or config change.
 
