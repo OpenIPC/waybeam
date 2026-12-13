@@ -122,6 +122,35 @@ static unsigned emit_frame(VencFec *fec, FlagLog *fl, unsigned sources, size_t l
 	return fl->n;
 }
 
+/* The floor stays within VENC_FEC_PERCENT_MAX of the video over a long
+ * run, also when the block size keeps changing: a 1400-byte and a
+ * 400-byte one-packet frame in turn, at the lowest percent, where every
+ * parity datagram is a floor one. */
+static int test_venc_fec_cap_alternating(void)
+{
+	VencFec fec;
+	FlagLog fl;
+	uint64_t parity = 0, video = 0;
+	unsigned f;
+	int failures = 0;
+
+	memset(&fec, 0, sizeof(fec));
+	if (venc_fec_set(&fec, 1) != 0)
+		return 1;
+	venc_fec_set_percent(&fec, VENC_FEC_PERCENT_MIN);
+	for (f = 0; f < 2000; f++) {
+		const size_t len = f & 1 ? 400 : 1400;
+
+		parity += (uint64_t)emit_frame(&fec, &fl, 1, len, 1) *
+			(12 + VENC_FEC_HDR + 2 + len);
+		video += 12 + len;
+	}
+	CHECK("fec cap: alternating sizes stay within 60 %",
+		parity * 100 <= video * VENC_FEC_PERCENT_MAX + 4 * 1500 * 100);
+	venc_fec_free(&fec);
+	return failures;
+}
+
 static int test_venc_fec_last_parity(void)
 {
 	VencFec fec;
@@ -297,12 +326,15 @@ static int test_venc_fec_split(void)
 	cfg.video0.bitrate = 8000;    /* back to 3 packets: estimate 433 */
 	memset(&fec, 0, sizeof(fec));
 	fec.percent = 25;
+	fec.measured = 25u << 16 | 503;
+	CHECK("fec split: a measured cost above the estimate wins",
+		venc_fec_split_pm(&fec, 25, &cfg) == 503);
 	fec.measured = 25u << 16 | 300;
-	CHECK("fec split: measured cost replaces the estimate",
-		venc_fec_split_pm(&fec, 25, &cfg) == 300);
-	CHECK("fec split: a higher percent keeps the measured floor as a bound",
+	CHECK("fec split: a measured cost below the estimate does not lower it",
+		venc_fec_split_pm(&fec, 25, &cfg) == 433);
+	CHECK("fec split: a higher percent keeps the floor as a bound",
 		venc_fec_split_pm(&fec, 50, &cfg) == 500 &&
-		venc_fec_split_pm(&fec, 28, &cfg) == 300);
+		venc_fec_split_pm(&fec, 28, &cfg) == 433);
 	CHECK("fec split: a lower percent uses the estimate, not the old cost",
 		venc_fec_split_pm(&fec, 10, &cfg) == 433);
 	fec.measured = 30u << 16 | 503;   /* a floor stream measured at 30 % */
@@ -311,6 +343,15 @@ static int test_venc_fec_split(void)
 	fec.measured = 60u << 16 | 600;
 	CHECK("fec split: shrinking 60 -> 10 % ignores the 60 % cost",
 		venc_fec_split_pm(&fec, 10, &cfg) == 433);
+	/* Measured on 12-packet frames, then a bitrate drop to one packet a
+	 * frame: the old cost would leave the wire 28 % over the total. */
+	fec.measured = 25u << 16 | 260;
+	cfg.video0.bitrate = 2000;
+	CHECK("fec split: a bitrate drop is not held to the old measured cost",
+		venc_fec_split_pm(&fec, 25, &cfg) == 600);
+	cfg.video0.bitrate = 8000;
+	cfg.video0.fps = 60;
+	cfg.video0.slice_count = 6;   /* estimate 216 again */
 	fec.measured = 25u << 16 | 100;
 	CHECK("fec split: never below the percent",
 		venc_fec_split_pm(&fec, 25, &cfg) == 250);
@@ -355,6 +396,7 @@ int test_rs_fec(void)
 	}
 	failures += test_rs_fec_long_symbols();
 	failures += test_venc_fec_last_parity();
+	failures += test_venc_fec_cap_alternating();
 	failures += test_venc_fec_split();
 	failures += test_venc_fec_apply();
 	failures += test_venc_fec_measure_restart();

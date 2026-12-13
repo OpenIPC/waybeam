@@ -590,7 +590,7 @@ static int test_star6e_output_fec_parity_drops(void)
 	(void)fcntl(output.socket_handle, F_SETFL, flags);
 	CHECK("fec pdrop: queue holds more than the frame", queued > video);
 	for (int i = 0; i < video; i++)
-		(void)recv(rx, fill, sizeof(fill), 0);
+		(void)recv(rx, fill, sizeof(fill), MSG_DONTWAIT);
 
 	memset(payload, 'V', sizeof(payload));
 	star6e_output_begin_frame(&output);

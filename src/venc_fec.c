@@ -88,8 +88,10 @@ uint32_t venc_fec_split_pm(const VencFec *fec, unsigned percent,
 	if (m && m >> 16 <= percent)
 		floor_pm = m & 0xFFFF;
 	/* One parity per frame: its symbol is the longest packet, about 1.3x
-	 * the mean with the payload at 3/2 of the mean slice. */
-	if (!floor_pm && cfg)
+	 * the mean with the payload at 3/2 of the mean slice.  Taken for the
+	 * stream cfg sets now, it bounds a measurement made before a bitrate,
+	 * payload or fps change: fewer packets a frame cost more. */
+	if (cfg && 1300 / prior_packets(cfg) > floor_pm)
 		floor_pm = 1300 / prior_packets(cfg);
 	if (floor_pm > pm)
 		pm = floor_pm;
@@ -198,7 +200,10 @@ void venc_fec_capture(VencFec *fec, const uint8_t *header,
  * repay it, so the average stays at frame_percent.  Past that debt (frames
  * of a few packets, whose single parity costs more than the percent) the
  * floor still holds while parity stays within VENC_FEC_PERCENT_MAX of the
- * video, and the encoder split follows its cost (venc_fec_split_pm), so
+ * video.  The cap's own balance is never forgiven, so a floor taken on
+ * the percent's debt counts against it too: a run of blocks that shrink
+ * and grow cannot borrow past 60 %.  The encoder split follows the cost
+ * (venc_fec_split_pm), so
  * video0.bitrate stays the wire total.  Every block's r first, so the
  * frame's last parity datagram can carry L (0x10 in byte 13): no more
  * parity for this frame, and a receiver gives up the frame's gaps at it
@@ -209,6 +214,32 @@ void venc_fec_capture(VencFec *fec, const uint8_t *header,
 static uint32_t ewma(uint32_t avg, uint32_t sample)
 {
 	return avg ? (uint32_t)(((uint64_t)avg * 15 + sample) / 16) : sample;
+}
+
+/* Parity datagrams for one block of k sources (src_bytes with headers),
+ * each plen long, from the carried credit. */
+static unsigned block_rows(VencFec *fec, unsigned pct, unsigned k,
+	size_t src_bytes, size_t plen)
+{
+	const int64_t cost = (int64_t)plen * 100;
+	const int64_t debt = VENC_FEC_DEBT_ROWS * cost;
+	unsigned r;
+
+	fec->credit += (int64_t)src_bytes * pct;
+	fec->cap_credit += (int64_t)src_bytes * VENC_FEC_PERCENT_MAX;
+	r = fec->credit > 0 ? (unsigned)(fec->credit / cost) : 0;
+	if (r > k) /* more is near-copies; also keeps k + idx <= 255 */
+		r = k;
+	if (!r && (fec->cap_credit >= cost ||
+	    (fec->credit - cost >= -debt && fec->cap_credit - cost >= -debt)))
+		r = 1; /* the floor */
+	fec->credit -= (int64_t)r * cost;
+	fec->cap_credit -= (int64_t)r * cost;
+	if (fec->credit < -debt)
+		fec->credit = -debt;
+	if (fec->cap_credit > debt)
+		fec->cap_credit = debt;
+	return r;
 }
 
 void venc_fec_emit(VencFec *fec, RtpPacketizerWriteFn write, void *opaque)
@@ -227,7 +258,6 @@ void venc_fec_emit(VencFec *fec, RtpPacketizerWriteFn write, void *opaque)
 		const uint8_t *src = fec->arena +
 			(size_t)first * VENC_FEC_SYM_MAX;
 		size_t src_bytes = 0, plen;
-		int64_t cost;
 
 		k[b] = total / nb + (b < total % nb);
 		maxlen[b] = 0;
@@ -240,21 +270,7 @@ void venc_fec_emit(VencFec *fec, RtpPacketizerWriteFn write, void *opaque)
 			src_bytes += RTP_HEADER_BYTES + len;
 		}
 		plen = RTP_HEADER_BYTES + VENC_FEC_HDR + 2 + maxlen[b];
-		cost = (int64_t)plen * 100;
-		fec->credit += (int64_t)src_bytes * pct;
-		fec->cap_credit += (int64_t)src_bytes * VENC_FEC_PERCENT_MAX;
-		r[b] = fec->credit > 0 ? (unsigned)(fec->credit / cost) : 0;
-		if (r[b] > k[b]) /* more is near-copies; also keeps k + idx <= 255 */
-			r[b] = k[b];
-		if (!r[b] && (fec->credit - cost >= -VENC_FEC_DEBT_ROWS * cost ||
-		    fec->cap_credit >= cost))
-			r[b] = 1; /* the floor */
-		fec->credit -= (int64_t)r[b] * cost;
-		fec->cap_credit -= (int64_t)r[b] * cost;
-		if (fec->credit < -VENC_FEC_DEBT_ROWS * cost)
-			fec->credit = -VENC_FEC_DEBT_ROWS * cost;
-		if (fec->cap_credit > VENC_FEC_DEBT_ROWS * cost)
-			fec->cap_credit = VENC_FEC_DEBT_ROWS * cost;
+		r[b] = block_rows(fec, pct, k[b], src_bytes, plen);
 		parity_bytes += (uint64_t)r[b] * plen;
 		video_bytes += src_bytes;
 		if (!r[b])

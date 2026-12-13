@@ -51,9 +51,9 @@ int venc_fec_set(VencFec *fec, int on);
 void venc_fec_set_percent(VencFec *fec, unsigned percent);
 /* The parity share the encoder split is worked out from, per mille of the
  * video: `percent`, or what the one-parity floor costs when that is more
- * (measured on this stream once it has run at this percent, else
- * estimated from cfg: bitrate, fps, slice count, payload size), at most
- * VENC_FEC_PERCENT_MAX.
+ * (the larger of its cost measured on this stream at this percent or
+ * below, and its estimate from cfg: bitrate, fps, slice count, payload
+ * size), at most VENC_FEC_PERCENT_MAX.
  * fec may be NULL (before the output exists). */
 uint32_t venc_fec_split_pm(const VencFec *fec, unsigned percent,
 	const VencConfig *cfg);

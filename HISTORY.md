@@ -20,6 +20,29 @@
   (`rs_fec.o` 612 -> 2332 B on Star6E). Short of the plan's 15 % line,
   but no logic change; the larger rewrites the plan listed (no `memset`,
   two sources a pass) were slower on the hardware. Maruko not measured.
+- **Review fixes to 0.96.24 (upstream review):**
+  - **The 60 % cap held only while blocks kept their size.** A floor
+    datagram borrowed on the percent's debt did not count against the cap,
+    and that debt is bounded in rows of the current block, so a run of
+    blocks that shrink and grow (a 1400 B and a 400 B one-packet frame in
+    turn) could keep borrowing past 60 %. The floor now also needs the
+    cap's own balance, which is never forgiven. New test: 2000 such frames
+    at 5 % stay within 60 %.
+  - **CV610 on `frame-shm://` (its default) refused any
+    `outgoing.fecPercent` write with a 500**, also with FEC off. It now
+    keeps the percent for later and refuses only turning FEC on.
+  - **A bitrate write could keep a parity cost measured at the old rate.**
+    Frames with fewer packets cost more, so a step down on a one-slice
+    stream (8 -> 2 Mbit/s at 60 fps) left the wire about 28 % over
+    `video0.bitrate` until the next write. The split now takes the larger
+    of the measured cost and the estimate for the stream as configured
+    now, so a payload or fps change is also picked up at the next bitrate
+    write. Cost: on frames of a few packets the estimate can over-reserve,
+    leaving the encoder up to about 7 % under the wire total (3 equal
+    packets: 433 per mille estimated, about 335 real).
+  - Two parity-drop tests drained their socket with a blocking `recv` and
+    could hang where the queue is shorter; `rs_bench` checks its repeat
+    count.
 
 ## [0.96.24] - 2026-12-12
 

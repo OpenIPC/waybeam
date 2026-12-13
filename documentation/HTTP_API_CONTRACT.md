@@ -680,10 +680,10 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   130/packets %); then the floor wins, parity never exceeds 60 % of the
   video, and a block the 60 % cannot pay for goes without
   (`fecUnprotected`). The encoder is given `total x 100 / (100 + p)`, where
-  `p` is the percent or, when more, what the floor really costs: measured on
-  the stream once it has sent parity for 16 frames, estimated from
-  `video0.bitrate`, `fps`, `sliceCount` and `maxPayloadSize` before that, at
-  most 60. It is re-worked out on every `video0.bitrate` write, so
+  `p` is the percent or, when more, what the floor costs: the larger of its
+  cost measured on the stream (once it has sent parity for 16 frames) and
+  its estimate from the current `video0.bitrate`, `fps`, `sliceCount` and
+  `maxPayloadSize`, at most 60. It is re-worked out on every `video0.bitrate` write, so
   `video0.bitrate` stays the wire total. Outside 5..60 the API answers 409;
   a config file value is clamped. A change while `outgoing.fec` is on
   re-programs the encoder bitrate (one IDR on Star6E and Maruko, none on
