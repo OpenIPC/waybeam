@@ -2424,8 +2424,10 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	/* AE crop: the SDK rejected our "restore full-frame" call on this BSP,
 	 * so we never emit it.  Cycle the ready flag so the next start
 	 * re-arms via the ISP-ready hook, and re-seed the cache so the next
-	 * sub-rect (if any) is unconditionally re-emitted. */
+	 * sub-rect (if any) is unconditionally re-emitted.  A rejection latch
+	 * is per pipeline: an in-process rebuild must try the SDK again. */
 	g_star6e_ae_crop_ready = 0;
+	g_star6e_ae_crop_disabled = 0;
 	g_star6e_ae_crop_last.crop_x = 0;
 	g_star6e_ae_crop_last.crop_y = 0;
 	g_star6e_ae_crop_last.crop_w = 1023;

@@ -2353,10 +2353,13 @@ static int star6e_runner_run(void *opaque)
 		&orig_sp) == 0;
 	have_cpus = sched_getaffinity(0, sizeof(orig_cpus), &orig_cpus) == 0;
 	ctx->sched_saved = have_policy;
-	ctx->orig_policy = orig_policy;
-	ctx->orig_sp = orig_sp;
+	if (have_policy) {
+		ctx->orig_policy = orig_policy;
+		ctx->orig_sp = orig_sp;
+	}
 	ctx->cpus_saved = have_cpus;
-	ctx->orig_cpus = orig_cpus;
+	if (have_cpus)
+		ctx->orig_cpus = orig_cpus;
 
 	/* Each setting is changed only when its original was saved, so the
 	 * restore below can always undo it. */
