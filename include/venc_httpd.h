@@ -60,9 +60,10 @@ void venc_httpd_stop(void);
  * constraint is trivially satisfied. */
 void venc_httpd_pause(void);
 
-/* Undo one venc_httpd_pause(): pauses nest (a reinit pauses around the
- * startup controls, which pause on their own), and dispatch resumes when
- * every pause is undone.  A resume with no pause is a no-op. */
+/* Undo one venc_httpd_pause().  Pauses nest: dispatch resumes once every
+ * pause is undone, so code that pauses may run inside another pause (a
+ * reinit holds one around the whole rebuild).  A resume with no pause is a
+ * no-op. */
 void venc_httpd_resume(void);
 
 /* ── Response helpers ────────────────────────────────────────────────── */

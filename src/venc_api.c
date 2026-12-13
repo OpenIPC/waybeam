@@ -4282,6 +4282,9 @@ int venc_api_register(VencConfig *cfg, const char *backend_name,
 	pthread_mutex_lock(&g_cfg_mutex);
 	g_cfg = cfg;
 	g_cb = cb;
+	/* A re-register follows a config reload (in-process rebuild): the
+	 * file may differ from the last save, so the next save writes. */
+	g_last_saved_valid = 0;
 	snprintf(g_backend, sizeof(g_backend), "%s",
 		backend_name ? backend_name : "unknown");
 	if (g_api_routes_registered) {

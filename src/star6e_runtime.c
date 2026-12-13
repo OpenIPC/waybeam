@@ -1983,6 +1983,14 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		clock_gettime(CLOCK_MONOTONIC, &osd_now);
 		long osd_ms = (osd_now.tv_sec - osd_prev_ts.tv_sec) * 1000 +
 			(osd_now.tv_nsec - osd_prev_ts.tv_nsec) / 1000000;
+		if (ps->video.frame_counter < osd_prev_frame) {
+			/* An in-process rebuild restarted the counter: start a
+			 * fresh window rather than subtract across it. */
+			osd_prev_frame = ps->video.frame_counter;
+			osd_prev_ts = osd_now;
+			g_osd_enc_bytes = 0;
+			osd_ms = 0;
+		}
 		if (osd_ms >= 1000) {
 			unsigned int df = ps->video.frame_counter - osd_prev_frame;
 			osd_fps = (unsigned int)(df * 1000 / (unsigned long)osd_ms);
@@ -2279,6 +2287,8 @@ static int star6e_runner_loop(void *opaque)
 			 * same late re-kick as a cold boot. */
 			cold_boot_fps_kick_done = 0;
 			clock_gettime(CLOCK_MONOTONIC, &run_start);
+			/* And the CUS3A handoff waits its second again. */
+			clock_gettime(CLOCK_MONOTONIC, &cus3a_ts_last);
 			continue;
 		}
 		if (ctx->rebuild_check) {
