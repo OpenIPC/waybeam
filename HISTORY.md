@@ -18,13 +18,14 @@
     so with the sensor below it ch1 budgeted CBR and GOP for frames that
     never came: 100 fps against 60 delivered gave ~4.9 Mbit/s on an 8 Mbit/s
     `record.bitrate`. It now follows the programmed rate: 60 fps, GOP 60,
-    8.2 Mbit/s.
+    8.2 Mbit/s. Its bind still sources from the mode max, so after a live
+    sensor raise (which rebinds only ch0) ch1 keeps decimating to its rate.
   - The same programmed rate now seeds the live-control delivered fps and
     the main channel's RC fps, and drives the dual-stream ch1 RTP clock. With
     `video0.fps` 0 in the config (sensor programmed to 30) a live raise to
     100 used to keep a stale delivered rate; it now rebinds 100:100.
-  - A failed live fps apply now checks its restore bind and logs if VENC is
-    left unbound.
+  - A failed live fps apply now checks its restore bind; if VENC is left
+    unbound it logs it, and the next fps apply rebinds whatever the rate.
   - Finding first reported by [mabur](https://github.com/gilankpam/mabur).
 - No HTTP API or config change.
 

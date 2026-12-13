@@ -1512,7 +1512,7 @@ gst-launch-1.0 \
 | `record.max_seconds` | uint | restart | Rotate file after N seconds (0 = off) |
 | `record.max_mb` | uint | restart | Rotate file after N MB (0 = off) |
 | `record.bitrate` | uint | restart | Dual mode: ch1 bitrate in kbps (0 = same as video0) |
-| `record.fps` | uint | restart | Dual mode: ch1 fps (0 = sensor max) |
+| `record.fps` | uint | restart | Dual mode: ch1 fps, at most the sensor's programmed rate (0 = that rate) |
 | `record.gop_size` | double | restart | Dual mode: ch1 GOP in seconds (0 = same as video0) |
 | `record.server` | string | restart | Dual-stream: second RTP destination URI |
 
