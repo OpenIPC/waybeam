@@ -302,6 +302,9 @@ int main(int argc, char **argv)
 		rs_fec_encode(k, r, src, stride, len, ref, ostride);
 		printf("%2u+%-2u %4zu B %20s", k, r, len, "");
 		for (size_t v = 0; v < NVAR; v++) {
+			/* No bytes left from the variant before: a row this one
+			 * skips must fail the compare. */
+			memset(out, 0xA5, 40 * ostride);
 			for (int n = 0; n < reps; n++) {
 				const double t0 = now_us();
 

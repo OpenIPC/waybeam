@@ -2387,6 +2387,10 @@ static int test_outgoing_fec_live(void)
 			apply_set_query_http(&cfg, be, &cb, "outgoing.fecPercent=61",
 				&status, response, sizeof(response)) == 0 &&
 			status == 409 && cfg.outgoing.fec_percent == 40);
+		CHECK("fec live: fecPercent -1 is not a uint16: 400",
+			apply_set_query_http(&cfg, be, &cb, "outgoing.fecPercent=-1",
+				&status, response, sizeof(response)) == 0 &&
+			status == 400 && cfg.outgoing.fec_percent == 40);
 		g_fec_calls = 1;
 		CHECK("fec live: off",
 			apply_set_query_http(&cfg, be, &cb, "outgoing.fec=false",
