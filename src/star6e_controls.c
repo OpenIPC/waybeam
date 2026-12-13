@@ -627,9 +627,13 @@ static void fps_apply_failed(uint32_t raised_from, uint32_t mode_max)
 		&g_star6e_control_ctx.venc_port);
 	if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
 	    &g_star6e_control_ctx.venc_port, running, running,
-	    I6_SYS_LINK_FRAMEBASE, 0) != 0)
+	    I6_SYS_LINK_FRAMEBASE, 0) != 0) {
 		fprintf(stderr, "> Restore bind VPE->VENC %u:%u failed: "
 			"encoder unbound\n", running, running);
+		/* Unknown delivery: the next apply at any rate rebinds. */
+		g_star6e_control_ctx.delivered_fps = 0;
+		return;
+	}
 	set_delivered_fps(running);
 }
 
@@ -685,7 +689,7 @@ static int apply_fps(uint32_t fps)
 		 * restore the full-rate bind so we don't leave VPE->VENC
 		 * bound at the new fps while the caller treats the group as
 		 * failed and rolls back the committed config. */
-		printf("> Encoder fps apply failed, restoring bind\n");
+		fprintf(stderr, "> Encoder fps apply failed, restoring bind\n");
 		fps_apply_failed(raised_from, sensor_fps);
 		return -1;
 	}

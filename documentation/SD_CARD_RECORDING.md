@@ -87,7 +87,7 @@ Status response:
 | `maxSeconds` | uint | `300` | Rotate to new file after this many seconds (0 = keep the built-in 300) |
 | `maxMB` | uint | `500` | Rotate to new file after this many MB (0 = keep the built-in 500) |
 | `bitrate` | uint | `0` | Dual mode: ch1 bitrate in kbps (0 = same as video0) |
-| `fps` | uint | `0` | Dual mode: ch1 fps (0 = sensor max) |
+| `fps` | uint | `0` | Dual mode: ch1 fps, at most the sensor's programmed rate (0 = that rate) |
 | `gopSize` | double | `0` | Dual mode: ch1 GOP in seconds (0 = same as video0) |
 | `server` | string | `""` | Dual-stream mode: second RTP destination URI |
 

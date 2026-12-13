@@ -2768,7 +2768,7 @@ int star6e_pipeline_start_dual(Star6ePipelineState *state,
 	Star6eDualVenc *d;
 	MI_U32 dev = 0;
 	MI_VENC_CHN ch1 = 1;
-	uint32_t sensor_fps;
+	uint32_t sensor_fps, bind_src;
 	uint32_t gop;
 	int ret;
 
@@ -2793,8 +2793,14 @@ int star6e_pipeline_start_dual(Star6ePipelineState *state,
 		return 0;
 	}
 
+	/* ch1 encodes at most the rate the sensor is programmed to (its RC,
+	 * GOP and clock follow fps), but binds from the mode max: a live raise
+	 * reprograms the sensor and rebinds only ch0, and a mode-max source
+	 * keeps decimating ch1 to fps after it. */
 	sensor_fps = star6e_pipeline_running_fps(state);
 	if (sensor_fps == 0) sensor_fps = 30;
+	bind_src = state->sensor.mode.maxFps > sensor_fps ?
+		state->sensor.mode.maxFps : sensor_fps;
 	if (fps == 0) fps = sensor_fps;
 	if (fps > sensor_fps) fps = sensor_fps;
 	if (bitrate == 0) bitrate = 8000;
@@ -2832,7 +2838,7 @@ int star6e_pipeline_start_dual(Star6ePipelineState *state,
 		.channel = d->channel, .port = 0 };
 
 	ret = MI_SYS_BindChnPort2(&state->vpe_port, &d->port,
-		sensor_fps, fps, I6_SYS_LINK_FRAMEBASE, 0);
+		bind_src, fps, I6_SYS_LINK_FRAMEBASE, 0);
 	if (ret != 0) {
 		fprintf(stderr, "WARNING: dual VENC bind failed (%d), "
 			"falling back to mirror mode\n", ret);
