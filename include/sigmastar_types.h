@@ -302,6 +302,10 @@ typedef struct {
     i6_common_input input;
     char bitswap;
     i6_common_sync sync;
+    /* Star6E libmi_vif MI_VIF_SetDevAttr reads 52 bytes; without this word
+     * the last 4 came from whatever was on the caller's stack.  0 = one
+     * VIF device. */
+    unsigned int multiDevMap;
 } i6_vif_dev;
 
 typedef struct {

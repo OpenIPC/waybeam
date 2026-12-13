@@ -1,5 +1,30 @@
 # History
 
+## [0.96.26] - 2026-12-13
+
+- **MI struct sizes match the shipped libraries (Star6E, Maruko).** Five
+  calls copy more bytes than our structs held, so the library read or wrote
+  past them on our stack. Copy sizes come from disassembling
+  `libs/star6e/` and `vendor-libs/maruko/`:
+  - `MI_VENC_GetRcParam` writes 56 bytes into a 52-byte
+    `MI_VENC_RcParam_t`, on every live RC write (`minQp`, `maxQp`,
+    `qpDelta`), on both SoCs. Both AVBR structs gain their last field,
+    `u32MotionSensitivity`. CBR field offsets do not change.
+  - Star6E `MI_ISP_CUS3A_GetAeStatus` writes 65 bytes into a 48-byte
+    `Cus3aAeInfo` on every 3A tick; Maruko's writes 87 bytes into a
+    48-byte `MarukoAeInfo`. Both get their tail.
+  - Star6E `MI_VIF_SetDevAttr` reads 52 bytes from a 48-byte `i6_vif_dev`,
+    so its last word (`multiDevMap`) came from uninitialised stack. It is
+    now a field, zeroed with the rest.
+  - `_Static_assert`s hold each size; `documentation/MI_STRUCT_SIZES.md`
+    has the table and how to re-read it.
+  - On a Star6E (IMX415, 720p100 CBR) the fixed and unfixed builds stream
+    and apply `minQp`/`qpDelta` the same, and the fixed build comes up after
+    a reboot with AE stable. Maruko was built and asserted but not run.
+    CV610 is unaffected (same binary, byte for byte, before the version bump).
+  - Findings first reported by [mabur](https://github.com/gilankpam/mabur).
+- No HTTP API or config change.
+
 ## [0.96.23] - 2026-12-12
 
 - **frame-shm keyframe flag for a single-NAL keyframe (Star6E, Maruko):**

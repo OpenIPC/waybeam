@@ -43,7 +43,13 @@ typedef struct {
 	uint32_t ShutterHDRShort;
 	uint32_t SensorGainHDRShort;
 	uint32_t IspGainHDRShort;
+	/* CUS3A v1.1 + sync-3A tail (PreAvgY .. stSync3AChMap[8], packed),
+	 * unread here: GetAeStatus writes all of it. */
+	uint8_t v11_sync3a_tail[39];
 } __attribute__((packed)) MarukoAeInfo;
+
+/* libmi_isp MI_ISP_CUS3A_GetAeStatus writes 87 bytes (Maruko). */
+_Static_assert(sizeof(MarukoAeInfo) == 87, "MarukoAeInfo size != GetAeStatus copy");
 
 #define MARUKO_ISP_STATE_NORMAL 0
 
