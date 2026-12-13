@@ -206,11 +206,6 @@ typedef struct {
 	int pipeline_started;
 	uint16_t frames_since_idr;  /* sidecar ENC_INFO; reset on IDR */
 	PipelineRateWatch rate_watch;
-	/* Configured base size this pipeline started with — used at reinit to
-	 * detect a video0.size change (the only config field that crosses a
-	 * sensor-mode boundary), so the respawn can cold-init VIF/VPE. */
-	uint32_t started_base_w;
-	uint32_t started_base_h;
 	/* The config this pipeline was built from, as loaded: an in-process
 	 * rebuild is allowed only for the keys that differ from it. */
 	VencConfig started_cfg;
@@ -1365,8 +1360,6 @@ static int star6e_runtime_rebuild(Star6eRunnerContext *ctx,
 	ret = star6e_pipeline_start(&ctx->ps, &ctx->vcfg, &g_sdk_quiet);
 	if (ret == 0) {
 		ctx->pipeline_started = 1;
-		ctx->started_base_w = ctx->vcfg.video0.width;
-		ctx->started_base_h = ctx->vcfg.video0.height;
 		ret = star6e_runtime_apply_startup_controls(ctx);
 	}
 	(void)star6e_enter_rt(ctx);
@@ -1445,7 +1438,7 @@ static int star6e_runtime_try_rebuild(Star6eRunnerContext *ctx)
 
 /* After a rebuild: the first frame ends the check; none in time means the
  * rebuild came up silently broken (the old failure returned success), so
- * respawn, cold-initing VIF/VPE. */
+ * respawn. */
 static void star6e_runtime_check_rebuild(Star6eRunnerContext *ctx)
 {
 	if (ctx->ps.video.frame_counter > 0) {
@@ -1459,7 +1452,6 @@ static void star6e_runtime_check_rebuild(Star6eRunnerContext *ctx)
 	fprintf(stderr, "> In-process rebuild: no frame %d ms after start, "
 		"respawning\n", REBUILD_FIRST_FRAME_MS);
 	ctx->rebuild_check = 0;
-	venc_respawn_set_cold_vif(1);
 	venc_respawn_request();
 	g_running = 0;
 }
@@ -1473,40 +1465,11 @@ static int star6e_runtime_handle_reinit(int *handled)
 	*handled = 1;
 	venc_api_clear_reinit();
 
-	if (g_runner_ctx) {
-		int r = star6e_runtime_try_rebuild(g_runner_ctx);
-
-		if (r == 0)
-			return 0;
-		if (r < 0)
-			venc_respawn_set_cold_vif(1);
-	}
+	if (g_runner_ctx && star6e_runtime_try_rebuild(g_runner_ctx) == 0)
+		return 0;
 
 	printf("> Reinit requested: cold restart via fork+exec on shutdown\n");
 	fflush(stdout);
-
-	/* Detect a video0.size change.  size is the only config field that
-	 * crosses a sensor-mode boundary; resilience/framing(stab|zoom) stay
-	 * within one mode.  On a mode change the respawn must cold-init VIF/VPE
-	 * (close their inherited /dev/mi_* fds in the fd-scrub) — otherwise the
-	 * fresh process re-inits VIF to a different mode against the old mode's
-	 * kernel state and wedges vpe0_P0_MAIN.  Same-size respawns leave the
-	 * fds inherited (the deadlock-safe default).  See venc_respawn.c.
-	 *
-	 * NOTE: the same-mode MMU read-fault storm (MMU client 0x15, IsWrite=0)
-	 * that used to wedge the ~2nd consecutive respawn is now fixed at its
-	 * root — see debug_osd_destroy()'s detach→destroy settle.  Cold-vif here
-	 * remains gated strictly to size changes (forcing it on every respawn
-	 * storms immediately because the close lands mid-flight). */
-	if (g_runner_ctx &&
-	    (g_runner_ctx->vcfg.video0.width != g_runner_ctx->started_base_w ||
-	     g_runner_ctx->vcfg.video0.height != g_runner_ctx->started_base_h)) {
-		printf("> size change %ux%u -> %ux%u: cold-init VIF/VPE on respawn\n",
-			g_runner_ctx->started_base_w, g_runner_ctx->started_base_h,
-			g_runner_ctx->vcfg.video0.width,
-			g_runner_ctx->vcfg.video0.height);
-		venc_respawn_set_cold_vif(1);
-	}
 
 	/* Mark for respawn after teardown, then exit the run loop.
 	 * main() will execute backend->teardown (clean MI_SYS_Exit) then
@@ -2282,10 +2245,6 @@ static int star6e_runner_init(void *opaque)
 		return ret;
 	}
 	ctx->pipeline_started = 1;
-	/* Snapshot the base size the pipeline started with (before any live
-	 * SET mutates ctx->vcfg in place via the aliased g_cfg). */
-	ctx->started_base_w = ctx->vcfg.video0.width;
-	ctx->started_base_h = ctx->vcfg.video0.height;
 
 	ret = star6e_runtime_apply_startup_controls(ctx);
 	if (ret != 0)
@@ -2336,11 +2295,9 @@ static int star6e_runner_loop(void *opaque)
 			&idle_counter);
 		if (ret != 0) {
 			/* Before a rebuilt pipeline's first frame: the rebuild
-			 * failed, so respawn (cold VIF/VPE) rather than exit. */
-			if (ctx->rebuild_check) {
-				venc_respawn_set_cold_vif(1);
+			 * failed, so respawn rather than exit. */
+			if (ctx->rebuild_check)
 				venc_respawn_request();
-			}
 			return ret;
 		}
 

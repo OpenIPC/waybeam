@@ -190,6 +190,11 @@ latches `venc_respawn_set_cold_vif(1)` so the fd-scrub closes just those two
 fds (never `/dev/mi_sys` — closing it mid-teardown is the confirmed
 deadlock).  Same-size respawns keep the deadlock-safe inherited-fd default.
 
+**SUPERSEDED (0.96.30 / 0.96.31):** since 0.96.30 Star6E closes every
+`/dev/mi_*` fd at the end of teardown, in order, before the respawn fork
+(`star6e_close_mi_fds`), so the child inherits none.  The cold-VIF option
+had nothing left to close and was removed in 0.96.31.
+
 **Known limitation NOT fixed here (SoC/MI):**  same-mode respawns can still
 hit the MMU read-fault storm (client 0x15, `IsWrite=0`) on the ~2nd
 consecutive respawn.  PR #123 proved this is **intrinsic to destroying +

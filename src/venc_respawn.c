@@ -33,16 +33,10 @@
 #endif
 
 static int g_respawn_pending;
-static int g_respawn_cold_vif;
 
 void venc_respawn_request(void)
 {
 	g_respawn_pending = 1;
-}
-
-void venc_respawn_set_cold_vif(int enable)
-{
-	g_respawn_cold_vif = enable ? 1 : 0;
 }
 
 int venc_respawn_pending(void)
@@ -185,15 +179,20 @@ void venc_respawn_after_exit(void)
 				 * Scope correction (2026-06-07): the deadlock is
 				 * /dev/mi_sys-SPECIFIC.  Closing /dev/mi_vif and
 				 * /dev/mi_vpe in the SAME process (post-MI_SYS_Exit,
-				 * not just the inherited-fd child case below) was
+				 * not just in this inherited-fd child) was
 				 * retested and does NOT deadlock — so the original
 				 * "and likely other /dev/mi_*" hedge was too broad.
 				 * Still skip the rest of /dev/mi_* defensively; only
 				 * mi_sys is the confirmed hang.  See
 				 * documentation/STAR6E_SINGLE_PID_REINIT_FINDINGS.md.
 				 *
-				 * Skip /dev/mi_* fds — let them be inherited
-				 * into the exec'd image as orphans.  This
+				 * Star6E closes every /dev/mi_* fd itself at
+				 * the end of teardown, in order, before this
+				 * fork (star6e_close_mi_fds), so nothing is
+				 * left here.  Maruko does not close them
+				 * itself: skip /dev/mi_* fds — let them be
+				 * inherited into
+				 * the exec'd image as orphans.  This
 				 * reintroduces a slow ~1-fd-per-respawn leak
 				 * (the original concern this scrub was for),
 				 * bounded by RLIMIT_NOFILE (1024); long-running
@@ -208,27 +207,6 @@ void venc_respawn_after_exit(void)
 				if (n < 0) n = 0;
 				target[n] = '\0';
 				if (strncmp(target, "/dev/mi_", 8) == 0) {
-					/* Cold-init exception: on a sensor-mode
-					 * change (video0.size), the inherited VIF
-					 * and VPE fds pin the OLD mode's kernel
-					 * state — re-initing them to a new mode in
-					 * the fresh process wedges vpe0_P0_MAIN.
-					 * Close just those two so they re-init
-					 * cold.  /dev/mi_sys and the rest stay
-					 * inherited (closing mi_sys here is the
-					 * confirmed deadlock).  Gated on
-					 * g_respawn_cold_vif so it never runs on a
-					 * same-mode respawn. */
-					if (g_respawn_cold_vif &&
-					    (strcmp(target, "/dev/mi_vif") == 0 ||
-					     strcmp(target, "/dev/mi_vpe") == 0)) {
-						fprintf(stderr,
-							"[respawn] cold-init: closing %s\n",
-							target);
-						close(fd);
-						closed_count++;
-						continue;
-					}
 					skipped_count++;
 					continue;
 				}

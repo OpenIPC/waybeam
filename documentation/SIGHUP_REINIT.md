@@ -25,7 +25,7 @@ the running pipeline was built from (`star6e_runtime_try_rebuild()`):
 - **Process-level respawn (fork+exec, the cycle below):** everything else,
   including any `audio.*` change. The log names the key:
   `> Reinit: audio.enabled changed, respawning`.
-- **Fallbacks:** a rebuild with no frame within 3 s of its start-up respawns (cold VIF/VPE).
+- **Fallbacks:** a rebuild with no frame within 3 s of its start-up respawns.
   A rebuild that hangs past 10 s reboots (`sysrq-b`).
 
 ## Why rebuilds used to respawn
