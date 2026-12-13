@@ -616,6 +616,27 @@ static uint32_t sensor_running_fps(uint32_t mode_max)
 
 /* A failed apply rolls the config back, so the sensor too, and rebinds at
  * the rate the sensor then runs (src == dst: every frame). */
+/* Re-issue the ch0 VPE->VENC bind at src:dst, retrying the bind once.  On
+ * failure VENC is left unbound: log it and leave the rate unknown, so the
+ * next fps apply rebinds whatever the rate. */
+static int rebind_ch0(const char *what, uint32_t src, uint32_t dst)
+{
+	int unbind_ret, bind_ret = -1, tries;
+
+	unbind_ret = MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
+		&g_star6e_control_ctx.venc_port);
+	for (tries = 0; tries < 2 && bind_ret != 0; tries++)
+		bind_ret = MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
+			&g_star6e_control_ctx.venc_port, src, dst,
+			I6_SYS_LINK_FRAMEBASE, 0);
+	if (bind_ret == 0)
+		return 0;
+	fprintf(stderr, "> %s VPE->VENC %u:%u failed (unbind %d, bind %d): "
+		"encoder unbound\n", what, src, dst, unbind_ret, bind_ret);
+	g_star6e_control_ctx.delivered_fps = 0;
+	return -1;
+}
+
 static void fps_apply_failed(uint32_t raised_from, uint32_t mode_max)
 {
 	uint32_t running;
@@ -623,18 +644,8 @@ static void fps_apply_failed(uint32_t raised_from, uint32_t mode_max)
 	if (raised_from)
 		(void)program_sensor_fps(raised_from);
 	running = sensor_running_fps(mode_max);
-	MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
-		&g_star6e_control_ctx.venc_port);
-	if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
-	    &g_star6e_control_ctx.venc_port, running, running,
-	    I6_SYS_LINK_FRAMEBASE, 0) != 0) {
-		fprintf(stderr, "> Restore bind VPE->VENC %u:%u failed: "
-			"encoder unbound\n", running, running);
-		/* Unknown delivery: the next apply at any rate rebinds. */
-		g_star6e_control_ctx.delivered_fps = 0;
-		return;
-	}
-	set_delivered_fps(running);
+	if (rebind_ch0("Restore bind", running, running) == 0)
+		set_delivered_fps(running);
 }
 
 static int apply_fps(uint32_t fps)
@@ -678,8 +689,8 @@ static int apply_fps(uint32_t fps)
 		&g_star6e_control_ctx.venc_port, bind_src, fps,
 		I6_SYS_LINK_FRAMEBASE, 0);
 	if (bind_ret != 0) {
-		printf("> Rebind VPE->VENC at %u:%u fps failed %d, restoring\n",
-			bind_src, fps, bind_ret);
+		fprintf(stderr, "> Rebind VPE->VENC at %u:%u fps failed %d, "
+			"restoring\n", bind_src, fps, bind_ret);
 		fps_apply_failed(raised_from, sensor_fps);
 		return -1;
 	}
@@ -704,9 +715,11 @@ static int apply_fps(uint32_t fps)
 			g_star6e_control_ctx.vcfg->video0.bitrate : 0;
 
 		set_delivered_fps(fps);
-		if (cfg_kbps > 0 &&
+		/* An unknown old rate (a failed restore or rebind) may have
+		 * left any budget in place: re-program it. */
+		if (cfg_kbps > 0 && (old_delivered == 0 ||
 		    rc_compensate_kbps(cfg_kbps, old_delivered) !=
-		    rc_compensate_kbps(cfg_kbps, fps))
+		    rc_compensate_kbps(cfg_kbps, fps)))
 			(void)apply_bitrate(cfg_kbps);
 	}
 
@@ -2037,6 +2050,19 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg)
 		snprintf(g_star6e_control_ctx.applied_server,
 			sizeof(g_star6e_control_ctx.applied_server), "%s",
 			vcfg->outgoing.server);
+}
+
+void star6e_controls_rebind_main(void)
+{
+	uint32_t src = sensor_running_fps(g_star6e_control_ctx.sensor_fps);
+	uint32_t dst = g_star6e_control_ctx.delivered_fps;
+
+	/* A failed restore left the rate unknown: bind pass-through, and leave
+	 * it unknown so the next fps apply programs the bind, the encoder RC
+	 * and the RTP clock together. */
+	if (dst == 0)
+		dst = src;
+	(void)rebind_ch0("Rebind", src, dst);
 }
 
 void star6e_controls_reset(void)
