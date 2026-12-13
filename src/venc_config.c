@@ -1713,23 +1713,11 @@ static int key_in(const char *path, const char *const *list)
 	return 0;
 }
 
-/* Some entry of list is path itself or one of its children. */
-static int key_covers(const char *path, const char *const *list)
-{
-	for (; list && *list; list++)
-		if (key_under(*list, path))
-			return 1;
-	return 0;
-}
-
-/* 1 = path may differ.  A path is denied when it is under a deny entry or
- * holds one ("record" differing as a whole would hide "record.mode", e.g.
- * when one side's object could not be built).  Records the first offender. */
+/* 1 = path may differ.  Records the first offender. */
 static int change_allowed(const char *path, const char *const *allow,
-	const char *const *deny, char *bad, size_t bad_len)
+	char *bad, size_t bad_len)
 {
-	if (key_in(path, allow) && !key_in(path, deny) &&
-	    !key_covers(path, deny))
+	if (key_in(path, allow))
 		return 1;
 	if (bad && bad_len)
 		snprintf(bad, bad_len, "%s", path);
@@ -1739,8 +1727,7 @@ static int change_allowed(const char *path, const char *const *allow,
 /* Walk every key of a, then the keys only b has.  Objects recurse; anything
  * else is compared whole. */
 static int changes_within(const cJSON *a, const cJSON *b, const char *prefix,
-	const char *const *allow, const char *const *deny,
-	char *bad, size_t bad_len)
+	const char *const *allow, char *bad, size_t bad_len)
 {
 	const cJSON *it;
 	char path[160];
@@ -1752,11 +1739,11 @@ static int changes_within(const cJSON *a, const cJSON *b, const char *prefix,
 		snprintf(path, sizeof(path), "%s%s%s", prefix,
 			prefix[0] ? "." : "", it->string);
 		if (other && cJSON_IsObject(it) && cJSON_IsObject(other)) {
-			if (!changes_within(it, other, path, allow, deny,
-			    bad, bad_len))
+			if (!changes_within(it, other, path, allow, bad,
+			    bad_len))
 				return 0;
 		} else if (!other || !cJSON_Compare(it, other, 1)) {
-			if (!change_allowed(path, allow, deny, bad, bad_len))
+			if (!change_allowed(path, allow, bad, bad_len))
 				return 0;
 		}
 	}
@@ -1765,15 +1752,14 @@ static int changes_within(const cJSON *a, const cJSON *b, const char *prefix,
 			continue;
 		snprintf(path, sizeof(path), "%s%s%s", prefix,
 			prefix[0] ? "." : "", it->string);
-		if (!change_allowed(path, allow, deny, bad, bad_len))
+		if (!change_allowed(path, allow, bad, bad_len))
 			return 0;
 	}
 	return 1;
 }
 
 int venc_config_changes_within(const VencConfig *a, const VencConfig *b,
-	const char *const *allow, const char *const *deny,
-	char *bad, size_t bad_len)
+	const char *const *allow, char *bad, size_t bad_len)
 {
 	cJSON *ja, *jb;
 	int ret = -1;
@@ -1785,7 +1771,7 @@ int venc_config_changes_within(const VencConfig *a, const VencConfig *b,
 	ja = config_to_cjson(a);
 	jb = config_to_cjson(b);
 	if (ja && jb)
-		ret = changes_within(ja, jb, "", allow, deny, bad, bad_len);
+		ret = changes_within(ja, jb, "", allow, bad, bad_len);
 	cJSON_Delete(ja);
 	cJSON_Delete(jb);
 	return ret;

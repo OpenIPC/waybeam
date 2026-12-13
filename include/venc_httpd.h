@@ -49,9 +49,9 @@ void venc_httpd_stop(void);
  * returns, the caller may safely tear down state that route handlers
  * dereference (vendor SDK channels, control contexts, ring buffers).
  *
- * Idempotent.  Safe to call before venc_httpd_start() or after
- * venc_httpd_stop() — in either case the flag is just set with no
- * worker contention.
+ * Pauses nest (see venc_httpd_resume).  Safe to call before
+ * venc_httpd_start() or after venc_httpd_stop() — in either case the depth
+ * is just raised with no worker contention.
  *
  * Lock ordering: do NOT call while holding any mutex that a route
  * handler might also acquire (e.g. g_cfg_mutex), since handlers take
