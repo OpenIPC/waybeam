@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.47.0`
+- `contract_version`: `0.48.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -35,6 +35,7 @@
 | `video0.frameGateCloseSlots` / `frameGateMaxClosedMs` | true | true | true (**from 0.85.4**) |
 | `outgoing.sidecarPort` | true | true | true (**from 0.74.0**) |
 | `outgoing.fec` | true | true (**from 0.89.0**) | true (**from 0.88.0**) |
+| `outgoing.fecPercent` | true (**from 0.96.24**) | true (**from 0.96.24**) | true (**from 0.96.24**) |
 | `image.mirror` / `image.flip` | true | true | true (**from 0.75.0**) |
 | `image.rotate` | true | true | **false** |
 | `audio.speaker` / `speakerVolume` / `speakerGpio` / `speakerGpioInverted` / `speakerPort` | **false** | **false** | true (**from 0.96.18**) |
@@ -110,8 +111,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.23",
-    "contract_version": "0.47.0",
+    "app_version": "0.96.24",
+    "contract_version": "0.48.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -656,9 +657,10 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   it; every backend now validates it, so a Maruko config pairing `fec:true`
   with a `frame-shm://` server no longer loads. All backends send identical parity. Sends Reed–Solomon parity after each frame's
   packets on the same socket, per `protocols/venc-fec.md` in the coordination repo:
-  PT 100, its own SSRC and sequence space, at most 3800 B per datagram, 25 % of the
-  video. `video0.bitrate` stays the **total** on the wire: the encoder is programmed
-  with 4/5 of it (at startup and on every live write), parity takes the rest.
+  PT 100, its own SSRC and sequence space, at most 3800 B per datagram,
+  `outgoing.fecPercent` of the video. `video0.bitrate` stays the **total** on
+  the wire: the encoder is programmed with its video share (at startup and on
+  every live write), parity takes the rest.
   Requires a `udp://` or `unix://` server (or none yet), and
   `maxPayloadSize <= 3780`; those combinations are rejected, including a live
   `maxPayloadSize` above 3780 while it is on. The rule is checked on the whole
@@ -668,6 +670,25 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   A live toggle re-programs the encoder bitrate (one IDR on Star6E, none on
   CV610, where the GOP cadence runs straight through; one on Maruko) and parity
   starts or stops at the next frame boundary; a toggle never splits a frame.
+- `outgoing.fecPercent` / `outgoing.fec_percent` (from venc 0.96.24): Live
+  integer 5..60, default `25` (the fixed ratio before 0.96.24). RS parity as
+  a percentage of the video's datagram bytes, held by a byte budget carried
+  between frames. Every block (every frame up to 40 packets) gets at least
+  one parity datagram: one the budget cannot pay for is borrowed and repaid
+  by later frames, so the average stays at the percent. On frames of only a
+  few packets one parity datagram costs more than the percent (about
+  130/packets %); then the floor wins, parity never exceeds 60 % of the
+  video, and a block the 60 % cannot pay for goes without
+  (`fecUnprotected`). The encoder is given `total x 100 / (100 + p)`, where
+  `p` is the percent or, when more, what the floor really costs: measured on
+  the stream once it has sent parity for 16 frames, estimated from
+  `video0.bitrate`, `fps`, `sliceCount` and `maxPayloadSize` before that, at
+  most 60. It is re-worked out on every `video0.bitrate` write, so
+  `video0.bitrate` stays the wire total. Outside 5..60 the API answers 409;
+  a config file value is clamped. A change while `outgoing.fec` is on
+  re-programs the encoder bitrate (one IDR on Star6E and Maruko, none on
+  CV610); while it is off it is only stored. Same live group as
+  `outgoing.fec`, so `fec=true&fecPercent=40` applies as one change.
 - `outgoing.connected_udp`: When `true`, calls `connect()` on the UDP socket so the kernel
   returns ICMP port-unreachable errors via `sendmsg()`. Useful for detecting that a receiver
   is down. Default `false` (fire-and-forget).
@@ -1672,6 +1693,7 @@ Response `200` (UDP/Unix kernel-buffer fill_pct):
     "transportDrops": 0,
     "packetsSent": 184523,
     "fecParityPkts": 0,
+    "fecParityDrops": 0,
     "fecUnprotected": 0,
     "rtpPayload": 1400,
     "badAuDrops": 0,
@@ -1693,11 +1715,12 @@ Field reference:
 | `transport` | `"frame-shm"`, `"udp"`, `"unix"`, or `"none"` |
 | `fillPct` | Current fill ratio `0..100`.  For frame-shm, ring fill.  For UDP, kernel send-buffer fill.  For Unix, fill against the peer's datagram queue — see the note below |
 | `inPressure` | Point-in-time HTTP snapshot: true when the current `fillPct >= 75`, false otherwise. The RTP sidecar field uses 75/50 hysteresis |
-| `transportDrops` | Lifetime drops: ring-full for frame-shm; unsent datagrams after `EAGAIN`/`ENOBUFS` or frame-budget exhaustion for UDP/Unix |
+| `transportDrops` | Lifetime drops: ring-full for frame-shm; unsent video datagrams after `EAGAIN`/`ENOBUFS` or frame-budget exhaustion for UDP/Unix. RS parity the socket refuses is `fecParityDrops`, never counted here |
 | `pressureDrops` | Frames dropped by the in-process backpressure path while a sidecar probe was subscribed |
 | `packetsSent` | Lifetime sends accepted: datagrams on `udp://`/`unix://`.  Absent on `frame-shm://`, which reports whole frames as `framesSent` instead |
-| `fecParityPkts` | (`udp`/`unix` only) Lifetime RS parity datagrams that reached the socket (`outgoing.fec`); included in `packetsSent`. No parity is built for a frame whose video flush already gave up, so a parity drop in `transportDrops` means the socket refused parity after the video went out |
-| `fecUnprotected` | (`udp`/`unix` only) Lifetime source packets sent with no parity: blocks whose 25 % byte credit bought none (small frames share protection) packets past the 256-per-frame cap (the first 256 stay protected), or frames that went out whole after the 4 ms flush budget ran out (no parity is built then). Packets the socket refused are `transportDrops`, never counted here |
+| `fecParityPkts` | (`udp`/`unix` only) Lifetime RS parity datagrams that reached the socket (`outgoing.fec`); included in `packetsSent`. No parity is built for a frame whose video flush already gave up |
+| `fecParityDrops` | (`udp`/`unix` only) Lifetime RS parity datagrams the socket refused (`EAGAIN`/`ENOBUFS`, a send error, or the frame's flush budget running out during parity) after the frame's video went out. Before 0.48.0 these were counted in `transportDrops` |
+| `fecUnprotected` | (`udp`/`unix` only) Lifetime source packets sent with no parity: blocks whose one-parity floor the 60 % cap could not pay for (frames of one or two packets), packets past the 256-per-frame cap (the first 256 stay protected), or frames that went out whole after the 4 ms flush budget ran out (no parity is built then). Packets the socket refused are `transportDrops`, never counted here |
 | `rtpPayload` | (`udp`/`unix` only) RTP payload size of the last video frame. `outgoing.maxPayloadSize` with `outgoing.fec` off; with it on, venc derives it: 3/2 of the smoothed mean non-IRAP slice, between 1400 (or a lower `maxPayloadSize`) and `maxPayloadSize`. Raise `maxPayloadSize` to the link's limit (at most 3780) to let it grow |
 | `frameEndLatencyUs` / `frameEndLatencyMaxUs` | (CV610 only) Capture to the frame's last encoded slice, in µs: mean and max over the last second of frames (`0` until the first second closes). Capture time is the encoder's PTS on the monotonic clock. With `video0.low_latency` the frame's earlier slices are already on the wire by then |
 | `framesSent` | (`frame-shm` only) Lifetime whole frames written into the ring.  The `frame-shm` counterpart of `packetsSent`: this transport carries one access unit per slot, not packets |
@@ -1953,7 +1976,7 @@ in Notes. As of `contract_version: 0.29.0`:
 | `/api/v1/awb` | live | live | All three backends register `query_awb_info`. CV610 serves `ot_isp_wb_info` plus `ot_isp_exp_info` (the AE's own applied `exp_time`, `a_gain`, `isp_d_gain`, `ave_lum`) — a different payload from the SigmaStar one, and the instrument the `isp.gainMax`/`isp.shutterMaxUs` mapping was verified against. |
 | `/api/v1/ae` | live + `runtime.active_precrop` | live + `runtime.active_precrop` | Both backends now include `runtime.active_precrop` in the AE response (Maruko parity landed in `0.8.4`). |
 | RTP sidecar (`outgoing.sidecarPort`, UDP :5602) | yes | yes | **CV610 from 0.74.0**; before that `src/rtp_sidecar.c` was not compiled into the CV610 binary at all, so the field was accepted, persisted and silently did nothing. CV610 emits the base FRAME plus TRANSPORT_INFO. It has no detector, so the DETECT trailer is never appended (ATTITUDE has no producer on any backend since 0.96.5); ENC_INFO carries `frame_size_bytes`, `frame_type`, `qp` (the encoder's `h265_info.start_qp`) and `frames_since_idr`; `complexity`, `scene_change`, `gop_state` **and `idr_inserted`** are 0 on all three backends since 0.96.4, when the SigmaStar scene detector (their only writer) was removed; Star6E and Maruko now fill ENC_INFO the same way CV610 does, minus `qp`. **`idr_inserted` is deliberately not produced** (corrected on CV610 in 0.81.0, which briefly set it): the field means "the controller *requested* an IDR after this frame", and no backend has such a controller. Setting it on every IDR would duplicate `frame_type` and `FLAG_KEYFRAME` — a ground consumer summing it as "IDR insertions" would read a once-per-GOP static scene as one insertion per second. **`qp` is CV610-only**: the SigmaStar encoder populates only `refType` in its H.265 stream-info struct — `size`, all eight CU counts, `updAttrCnt` and `startQual` read 0 on the device (dumped on i6 at 0.79.0; the struct offset is correct, since `refType` lands exactly where the header says). Reading `startQual` into the trailer was tried and shipped zeros, so Star6E and Maruko leave `qp` at 0 rather than advertise a value that is always 0. Recovering a per-frame QP there means parsing `slice_qp_delta` out of the slice header. Under `frame-shm://` only `seq_count` is 0 on every backend (the packetizer never runs, so no sequence numbers are consumed); `ssrc`, `rtp_timestamp` and `seq_first` are seeded and non-zero, because the RTP session is seeded for every transport. The trailer carries the ring state. |
-| `/api/v1/transport/status` | yes | yes | Two distinct field sets by transport: `frame-shm://` (ring fields plus `ringLowWaterSlots`/`otherDrops`) and UDP/Unix (socket subset). `badAuDrops` appears on every transport. **CV610** serves the same endpoint but emits no `badAuDrops` (no packet-table validation in its stream path); its `frame-shm` branch does carry `ringLowWaterSlots` and `otherDrops`, and from 0.88.0 its `udp`/`unix` branch carries `fecParityPkts`, `fecUnprotected` and `rtpPayload`. **Maruko** carries those three from 0.89.0. |
+| `/api/v1/transport/status` | yes | yes | Two distinct field sets by transport: `frame-shm://` (ring fields plus `ringLowWaterSlots`/`otherDrops`) and UDP/Unix (socket subset). `badAuDrops` appears on every transport. **CV610** serves the same endpoint but emits no `badAuDrops` (no packet-table validation in its stream path); its `frame-shm` branch does carry `ringLowWaterSlots` and `otherDrops`, and from 0.88.0 its `udp`/`unix` branch carries `fecParityPkts`, `fecUnprotected` and `rtpPayload`. **Maruko** carries those three from 0.89.0. All three backends carry `fecParityDrops` from contract 0.48.0. |
 | `/api/v1/idr/stats` | yes | yes | Identical schema; values reflect each backend's IDR rate-limit. |
 | `video0.codec=h264` | 404 unknown_field | 404 unknown_field | Field retired in 0.10.12; codec is hardcoded H.265 on both backends. |
 | `video0.framing` / `zoom_x` / `zoom_y` | yes | partial | `framing` requires reinit; zoom presets work on both backends, the `stab` preset is Star6E-only (no-op on Maruko); `zoom_x/y` are live pan controls (ignored under `stab`). |
@@ -1963,6 +1986,13 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`), programmed through `pipeline_common_roi_region`. `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **A negative `roi_qp` only ever raises QP (from 0.96.12).** The whole map is lifted by `|roi_qp|`: the innermost band is programmed at delta 0, the outer bands at `|roi_qp|` minus their taper, and a full-frame region at index 0 puts everything outside the bands at `+|roi_qp|` (so `roi_steps + 1` regions, at most 5). The centre is still `|roi_qp|` sharper than the edges, but CBR now pays for it by *lowering* the frame QP instead of raising it. Before 0.96.12 the delta was subtracted from the frame QP, CBR raised the base QP roughly 1:1 to compensate and pinned at the RC ceiling once `base_qp + |roi_qp|` passed it, and the target was missed by multiples: on CV610 (OS02K10 1080p100, `roiQp -20`) **25x** a 1000 kbps target with every frame at QP 51, and 1.4x / 5.8x / 12.0x with `max_qp` 45/40/35. With the lift the same bench held 98-100% of target at 1000, 4000, 10000 and 20000 kbps while the frame QP fell by 2-3 (45.5 -> 42.7 at 1000 kbps). `video0.max_qp` no longer interacts with `roi_qp` that way: a frame QP already at the ceiling only leaves the edges no room to get coarser. Since 0.80.0 a sustained overrun from any cause is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.48.0` (additive, with a narrower counter; from venc 0.96.24):
+  new live `outgoing.fecPercent` (5..60, default 25) on every backend: RS
+  parity as a percentage of the video, at least one parity datagram per
+  block, at most 60 %. `GET /api/v1/transport/status` on `udp://` and
+  `unix://` gains `fecParityDrops` on every backend: RS parity datagrams the
+  socket refused. They are no longer counted in `transportDrops`, which (and
+  the RTP sidecar's `transport_drops`) now counts video datagrams only.
 - `0.47.0` (additive; from venc 0.96.18): speaker playback on CV610.
   `GET /api/v1/audio/play`, `/api/v1/audio/stop` and
   `/api/v1/audio/playback`, registered when `audio.speaker=true`; files are

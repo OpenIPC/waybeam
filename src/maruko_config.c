@@ -1,4 +1,5 @@
 #include "maruko_config.h"
+#include "venc_fec.h"
 
 #include "codec_config.h"
 #include "pipeline_common.h"
@@ -83,6 +84,9 @@ int maruko_config_from_venc(const VencConfig *vcfg, MarukoBackendConfig *cfg)
 
 	cfg->rtp_payload_size = vcfg->outgoing.max_payload_size;
 	cfg->fec = vcfg->outgoing.fec;
+	cfg->fec_percent = vcfg->outgoing.fec_percent;
+	cfg->fec_split_pm = cfg->fec ?
+		venc_fec_split_pm(NULL, cfg->fec_percent, vcfg) : 0;
 	cfg->sidecar_port = vcfg->outgoing.sidecar_port;
 
 	if (vcfg->outgoing.server[0] &&

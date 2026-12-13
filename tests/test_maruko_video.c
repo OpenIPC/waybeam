@@ -305,6 +305,72 @@ static int test_maruko_video_fec(void)
 	return failures;
 }
 
+/* Parity the socket refuses is fec.parity_drops, never socket_drops or
+ * send_errors, which count video (the sidecar's transport_drops and the
+ * frame's fec_lost0 baseline).  A unix:// peer queue with room for exactly
+ * the frame's slices refuses its parity, which is longer than any slice. */
+static int test_maruko_video_fec_parity_drops(void)
+{
+	static uint8_t buf[MK_FEC_SLICES * 1300];
+	uint8_t fill[12 + 2 + 800 + (MK_FEC_SLICES - 1) * 100]; /* largest slice */
+	MarukoOutput output;
+	MarukoBackendConfig cfg;
+	MarukoRtpState rtp;
+	H26xParamSets params;
+	VencOutputUri uri;
+	i6c_venc_pack pack;
+	i6c_venc_strm stream;
+	struct sockaddr_un a;
+	char server[96];
+	int failures = 0, rx, flags, queued = 0;
+	size_t len;
+
+	memset(&a, 0, sizeof(a));
+	a.sun_family = AF_UNIX;
+	len = (size_t)snprintf(a.sun_path + 1, sizeof(a.sun_path) - 1,
+		"test_mk_fec_pdrop_%ld", (long)getpid());
+	rx = socket(AF_UNIX, SOCK_DGRAM, 0);
+	CHECK("mk fec pdrop: receiver", rx >= 0 &&
+		bind(rx, (struct sockaddr *)&a, (socklen_t)
+			(offsetof(struct sockaddr_un, sun_path) + 1 + len)) == 0);
+	snprintf(server, sizeof(server), "unix://%s", a.sun_path + 1);
+	memset(&output, 0, sizeof(output));
+	memset(&cfg, 0, sizeof(cfg));
+	memset(&params, 0, sizeof(params));
+	cfg.rc_codec = PT_H265;
+	cfg.rtp_payload_size = 3780;
+	maruko_video_init_rtp_state(&rtp, PT_H265, 60);
+	CHECK("mk fec pdrop: output",
+		venc_config_parse_output_uri(server, &uri) == 0 &&
+		maruko_output_init(&output, &uri, 0, 0) == 0 &&
+		maruko_output_set_fec(&output, 1) == 0);
+
+	/* Fill the peer queue, then free one datagram per slice. */
+	memset(fill, 'F', sizeof(fill));
+	flags = fcntl(output.socket_handle, F_GETFL, 0);
+	(void)fcntl(output.socket_handle, F_SETFL, flags | O_NONBLOCK);
+	while (sendto(output.socket_handle, fill, sizeof(fill), 0,
+	    (const struct sockaddr *)&output.dst, output.dst_len) > 0)
+		queued++;
+	(void)fcntl(output.socket_handle, F_SETFL, flags);
+	CHECK("mk fec pdrop: queue holds more than the frame",
+		queued > MK_FEC_SLICES);
+	for (int i = 0; i < MK_FEC_SLICES; i++)
+		(void)recv(rx, fill, sizeof(fill), 0);
+
+	mk_fec_frame(&pack, &stream, buf, 0);
+	(void)maruko_video_send_frame(&stream, &output, &rtp, &params, &cfg, NULL);
+	CHECK("mk fec pdrop: the video went out, uncounted as lost",
+		output.socket_writes == MK_FEC_SLICES &&
+		output.socket_drops == 0 && output.send_errors == 0);
+	CHECK("mk fec pdrop: refused parity is fec.parity_drops",
+		output.fec.parity_drops > 0 && output.fec.parity_pkts == 0);
+
+	maruko_output_teardown(&output);
+	close(rx);
+	return failures;
+}
+
 static void *mk_delayed_drain(void *opaque)
 {
 	int *fd_stop = opaque;	/* [0] socket, [1] stop flag */
@@ -453,6 +519,7 @@ int test_maruko_video(void)
 	failures += test_maruko_flatten_matches_the_star6e_contract();
 	failures += test_maruko_flatten_refuses_an_access_unit_over_the_queue_cap();
 	failures += test_maruko_video_fec();
+	failures += test_maruko_video_fec_parity_drops();
 	failures += test_maruko_frame_ring_single_nal_idr();
 	failures += test_maruko_output_unix_stall_calibrates();
 	unsigned int info_cap;

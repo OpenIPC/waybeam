@@ -24,17 +24,21 @@ extern "C" {
 #define VENC_OUTPUT_PAYLOAD_CEILING_BYTES 4000
 #define VENC_OUTPUT_PAYLOAD_MIN_BYTES 576
 
-/* outgoing.fec (protocols/venc-fec.md): parity is 1/VENC_FEC_PARITY_DIV of
- * the video, and the commanded video0.bitrate is the TOTAL on the wire, so
- * the encoder gets DIV/(DIV+1) of it.  The payload cap keeps a parity
+/* outgoing.fec (protocols/venc-fec.md): parity is outgoing.fecPercent of
+ * the video, at least one datagram per block, and the commanded
+ * video0.bitrate is the TOTAL on the wire, so the encoder gets the video
+ * share of it (venc_fec_split_pm).  The payload cap keeps a parity
  * datagram (payload + 20 B) within the receiving link's 3800 B datagram
  * limit. */
-#define VENC_FEC_PARITY_DIV 4
+#define VENC_FEC_PERCENT_MIN 5
+#define VENC_FEC_PERCENT_MAX 60      /* also the cap with the 1-parity floor */
+#define VENC_FEC_PERCENT_DEFAULT 25
 #define VENC_FEC_MAX_PAYLOAD_BYTES 3780
-static inline uint32_t venc_fec_video_kbps(int fec, uint32_t total_kbps)
+/* split_pm: parity per mille of the video (venc_fec_split_pm), 0 = off. */
+static inline uint32_t venc_fec_video_kbps(uint32_t split_pm,
+	uint32_t total_kbps)
 {
-	return fec ? (uint32_t)((uint64_t)total_kbps * VENC_FEC_PARITY_DIV /
-		(VENC_FEC_PARITY_DIV + 1)) : total_kbps;
+	return (uint32_t)((uint64_t)total_kbps * 1000 / (1000 + split_pm));
 }
 
 /* With outgoing.fec the RTP payload size is derived, not only capped: 3/2
@@ -291,6 +295,7 @@ typedef struct {
 	                                      * or "frame-shm://name" */
 	uint16_t max_payload_size;
 	bool fec;                       /* RS parity, protocols/venc-fec.md */
+	uint16_t fec_percent;           /* parity, % of the video */
 	bool connected_udp;             /* connect() socket (skip per-packet routing) */
 	bool allow_unix_encoder_stall;   /* preserve blocking unix:// send semantics */
 	int32_t audio_port;                 /* <0  = record-only: audio is captured and
