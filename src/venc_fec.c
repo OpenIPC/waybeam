@@ -2,6 +2,7 @@
 
 #include "rs_fec.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,10 @@ int venc_fec_set(VencFec *fec, int on)
 	}
 	if (on && !__atomic_load_n(&fec->percent, __ATOMIC_RELAXED))
 		venc_fec_set_percent(fec, VENC_FEC_PERCENT_DEFAULT);
+	/* An earlier session's measurement is no guide to this one (the
+	 * producer restarts its own at the first frame with FEC on). */
+	if (on && !__atomic_load_n(&fec->on, __ATOMIC_RELAXED))
+		__atomic_store_n(&fec->measured, 0, __ATOMIC_RELAXED);
 	/* Release: the producer acquires this at begin_frame before it
 	 * touches the arena set up above. */
 	__atomic_store_n(&fec->on, on ? 1 : 0, __ATOMIC_RELEASE);
@@ -73,12 +78,15 @@ static uint32_t prior_packets(const VencConfig *cfg)
 uint32_t venc_fec_split_pm(const VencFec *fec, unsigned percent,
 	const VencConfig *cfg)
 {
+	const uint32_t m = fec ?
+		__atomic_load_n(&fec->measured, __ATOMIC_RELAXED) : 0;
 	uint32_t pm = percent * 10, floor_pm = 0;
 
-	/* The measurement only at the percent it was taken at: after a change
-	 * of percent it still reads the old one until the stream re-measures. */
-	if (fec && __atomic_load_n(&fec->percent, __ATOMIC_RELAXED) == percent)
-		floor_pm = __atomic_load_n(&fec->actual_pm, __ATOMIC_RELAXED);
+	/* A measurement taken at this percent or below: the floor's cost does
+	 * not depend on the percent, so it bounds the split from below.  One
+	 * taken at a higher percent may be mostly that percent: not used. */
+	if (m && m >> 16 <= percent)
+		floor_pm = m & 0xFFFF;
 	/* One parity per frame: its symbol is the longest packet, about 1.3x
 	 * the mean with the payload at 3/2 of the mean slice. */
 	if (!floor_pm && cfg)
@@ -88,12 +96,69 @@ uint32_t venc_fec_split_pm(const VencFec *fec, unsigned percent,
 	return pm > VENC_FEC_PERCENT_MAX * 10 ? VENC_FEC_PERCENT_MAX * 10 : pm;
 }
 
+uint32_t venc_fec_live_split_pm(const VencFec *fec, const VencConfig *cfg)
+{
+	if (!fec || !__atomic_load_n(&fec->on, __ATOMIC_RELAXED))
+		return 0;
+	return venc_fec_split_pm(fec,
+		__atomic_load_n(&fec->percent, __ATOMIC_RELAXED), cfg);
+}
+
+int venc_fec_apply(VencFec *fec, int on, unsigned percent,
+	const VencConfig *cfg, int (*program)(void *ctx, uint32_t split_pm),
+	int (*set_on)(void *ctx, int on), void *ctx)
+{
+	const int was_on = __atomic_load_n(&fec->on, __ATOMIC_RELAXED);
+	const unsigned old_pct = __atomic_load_n(&fec->percent, __ATOMIC_RELAXED);
+	uint32_t split;
+
+	on = on ? 1 : 0;
+	if (was_on == on && (!on || old_pct == percent))
+		return 0;
+	if (!on) {
+		if (set_on(ctx, 0) != 0)
+			return -1;
+		if (program(ctx, 0) != 0) {
+			(void)set_on(ctx, 1);
+			return -1;
+		}
+		fprintf(stderr, "> outgoing.fec off (live)\n");
+		return 0;
+	}
+	/* Off before: its measurement is from an earlier session. */
+	split = venc_fec_split_pm(was_on ? fec : NULL, percent, cfg);
+	if (percent < old_pct)  /* parity shrinks before the video grows */
+		venc_fec_set_percent(fec, percent);
+	if (program(ctx, split) != 0) {
+		venc_fec_set_percent(fec, old_pct);
+		return -1;
+	}
+	venc_fec_set_percent(fec, percent);
+	if (!was_on && set_on(ctx, 1) != 0) {
+		venc_fec_set_percent(fec, old_pct);
+		(void)program(ctx, 0);
+		return -1;
+	}
+	fprintf(stderr, "> outgoing.fec on, %u %% (live)\n", percent);
+	return 0;
+}
+
 void venc_fec_begin_frame(VencFec *fec)
 {
+	const int was = fec->frame;
+	unsigned percent;
+
 	fec->count = 0;
 	/* Latched per frame so a live change never splits one. */
 	fec->frame = __atomic_load_n(&fec->on, __ATOMIC_ACQUIRE);
-	fec->frame_percent = __atomic_load_n(&fec->percent, __ATOMIC_RELAXED);
+	percent = __atomic_load_n(&fec->percent, __ATOMIC_RELAXED);
+	/* A new percent, or FEC back on: measure afresh, not a blend. */
+	if (fec->frame && (!was || percent != fec->frame_percent)) {
+		fec->frames = 0;
+		fec->parity_ew = 0;
+		fec->video_ew = 0;
+	}
+	fec->frame_percent = percent;
 }
 
 /* Keep a packet's payload as a source symbol: 2 B length, then the payload
@@ -201,9 +266,12 @@ void venc_fec_emit(VencFec *fec, RtpPacketizerWriteFn write, void *opaque)
 	/* What parity really costs, for the next encoder split. */
 	fec->parity_ew = ewma(fec->parity_ew, (uint32_t)parity_bytes);
 	fec->video_ew = ewma(fec->video_ew, (uint32_t)video_bytes);
-	if (++fec->frames >= 16 && fec->video_ew)
-		__atomic_store_n(&fec->actual_pm, (uint32_t)((uint64_t)
-			fec->parity_ew * 1000 / fec->video_ew), __ATOMIC_RELAXED);
+	if (++fec->frames >= 16 && fec->video_ew) {
+		const uint64_t pm = (uint64_t)fec->parity_ew * 1000 / fec->video_ew;
+
+		__atomic_store_n(&fec->measured, fec->frame_percent << 16 |
+			(uint32_t)(pm < 0xFFFF ? pm : 0xFFFF), __ATOMIC_RELAXED);
+	}
 	for (b = 0, first = 0; b < nb; first += k[b], b++) {
 		const uint8_t *src = fec->arena +
 			(size_t)first * VENC_FEC_SYM_MAX;
@@ -249,5 +317,5 @@ void venc_fec_free(VencFec *fec)
 	fec->parity_ew = 0;
 	fec->video_ew = 0;
 	fec->frames = 0;
-	__atomic_store_n(&fec->actual_pm, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&fec->measured, 0, __ATOMIC_RELAXED);
 }

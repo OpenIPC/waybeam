@@ -323,11 +323,8 @@ static uint32_t fec_split_pm(void)
 {
 	const Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
 
-	if (!ps || !__atomic_load_n(&ps->output.fec.on, __ATOMIC_RELAXED))
-		return 0;
-	return venc_fec_split_pm(&ps->output.fec, __atomic_load_n(
-		&ps->output.fec.percent, __ATOMIC_RELAXED),
-		g_star6e_control_ctx.vcfg);
+	return ps ? venc_fec_live_split_pm(&ps->output.fec,
+		g_star6e_control_ctx.vcfg) : 0;
 }
 
 static int apply_bitrate(uint32_t kbps)
@@ -1656,47 +1653,26 @@ static int apply_max_payload_size(uint16_t size)
  * free.  Rate first when parity starts or grows, parity first when it stops
  * or shrinks: no frame carries parity on top of a video rate with no room
  * for it. */
+static int fec_program(void *ctx, uint32_t split_pm)
+{
+	(void)ctx;
+	return program_bitrate(g_star6e_control_ctx.vcfg->video0.bitrate,
+		split_pm);
+}
+
+static int fec_set_on(void *ctx, int on)
+{
+	return star6e_output_set_fec(ctx, on);
+}
+
 static int apply_fec(bool on, uint16_t percent)
 {
 	Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
-	VencFec *fec;
-	uint32_t total, split;
-	unsigned old_pct;
-	int was_on;
 
 	if (!ps || !g_star6e_control_ctx.vcfg)
 		return -1;
-	fec = &ps->output.fec;
-	was_on = __atomic_load_n(&fec->on, __ATOMIC_RELAXED);
-	old_pct = __atomic_load_n(&fec->percent, __ATOMIC_RELAXED);
-	if (was_on == (int)on && (!on || old_pct == percent))
-		return 0;
-	total = g_star6e_control_ctx.vcfg->video0.bitrate;
-	if (!on) {
-		if (star6e_output_set_fec(&ps->output, 0) != 0)
-			return -1;
-		if (program_bitrate(total, 0) != 0) {
-			(void)star6e_output_set_fec(&ps->output, 1);
-			return -1;
-		}
-		fprintf(stderr, "> outgoing.fec off (live)\n");
-		return 0;
-	}
-	split = venc_fec_split_pm(fec, percent, g_star6e_control_ctx.vcfg);
-	if (percent < old_pct)  /* parity shrinks before the video grows */
-		venc_fec_set_percent(fec, percent);
-	if (program_bitrate(total, split) != 0) {
-		venc_fec_set_percent(fec, old_pct);
-		return -1;
-	}
-	venc_fec_set_percent(fec, percent);
-	if (!was_on && star6e_output_set_fec(&ps->output, 1) != 0) {
-		venc_fec_set_percent(fec, old_pct);
-		(void)program_bitrate(total, 0);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec on, %u %% (live)\n", (unsigned)percent);
-	return 0;
+	return venc_fec_apply(&ps->output.fec, on, percent,
+		g_star6e_control_ctx.vcfg, fec_program, fec_set_on, &ps->output);
 }
 
 static int apply_mute(bool on)

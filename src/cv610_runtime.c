@@ -340,10 +340,7 @@ static int cv610_update_venc_attr(uint32_t bitrate, uint32_t gop,
 /* The parity share for the encoder split, 0 with RS parity off. */
 static uint32_t cv610_fec_split_pm(const Cv610RunnerContext *ctx)
 {
-	if (!__atomic_load_n(&ctx->fec.on, __ATOMIC_RELAXED))
-		return 0;
-	return venc_fec_split_pm(&ctx->fec,
-		__atomic_load_n(&ctx->fec.percent, __ATOMIC_RELAXED), &ctx->config);
+	return venc_fec_live_split_pm(&ctx->fec, &ctx->config);
 }
 
 /* video0.bitrate is the wire total: with RS parity on, the encoder gets
@@ -366,46 +363,28 @@ static int cv610_apply_bitrate(uint32_t kbps)
 /* Live outgoing.fec / fecPercent, in Star6E's order (apply_fec in
  * star6e_controls.c).  Validation holds it to a udp:// / unix:// server; a
  * frame-shm ring is only still here while a respawn is pending. */
+static int cv610_fec_program(void *ctx, uint32_t split_pm)
+{
+	const uint32_t total = __atomic_load_n(
+		&((Cv610RunnerContext *)ctx)->live_bitrate, __ATOMIC_ACQUIRE);
+
+	return cv610_update_venc_attr(venc_fec_video_kbps(split_pm, total), 0,
+		1u);
+}
+
+static int cv610_fec_set_on(void *ctx, int on)
+{
+	return venc_fec_set(&((Cv610RunnerContext *)ctx)->fec, on);
+}
+
 static int cv610_apply_fec(bool on, uint16_t percent)
 {
 	Cv610RunnerContext *ctx = g_cv610_runner;
-	uint32_t total, split;
-	unsigned old_pct;
-	int was_on;
 
 	if (!ctx || ctx->frame_ring)
 		return -1;
-	was_on = __atomic_load_n(&ctx->fec.on, __ATOMIC_RELAXED);
-	old_pct = __atomic_load_n(&ctx->fec.percent, __ATOMIC_RELAXED);
-	if (was_on == (int)on && (!on || old_pct == percent))
-		return 0;
-	total = __atomic_load_n(&ctx->live_bitrate, __ATOMIC_ACQUIRE);
-	if (!on) {
-		if (venc_fec_set(&ctx->fec, 0) != 0)
-			return -1;
-		if (cv610_update_venc_attr(total, 0, 1u) != 0) {
-			(void)venc_fec_set(&ctx->fec, 1);
-			return -1;
-		}
-		fprintf(stderr, "> outgoing.fec off (live)\n");
-		return 0;
-	}
-	split = venc_fec_split_pm(&ctx->fec, percent, &ctx->config);
-	if (percent < old_pct)  /* parity shrinks before the video grows */
-		venc_fec_set_percent(&ctx->fec, percent);
-	if (cv610_update_venc_attr(venc_fec_video_kbps(split, total), 0,
-	    1u) != 0) {
-		venc_fec_set_percent(&ctx->fec, old_pct);
-		return -1;
-	}
-	venc_fec_set_percent(&ctx->fec, percent);
-	if (!was_on && venc_fec_set(&ctx->fec, 1) != 0) {
-		venc_fec_set_percent(&ctx->fec, old_pct);
-		(void)cv610_update_venc_attr(total, 0, 1u);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec on, %u %% (live)\n", (unsigned)percent);
-	return 0;
+	return venc_fec_apply(&ctx->fec, on, percent, &ctx->config,
+		cv610_fec_program, cv610_fec_set_on, ctx);
 }
 
 /* The CV610 encoder cannot take a GOP change while intra refresh is running.

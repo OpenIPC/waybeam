@@ -344,10 +344,7 @@ static uint32_t maruko_fec_split_pm(void)
 {
 	const MarukoOutput *o = g_maruko_output_ptr;
 
-	if (!o || !__atomic_load_n(&o->fec.on, __ATOMIC_RELAXED))
-		return 0;
-	return venc_fec_split_pm(&o->fec,
-		__atomic_load_n(&o->fec.percent, __ATOMIC_RELAXED), g_ctx.vcfg);
+	return o ? venc_fec_live_split_pm(&o->fec, g_ctx.vcfg) : 0;
 }
 
 static int maruko_apply_bitrate(uint32_t kbps)
@@ -358,45 +355,25 @@ static int maruko_apply_bitrate(uint32_t kbps)
 /* Star6E's apply_fec order: the encoder drops to its video share before
  * parity starts or grows, and parity stops or shrinks before the encoder
  * gets more, so the wire never carries more than video0.bitrate. */
+static int maruko_fec_program(void *ctx, uint32_t split_pm)
+{
+	(void)ctx;
+	return maruko_program_bitrate(g_ctx.vcfg->video0.bitrate, split_pm);
+}
+
+static int maruko_fec_set_on(void *ctx, int on)
+{
+	return maruko_output_set_fec(ctx, on);
+}
+
 static int maruko_apply_fec(bool on, uint16_t percent)
 {
 	MarukoOutput *o = g_maruko_output_ptr;
-	uint32_t total, split;
-	unsigned old_pct;
-	int was_on;
 
 	if (!o || !g_ctx.vcfg)
 		return -1;
-	was_on = __atomic_load_n(&o->fec.on, __ATOMIC_RELAXED);
-	old_pct = __atomic_load_n(&o->fec.percent, __ATOMIC_RELAXED);
-	if (was_on == (int)on && (!on || old_pct == percent))
-		return 0;
-	total = g_ctx.vcfg->video0.bitrate;
-	if (!on) {
-		if (maruko_output_set_fec(o, 0) != 0)
-			return -1;
-		if (maruko_program_bitrate(total, 0) != 0) {
-			(void)maruko_output_set_fec(o, 1);
-			return -1;
-		}
-		fprintf(stderr, "> outgoing.fec off (live)\n");
-		return 0;
-	}
-	split = venc_fec_split_pm(&o->fec, percent, g_ctx.vcfg);
-	if (percent < old_pct)  /* parity shrinks before the video grows */
-		venc_fec_set_percent(&o->fec, percent);
-	if (maruko_program_bitrate(total, split) != 0) {
-		venc_fec_set_percent(&o->fec, old_pct);
-		return -1;
-	}
-	venc_fec_set_percent(&o->fec, percent);
-	if (!was_on && maruko_output_set_fec(o, 1) != 0) {
-		venc_fec_set_percent(&o->fec, old_pct);
-		(void)maruko_program_bitrate(total, 0);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec on, %u %% (live)\n", (unsigned)percent);
-	return 0;
+	return venc_fec_apply(&o->fec, on, percent, g_ctx.vcfg,
+		maruko_fec_program, maruko_fec_set_on, o);
 }
 
 static int maruko_apply_gop(uint32_t gop_size)

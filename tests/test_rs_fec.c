@@ -5,6 +5,7 @@
 #include "test_helpers.h"
 #include "venc_fec.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static const unsigned len0[] = { 7 };
@@ -161,6 +162,116 @@ static int test_venc_fec_last_parity(void)
 /* The encoder split: fecPercent, or the one-parity floor's cost when that
  * is more (estimated from the config until the stream has been measured),
  * at most 60 %. */
+/* venc_fec_apply's callbacks: log each call with the percent in force. */
+typedef struct {
+	VencFec *fec;
+	char log[64];
+	int fail_program;
+} ApplyLog;
+
+static int apply_program(void *ctx, uint32_t split_pm)
+{
+	ApplyLog *a = ctx;
+	char *e = a->log + strlen(a->log);
+
+	snprintf(e, sizeof(a->log) - (size_t)(e - a->log), "p%u@%u ",
+		(unsigned)split_pm, a->fec->percent);
+	return a->fail_program ? -1 : 0;
+}
+
+static int apply_set_on(void *ctx, int on)
+{
+	ApplyLog *a = ctx;
+	char *e = a->log + strlen(a->log);
+
+	snprintf(e, sizeof(a->log) - (size_t)(e - a->log), "s%d ", on);
+	return venc_fec_set(a->fec, on);
+}
+
+static int test_venc_fec_apply(void)
+{
+	VencConfig cfg;
+	VencFec fec;
+	ApplyLog a;
+	int failures = 0;
+
+	venc_config_defaults(&cfg);
+	cfg.video0.bitrate = 8000;
+	cfg.outgoing.max_payload_size = 1400;
+	cfg.video0.fps = 60;
+	cfg.video0.slice_count = 6;   /* estimate below every percent here */
+	memset(&fec, 0, sizeof(fec));
+	memset(&a, 0, sizeof(a));
+	a.fec = &fec;
+	CHECK("fec apply: enable programs, then turns on",
+		venc_fec_apply(&fec, 1, 25, &cfg, apply_program, apply_set_on,
+		&a) == 0 && !strcmp(a.log, "p250@0 s1 ") && fec.on &&
+		fec.percent == 25);
+	a.log[0] = '\0';
+	CHECK("fec apply: same state is a no-op",
+		venc_fec_apply(&fec, 1, 25, &cfg, apply_program, apply_set_on,
+		&a) == 0 && !a.log[0]);
+	CHECK("fec apply: growing programs the video down first",
+		venc_fec_apply(&fec, 1, 40, &cfg, apply_program, apply_set_on,
+		&a) == 0 && !strcmp(a.log, "p400@25 ") && fec.percent == 40);
+	a.log[0] = '\0';
+	CHECK("fec apply: shrinking lowers the parity first",
+		venc_fec_apply(&fec, 1, 20, &cfg, apply_program, apply_set_on,
+		&a) == 0 && !strcmp(a.log, "p200@20 ") && fec.percent == 20);
+	a.log[0] = '\0';
+	a.fail_program = 1;
+	CHECK("fec apply: a failed program rolls the percent back",
+		venc_fec_apply(&fec, 1, 50, &cfg, apply_program, apply_set_on,
+		&a) == -1 && fec.percent == 20);
+	a.log[0] = '\0';
+	CHECK("fec apply: a failed disable program turns fec back on",
+		venc_fec_apply(&fec, 0, 20, &cfg, apply_program, apply_set_on,
+		&a) == -1 && !strcmp(a.log, "s0 p0@20 s1 ") && fec.on);
+	a.fail_program = 0;
+	a.log[0] = '\0';
+	CHECK("fec apply: disable turns off, then programs the total",
+		venc_fec_apply(&fec, 0, 20, &cfg, apply_program, apply_set_on,
+		&a) == 0 && !strcmp(a.log, "s0 p0@20 ") && !fec.on);
+	fec.measured = 20u << 16 | 550;
+	a.log[0] = '\0';
+	CHECK("fec apply: re-enable ignores the last session's cost",
+		venc_fec_apply(&fec, 1, 20, &cfg, apply_program, apply_set_on,
+		&a) == 0 && !strcmp(a.log, "p200@20 s1 ") && !fec.measured);
+	venc_fec_free(&fec);
+	return failures;
+}
+
+/* The producer measures afresh after a percent change or a re-enable. */
+static int test_venc_fec_measure_restart(void)
+{
+	VencFec fec;
+	int failures = 0;
+
+	memset(&fec, 0, sizeof(fec));
+	fec.on = 1;
+	fec.percent = 25;
+	venc_fec_begin_frame(&fec);
+	fec.frames = 20;
+	fec.parity_ew = 500;
+	fec.video_ew = 2000;
+	venc_fec_begin_frame(&fec);
+	CHECK("fec measure: same percent keeps measuring",
+		fec.frames == 20 && fec.parity_ew == 500);
+	fec.percent = 40;
+	venc_fec_begin_frame(&fec);
+	CHECK("fec measure: a new percent restarts",
+		fec.frames == 0 && !fec.parity_ew && !fec.video_ew);
+	fec.frames = 20;
+	fec.parity_ew = 500;
+	fec.on = 0;
+	venc_fec_begin_frame(&fec);
+	fec.on = 1;
+	venc_fec_begin_frame(&fec);
+	CHECK("fec measure: back on restarts",
+		fec.frames == 0 && !fec.parity_ew);
+	return failures;
+}
+
 static int test_venc_fec_split(void)
 {
 	VencConfig cfg;
@@ -186,15 +297,30 @@ static int test_venc_fec_split(void)
 	cfg.video0.bitrate = 8000;    /* back to 3 packets: estimate 433 */
 	memset(&fec, 0, sizeof(fec));
 	fec.percent = 25;
-	fec.actual_pm = 300;
+	fec.measured = 25u << 16 | 300;
 	CHECK("fec split: measured cost replaces the estimate",
 		venc_fec_split_pm(&fec, 25, &cfg) == 300);
-	CHECK("fec split: a new percent uses the estimate, not the old one's cost",
+	CHECK("fec split: a higher percent keeps the measured floor as a bound",
 		venc_fec_split_pm(&fec, 50, &cfg) == 500 &&
+		venc_fec_split_pm(&fec, 28, &cfg) == 300);
+	CHECK("fec split: a lower percent uses the estimate, not the old cost",
 		venc_fec_split_pm(&fec, 10, &cfg) == 433);
-	fec.actual_pm = 100;
+	fec.measured = 30u << 16 | 503;   /* a floor stream measured at 30 % */
+	CHECK("fec split: growing to 40 % keeps the floor's 503, not 400",
+		venc_fec_split_pm(&fec, 40, &cfg) == 503);
+	fec.measured = 60u << 16 | 600;
+	CHECK("fec split: shrinking 60 -> 10 % ignores the 60 % cost",
+		venc_fec_split_pm(&fec, 10, &cfg) == 433);
+	fec.measured = 25u << 16 | 100;
 	CHECK("fec split: never below the percent",
 		venc_fec_split_pm(&fec, 25, &cfg) == 250);
+	fec.on = 1;
+	CHECK("fec split: live split follows on and percent",
+		venc_fec_live_split_pm(&fec, &cfg) == 250 &&
+		venc_fec_live_split_pm(NULL, &cfg) == 0);
+	fec.on = 0;
+	CHECK("fec split: live split is 0 with fec off",
+		venc_fec_live_split_pm(&fec, &cfg) == 0);
 	CHECK("fec split: the encoder gets 1000/(1000+split)",
 		venc_fec_video_kbps(250, 8000) == 6400 &&
 		venc_fec_video_kbps(0, 8000) == 8000);
@@ -230,5 +356,7 @@ int test_rs_fec(void)
 	failures += test_rs_fec_long_symbols();
 	failures += test_venc_fec_last_parity();
 	failures += test_venc_fec_split();
+	failures += test_venc_fec_apply();
+	failures += test_venc_fec_measure_restart();
 	return failures;
 }

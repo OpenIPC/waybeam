@@ -20,8 +20,10 @@
   - **The wire total holds:** `video0.bitrate` stays the total. The encoder
     gets `total x 100 / (100 + p)`, with `p` the percent or, when more,
     what the floor really costs (measured once the stream has sent parity
-    for 16 frames; estimated from bitrate, fps, `sliceCount` and
-    `maxPayloadSize` before that), at most 60. It is re-worked out on every
+    for 16 frames, and used at that percent or a higher one; it restarts
+    when the percent changes or FEC turns back on; estimated from
+    bitrate, fps, `sliceCount` and `maxPayloadSize` before that), at most
+    60. It is re-worked out on every
     `video0.bitrate` write. Without this, a `sliceCount: 1` stream at
     120 fps with a 3780 B payload (about 2 packets a frame) would have
     sent parity on top of a video rate with no room for it.

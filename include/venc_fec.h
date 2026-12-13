@@ -32,8 +32,11 @@ typedef struct {
 	int64_t credit;     /* parity budget at frame_percent, bytes x 100 */
 	int64_t cap_credit; /* at VENC_FEC_PERCENT_MAX, bounds the floor */
 	uint32_t parity_ew, video_ew; /* bytes per frame, EWMA */
-	uint32_t frames;
-	uint32_t actual_pm; /* parity_ew per mille of video_ew, 0 until measured */
+	uint32_t frames;     /* measured since the last restart */
+	/* parity_ew per mille of video_ew (low 16 bits), with the percent it
+	 * was measured at (high 16); 0 until measured.  It restarts when the
+	 * percent changes or FEC turns on. */
+	uint32_t measured;
 	uint32_t parity_pkts; /* counted by the backend as parity reaches the socket */
 	uint32_t parity_drops; /* parity the socket refused, never in video drops */
 	uint32_t unprotected;
@@ -54,6 +57,16 @@ void venc_fec_set_percent(VencFec *fec, unsigned percent);
  * fec may be NULL (before the output exists). */
 uint32_t venc_fec_split_pm(const VencFec *fec, unsigned percent,
 	const VencConfig *cfg);
+/* The split for the stream as it runs now: 0 with fec NULL or off. */
+uint32_t venc_fec_live_split_pm(const VencFec *fec, const VencConfig *cfg);
+/* A live outgoing.fec / fecPercent change, shared by the backends.
+ * program(ctx, split_pm) re-programs the encoder for the wire total at
+ * that parity split (0: no parity); set_on(ctx, on) toggles the output's
+ * FEC.  The side that shrinks goes first, so the wire never carries more
+ * than the total; each failure rolls back.  0, or -1 on failure. */
+int venc_fec_apply(VencFec *fec, int on, unsigned percent,
+	const VencConfig *cfg, int (*program)(void *ctx, uint32_t split_pm),
+	int (*set_on)(void *ctx, int on), void *ctx);
 void venc_fec_begin_frame(VencFec *fec);
 /* Keep a video packet that went out (or was counted as dropped) with its
  * sequence number used: source i must be seq base_seq + i.  Call only while
