@@ -684,8 +684,10 @@ curl "http://<device-ip>/api/v1/set?outgoing.allowUnixEncoderStall=true"
   cost measured on the stream (once it has sent parity for 16 frames) and
   its estimate from the current `video0.bitrate`, `fps`, `sliceCount` and
   `maxPayloadSize`, at most 60. It is re-worked out on every `video0.bitrate` write, so
-  `video0.bitrate` stays the wire total. Outside 5..60 the API answers 409;
-  a config file value is clamped. A change while `outgoing.fec` is on
+  `video0.bitrate` stays the wire total. A whole number outside 5..60 gets
+  409; one that is not an unsigned 16-bit number (negative, over 65535, not
+  a number) gets 400, as for every unsigned field. A config file value is
+  clamped. A change while `outgoing.fec` is on
   re-programs the encoder bitrate (one IDR on Star6E and Maruko, none on
   CV610); while it is off it is only stored. Same live group as
   `outgoing.fec`, so `fec=true&fecPercent=40` applies as one change.
