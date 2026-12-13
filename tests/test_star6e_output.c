@@ -561,7 +561,7 @@ static int test_star6e_output_fec_live(void)
  * the frame's video refuses its parity. */
 static int test_star6e_output_fec_parity_drops(void)
 {
-	static uint8_t fill[1400];
+	static uint8_t fill[12 + 1400]; /* header + payload, as sent below */
 	uint8_t header[12] = { 0x80, 97, 0, 0, 0, 0, 0x10, 0, 0x12, 0x34, 0x56, 0x78 };
 	uint8_t payload[1400];
 	Star6eOutputSetup setup;
