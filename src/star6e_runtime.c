@@ -1376,15 +1376,17 @@ static int star6e_runtime_try_rebuild(Star6eRunnerContext *ctx)
 		return 1;
 	}
 
-	/* Armed first: the httpd pause below waits for an in-flight handler,
-	 * which can itself be stuck in the SDK. */
-	clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_t0);
-	if (pthread_create(&deadline, NULL, rebuild_deadline_thread,
-	    &finished) != 0)
-		return 1;
 	/* Before the reload: a live set landing after it would be reverted
-	 * by the rebuild, in memory and on the pipeline. */
+	 * by the rebuild, in memory and on the pipeline.  The deadline starts
+	 * after it: the pause waits out an in-flight handler, which can be a
+	 * long but healthy download. */
+	clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_t0);
 	venc_httpd_pause();
+	if (pthread_create(&deadline, NULL, rebuild_deadline_thread,
+	    &finished) != 0) {
+		venc_httpd_resume();
+		return 1;
+	}
 
 	/* As main() loads it: the file overlays the defaults. */
 	venc_config_defaults(next);
