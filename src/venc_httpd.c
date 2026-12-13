@@ -468,9 +468,12 @@ static void *httpd_thread(void *arg)
 			continue;
 		}
 
-		/* Set a read timeout so we don't hang on slow/malformed clients */
+		/* Read and write timeouts so a slow or stalled client cannot
+		 * hold the handler: venc_httpd_pause() waits for it, and the
+		 * runner pauses at startup and teardown. */
 		struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
 		setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
 		HttpRequest req;
 		if (parse_request(client_fd, &req) == 0) {
