@@ -2043,14 +2043,21 @@ void star6e_controls_rebind_main(void)
 {
 	uint32_t src = sensor_running_fps(g_star6e_control_ctx.sensor_fps);
 	uint32_t dst = g_star6e_control_ctx.delivered_fps;
+	int tries;
 
+	if (dst == 0)           /* a failed restore left it unknown */
+		dst = src;
 	MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
 		&g_star6e_control_ctx.venc_port);
-	if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
-	    &g_star6e_control_ctx.venc_port, src, dst,
-	    I6_SYS_LINK_FRAMEBASE, 0) != 0)
-		fprintf(stderr, "> Rebind VPE->VENC %u:%u failed: encoder "
-			"unbound\n", src, dst);
+	for (tries = 0; tries < 2; tries++)
+		if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
+		    &g_star6e_control_ctx.venc_port, src, dst,
+		    I6_SYS_LINK_FRAMEBASE, 0) == 0)
+			return;
+	fprintf(stderr, "> Rebind VPE->VENC %u:%u failed: encoder unbound\n",
+		src, dst);
+	/* Unknown delivery: the next fps apply at any rate rebinds. */
+	g_star6e_control_ctx.delivered_fps = 0;
 }
 
 void star6e_controls_reset(void)
