@@ -1121,10 +1121,20 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	 * until a record/start opens the file. */
 	if (strcmp(vcfg->record.mode, "dual") == 0 ||
 	    strcmp(vcfg->record.mode, "dual-stream") == 0) {
+		/* Two channels on one VPE port: the one bound last gets the lower
+		 * VENC pipeline delay, the other ~3.4 ms more (Star6E 720p100,
+		 * DequeueInputTask 13.5 vs 17.0 ms).  Rebind ch0 so the live
+		 * stream is the one bound last and the recorder pays; live fps
+		 * rebinds (apply_fps) keep it so.  httpd is already accepting:
+		 * pause it so a live fps apply cannot rebind ch0 in between. */
+		venc_httpd_pause();
 		star6e_pipeline_start_dual(ps,
 			vcfg->record.bitrate, vcfg->record.fps,
 			vcfg->record.gop_size, vcfg->record.mode,
 			vcfg->record.server[0] ? vcfg->record.server : "");
+		if (ps->dual)
+			star6e_controls_rebind_main();
+		venc_httpd_resume();
 
 		/* For dual-stream: init second RTP output */
 		if (ps->dual && strcmp(vcfg->record.mode, "dual-stream") == 0 &&

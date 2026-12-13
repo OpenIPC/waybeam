@@ -14,6 +14,11 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg);
 /** Reset control state to defaults (called between pipeline restarts). */
 void star6e_controls_reset(void);
 
+/** Re-issue the main VPE->VENC bind at its current rates (programmed sensor
+ *  rate : delivered fps) so ch0 is the channel bound last.  A failed bind
+ *  leaves VENC unbound and is logged. */
+void star6e_controls_rebind_main(void);
+
 /** Return Star6E backend's live control callback table. */
 const VencApplyCallbacks *star6e_controls_callbacks(void);
 

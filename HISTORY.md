@@ -1,5 +1,19 @@
 # History
 
+## [0.96.28] - 2026-12-13
+
+- **Star6E dual recording: the live stream no longer pays the second
+  channel's encoder delay.** With two VENC channels bound to one VPE port,
+  the channel bound last gets the lower pipeline delay and the other ~3.4 ms
+  more. ch1 was bound after ch0, so the live stream paid. Measured at
+  720p100 (`mi_venc` DequeueInputTask, 3 runs per arm): ch0 16.95 ms and
+  ch1 13.51 ms before, ch0 13.55 ms and ch1 17.00 ms after, against
+  13.52 ms for ch0 alone. The cost moves to the recorder, where latency
+  does not matter. ch0 is rebound once after ch1 starts; live fps rebinds
+  already rebind ch0 last.
+  - Finding first reported by [mabur](https://github.com/gilankpam/mabur).
+- No HTTP API or config change.
+
 ## [0.96.27] - 2026-12-13
 
 - **Star6E: the VPE->VENC bind no longer drops frames when the sensor runs at

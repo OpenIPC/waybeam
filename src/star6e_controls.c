@@ -2035,6 +2035,20 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg)
 			vcfg->outgoing.server);
 }
 
+void star6e_controls_rebind_main(void)
+{
+	uint32_t src = sensor_running_fps(g_star6e_control_ctx.sensor_fps);
+	uint32_t dst = g_star6e_control_ctx.delivered_fps;
+
+	MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
+		&g_star6e_control_ctx.venc_port);
+	if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
+	    &g_star6e_control_ctx.venc_port, src, dst,
+	    I6_SYS_LINK_FRAMEBASE, 0) != 0)
+		fprintf(stderr, "> Rebind VPE->VENC %u:%u failed: encoder "
+			"unbound\n", src, dst);
+}
+
 void star6e_controls_reset(void)
 {
 	memset(&g_star6e_control_ctx, 0, sizeof(g_star6e_control_ctx));
