@@ -195,6 +195,11 @@ void star6e_pipeline_zoom_status(Star6eZoomStatus *out);
  * fps 0 re-kicks the current rate. */
 int star6e_pipeline_set_sensor_fps(Star6ePipelineState *state, uint32_t fps);
 
+/* The rate the sensor is programmed to: its startup or raised rate, or the
+ * mode max when SetFps was refused (fixed-timing modes).  The source rate of
+ * every VPE->VENC bind. */
+uint32_t star6e_pipeline_running_fps(const Star6ePipelineState *state);
+
 /** One-shot cold-boot fps re-kick.  Call once ~1.5s after pipeline start from
  *  the run loop; re-issues MI_SNR_SetFps to force the sensor timing register to
  *  the configured fps (the init-time kick fires before the ISP bin settles and

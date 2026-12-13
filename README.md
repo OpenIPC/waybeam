@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.26","backend":"star6e","contract_version":"0.48.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.27","backend":"star6e","contract_version":"0.48.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1512,7 +1512,7 @@ gst-launch-1.0 \
 | `record.max_seconds` | uint | restart | Rotate file after N seconds (0 = off) |
 | `record.max_mb` | uint | restart | Rotate file after N MB (0 = off) |
 | `record.bitrate` | uint | restart | Dual mode: ch1 bitrate in kbps (0 = same as video0) |
-| `record.fps` | uint | restart | Dual mode: ch1 fps (0 = sensor max) |
+| `record.fps` | uint | restart | Dual mode: ch1 fps, at most the sensor's programmed rate (0 = that rate) |
 | `record.gop_size` | double | restart | Dual mode: ch1 GOP in seconds (0 = same as video0) |
 | `record.server` | string | restart | Dual-stream: second RTP destination URI |
 
