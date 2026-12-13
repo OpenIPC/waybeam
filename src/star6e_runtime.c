@@ -2124,6 +2124,52 @@ static int star6e_runner_run(void *opaque)
 	return ret;
 }
 
+/* Close the MI device fds the SDK libraries left open, sensor next to last
+ * and sys last.  The MI driver cleans a process up as each device's last
+ * reference goes; when the libraries leave sys and sensor to the exit, the
+ * kernel closes them in fd order, sys first, and the sensor's cleanup then
+ * runs on a torn-down sys ("CamOsTsemDown not inited").  The next start gets
+ * no ISP frames (ISP/SCL CMDQ trigger timeouts) and wedges in D state. */
+static void star6e_close_mi_fds(void)
+{
+	enum { MAX_MI = 32 };
+	int other[MAX_MI], sensor[MAX_MI], sys[MAX_MI];
+	int n_other = 0, n_sensor = 0, n_sys = 0, i;
+	struct dirent *e;
+	DIR *d = opendir("/proc/self/fd");
+
+	if (!d)
+		return;
+	while ((e = readdir(d)) != NULL) {
+		char path[32], link[64];
+		ssize_t len;
+		int fd = atoi(e->d_name);
+
+		if (fd <= STDERR_FILENO || fd == dirfd(d))
+			continue;
+		snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+		len = readlink(path, link, sizeof(link) - 1);
+		if (len <= 0)
+			continue;
+		link[len] = '\0';
+		if (strncmp(link, "/dev/mi_", 8) != 0)
+			continue;
+		if (!strcmp(link, "/dev/mi_sys") && n_sys < MAX_MI)
+			sys[n_sys++] = fd;
+		else if (!strcmp(link, "/dev/mi_sensor") && n_sensor < MAX_MI)
+			sensor[n_sensor++] = fd;
+		else if (n_other < MAX_MI)
+			other[n_other++] = fd;
+	}
+	closedir(d);
+	for (i = 0; i < n_other; i++)
+		close(other[i]);
+	for (i = 0; i < n_sensor; i++)
+		close(sensor[i]);
+	for (i = 0; i < n_sys; i++)
+		close(sys[i]);
+}
+
 static void star6e_runner_teardown(void *opaque)
 {
 	Star6eRunnerContext *ctx = opaque;
@@ -2150,6 +2196,23 @@ static void star6e_runner_teardown(void *opaque)
 			 * and the respawn aborts with the "already running"
 			 * banner. */
 			(void)prctl(PR_SET_NAME, VENC_COMM_WATCHDOG, 0, 0, 0);
+			/* The parent's handlers came across with the fork.  A
+			 * stop's `killall waybeam-wd` would then run them here:
+			 * as a "second signal" they write the SCL clock preset
+			 * mid-teardown (with the parent's VPE still open) and
+			 * _exit, leaving the teardown unwatched. */
+			signal(SIGTERM, SIG_IGN);
+			signal(SIGINT, SIG_IGN);
+			signal(SIGHUP, SIG_IGN);
+			/* Drop the inherited MI fds: outliving the parent with
+			 * them would make this child's exit run the MI cleanup,
+			 * in its own fd order (see star6e_close_mi_fds). */
+			{
+				int fd;
+
+				for (fd = STDERR_FILENO + 1; fd < 1024; fd++)
+					close(fd);
+			}
 			/* Close inherited stdout — it may be a pipe from the
 			 * audio stdout filter.  Keeping it open prevents the
 			 * filter thread's read() from seeing EOF, which
@@ -2238,6 +2301,7 @@ static void star6e_runner_teardown(void *opaque)
 		star6e_pipeline_vpe_scl_preset_shutdown();
 	}
 	star6e_mi_deinit();
+	star6e_close_mi_fds();
 }
 
 static VencConfig *star6e_config(void *opaque)

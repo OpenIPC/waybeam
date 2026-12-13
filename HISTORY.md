@@ -1,5 +1,31 @@
 # History
 
+## [0.96.30] - 2026-12-13
+
+- **Star6E: a restart no longer comes up with no video now and then.** The
+  MI driver cleans up a process per device as its last fd closes. The SDK
+  libraries close most of theirs at teardown but sometimes leave
+  `/dev/mi_sys` and `/dev/mi_sensor` to the exit, which closes them in fd
+  order, sys first. The sensor's cleanup then runs on a torn-down sys
+  (`CamOsTsemDown not inited`), and the next start gets no ISP frames:
+  `ISP_IRQ_WQ_FRAME_START add WQ error`, ISP/SCL CMDQ trigger timeouts,
+  "waiting for encoder data" forever, and the encode thread in D state
+  until a reboot. Teardown now closes any MI fds still open itself, sensor
+  next to last and sys last.
+  - The teardown watchdog child (forked, so it held every fd) could outlive
+    the parent and run that cleanup in its own fd order. It now closes its
+    inherited fds at once. It also ignores SIGTERM/SIGINT/SIGHUP: with the
+    parent's handlers it took the stop's `killall waybeam-wd` as a second
+    signal, wrote the emergency SCL preset mid-teardown and exited, leaving
+    the teardown unwatched.
+  - Measured on IMX335 (dual recording, the waybeam-now camera stack), with
+    the binary replaced before each `S95waybeam restart`, the trigger that
+    reproduced it most often: before, 7 of 14 restarts came up with no
+    frames (stock 0.96.10 fails too); after, 9 of 9 streamed, with the
+    release order venc, vpe, vif, ai, sensor, sys every time.
+- The "VPE SCL preset stored" line is no longer cut short (wrong length).
+- No HTTP API or config change.
+
 ## [0.96.27] - 2026-12-13
 
 - **Star6E: the VPE->VENC bind no longer drops frames when the sensor runs at
