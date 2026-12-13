@@ -49,9 +49,9 @@ void venc_httpd_stop(void);
  * returns, the caller may safely tear down state that route handlers
  * dereference (vendor SDK channels, control contexts, ring buffers).
  *
- * Idempotent.  Safe to call before venc_httpd_start() or after
- * venc_httpd_stop() — in either case the flag is just set with no
- * worker contention.
+ * Pauses nest (see venc_httpd_resume).  Safe to call before
+ * venc_httpd_start() or after venc_httpd_stop() — in either case the depth
+ * is just raised with no worker contention.
  *
  * Lock ordering: do NOT call while holding any mutex that a route
  * handler might also acquire (e.g. g_cfg_mutex), since handlers take
@@ -60,7 +60,10 @@ void venc_httpd_stop(void);
  * constraint is trivially satisfied. */
 void venc_httpd_pause(void);
 
-/* Resume request dispatch.  Idempotent.  Pairs with venc_httpd_pause(). */
+/* Undo one venc_httpd_pause().  Pauses nest: dispatch resumes once every
+ * pause is undone, so code that pauses may run inside another pause (a
+ * reinit holds one around the whole rebuild).  A resume with no pause is a
+ * no-op. */
 void venc_httpd_resume(void);
 
 /* ── Response helpers ────────────────────────────────────────────────── */

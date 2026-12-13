@@ -1696,6 +1696,87 @@ char *venc_config_to_json_string(const VencConfig *cfg)
 	return str;
 }
 
+/* path is entry itself or one of its children. */
+static int key_under(const char *path, const char *entry)
+{
+	size_t n = strlen(entry);
+
+	return strncmp(path, entry, n) == 0 &&
+		(path[n] == '\0' || path[n] == '.');
+}
+
+static int key_in(const char *path, const char *const *list)
+{
+	for (; list && *list; list++)
+		if (key_under(path, *list))
+			return 1;
+	return 0;
+}
+
+/* 1 = path may differ.  Records the first offender. */
+static int change_allowed(const char *path, const char *const *allow,
+	char *bad, size_t bad_len)
+{
+	if (key_in(path, allow))
+		return 1;
+	if (bad && bad_len)
+		snprintf(bad, bad_len, "%s", path);
+	return 0;
+}
+
+/* Walk every key of a, then the keys only b has.  Objects recurse; anything
+ * else is compared whole. */
+static int changes_within(const cJSON *a, const cJSON *b, const char *prefix,
+	const char *const *allow, char *bad, size_t bad_len)
+{
+	const cJSON *it;
+	char path[160];
+
+	cJSON_ArrayForEach(it, a) {
+		const cJSON *other = cJSON_GetObjectItemCaseSensitive(b,
+			it->string);
+
+		snprintf(path, sizeof(path), "%s%s%s", prefix,
+			prefix[0] ? "." : "", it->string);
+		if (other && cJSON_IsObject(it) && cJSON_IsObject(other)) {
+			if (!changes_within(it, other, path, allow, bad,
+			    bad_len))
+				return 0;
+		} else if (!other || !cJSON_Compare(it, other, 1)) {
+			if (!change_allowed(path, allow, bad, bad_len))
+				return 0;
+		}
+	}
+	cJSON_ArrayForEach(it, b) {
+		if (cJSON_GetObjectItemCaseSensitive(a, it->string))
+			continue;
+		snprintf(path, sizeof(path), "%s%s%s", prefix,
+			prefix[0] ? "." : "", it->string);
+		if (!change_allowed(path, allow, bad, bad_len))
+			return 0;
+	}
+	return 1;
+}
+
+int venc_config_changes_within(const VencConfig *a, const VencConfig *b,
+	const char *const *allow, char *bad, size_t bad_len)
+{
+	cJSON *ja, *jb;
+	int ret = -1;
+
+	if (bad && bad_len)
+		bad[0] = '\0';
+	if (!a || !b)
+		return -1;
+	ja = config_to_cjson(a);
+	jb = config_to_cjson(b);
+	if (ja && jb)
+		ret = changes_within(ja, jb, "", allow, bad, bad_len);
+	cJSON_Delete(ja);
+	cJSON_Delete(jb);
+	return ret;
+}
+
 int venc_config_save(const char *path, const VencConfig *cfg)
 {
 	if (!cfg) return -1;

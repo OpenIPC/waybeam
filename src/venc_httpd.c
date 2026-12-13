@@ -431,15 +431,15 @@ static void dispatch(int client_fd, const HttpRequest *req)
 /* ── Pause gate ──────────────────────────────────────────────────────── */
 
 /* g_dispatch_mu is held by the worker for the duration of dispatch().
- * Pause sets g_paused under the same mutex, which (a) sets the flag
- * atomically with respect to the worker checking it, and (b) blocks
+ * Pause raises the g_paused depth under the same mutex, which (a) changes
+ * it atomically with respect to the worker checking it, and (b) blocks
  * pause() until the in-flight handler finishes — that's the drain.
- * Resume just clears the flag.
+ * Resume lowers the depth; dispatch runs again at 0.
  *
  * Single-threaded worker: at most one dispatch in flight, so a plain
  * mutex is sufficient (no refcount needed). */
 static pthread_mutex_t g_dispatch_mu = PTHREAD_MUTEX_INITIALIZER;
-static int g_paused = 0;
+static int g_paused = 0;   /* pause depth: pauses nest */
 
 /* ── Server thread ───────────────────────────────────────────────────── */
 
@@ -571,13 +571,14 @@ void venc_httpd_stop(void)
 void venc_httpd_pause(void)
 {
 	pthread_mutex_lock(&g_dispatch_mu);
-	g_paused = 1;
+	g_paused++;
 	pthread_mutex_unlock(&g_dispatch_mu);
 }
 
 void venc_httpd_resume(void)
 {
 	pthread_mutex_lock(&g_dispatch_mu);
-	g_paused = 0;
+	if (g_paused > 0)
+		g_paused--;
 	pthread_mutex_unlock(&g_dispatch_mu);
 }

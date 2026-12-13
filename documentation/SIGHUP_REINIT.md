@@ -8,37 +8,34 @@ settings — all are honored by reload.
 
 | Trigger | Behaviour |
 |---------|-----------|
-| `killall -1 venc` (SIGHUP) | Cold restart via fork+exec respawn |
+| `killall -1 waybeam` (SIGHUP) | Reload from disk, then rebuild in-process or respawn (below) |
 | `GET /api/v1/restart` | Same as SIGHUP |
-| `GET /api/v1/defaults` | Save defaults to disk, then respawn |
-| `GET /api/v1/set?<MUT_RESTART>` | Save field to disk, then respawn |
-| `GET /api/v1/set?<MUT_LIVE>` | In-place via `star6e_controls.c`, no respawn |
+| `GET /api/v1/defaults` | Save defaults to disk, then the same |
+| `GET /api/v1/set?<MUT_RESTART>` | Save field to disk, then the same |
+| `GET /api/v1/set?<MUT_LIVE>` | In-place via `star6e_controls.c`, no rebuild |
 
-There is one reinit path: process-level cold restart.  No partial reinit,
-no in-process state machine, no priority queueing between SIGHUP and API.
+Every reinit reloads the config from disk and compares it with the config
+the running pipeline was built from (`star6e_runtime_try_rebuild()`):
 
-## Why a process-level restart, not in-process
+- **In-process rebuild (since 0.96.29):** when every changed key is under
+  `sensor`, `image`, `video0`, `isp` or `record` (not `record.mode`), and
+  detect is off. The pipeline is stopped and started again in the same
+  process; MI_SYS, the MI libraries and httpd (paused for the ~0.5 s) stay.
+  Measured on IMX415: 434–650 ms, first frame ~0.8 s after the request.
+- **Process-level respawn (fork+exec, the cycle below):** everything else,
+  including any `audio.*` change. The log names the key:
+  `> Reinit: audio.enabled changed, respawning`.
+- **Fallbacks:** a rebuild with no frame within 3 s of its start-up respawns (cold VIF/VPE).
+  A rebuild that hangs past 10 s reboots (`sysrq-b`).
 
-The Phase 1 plan called for in-process pipeline rebuild
-(`MI_SYS_Exit` + `MI_SYS_Init`).  Bench testing on `192.168.1.13`
-(SSC338Q + IMX335) disproved that approach:
+## Why rebuilds used to respawn
 
-- **`MI_SYS_Exit` + `MI_SYS_Init` in same PID is broken.**  The
-  SigmaStar driver retains "already_inited" flags tied to the process
-  PID.  A second `MI_SYS_Init` trips `MI_DEVICE_Open` hangs and the
-  VPE warns `no wakeup event for more than 5 seconds!`.
-- **Partial teardown without `MI_SYS_Exit` survives ~4 cycles.**  After
-  4–5 sensor mode SIGHUPs the VIF driver starts rejecting binds with
-  `_MI_VIF_EnqueueOutputTaskDev[1340]: layout type 2, bindmode 4 not
-  sync err`, the encoder stops getting frames, and the next SIGHUP
-  zombies into D-state on `CamOsMutexLock`.
-- **Process restart works for any number of cycles.**  Empirical test:
-  `killall venc; sleep 0.5; venc &` repeated 12 times across 4 sensor
-  modes — 100 % pass.  6 rounds (24 cycles): 100 % pass.
-
-The kernel driver releases per-PID state correctly when a process dies.
-A fresh PID sees a clean SDK.  The cleanest way for venc to ride that
-path on SIGHUP is to fork+exec a successor.
+The in-process rebuild failed on Star6E until 0.96.26, and the respawn below
+was the workaround. The cause was `MI_VIF_SetDevAttr` reading 52 bytes from a
+48-byte struct; see `STAR6E_SINGLE_PID_REINIT_FINDINGS.md`. The earlier
+analysis here put it down to per-PID driver state, and that is withdrawn.
+Process restart still works for any number of cycles, and it remains the path
+for every change the rebuild does not cover.
 
 ## Cycle
 
@@ -88,11 +85,9 @@ Verified on Star6E SSC338Q + IMX335 @ `192.168.1.13`:
 | Cycle time (SIGHUP → new venc HTTP up) | ~13 s (cold init) |
 | `dmesg` faults | 0 |
 
-Cold init dominates the perceived restart latency.  The HTTP API is
-unreachable for ~13 seconds during respawn — operators changing sensor
-mode rarely (the typical case) accept this; the alternative
-(in-process partial reinit) is fast for the first 4 cycles and broken
-forever after.
+Cold init dominates the respawn latency: the HTTP API is unreachable for
+~13 seconds. Pipeline-only changes avoid it with the in-process rebuild
+(above). Its envelope is in `STAR6E_SINGLE_PID_REINIT_FINDINGS.md`.
 
 ## Persist hacks (still required)
 

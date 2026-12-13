@@ -739,10 +739,13 @@ restart the process.
 3. VENC rate control `fpsNum` is updated for correct bitrate allocation
 4. No pipeline restart — latency is sub-second
 
-**Mode switching limitation:** Changing sensor modes (e.g. 90fps→120fps) requires a full
-process restart. The SigmaStar kernel driver does not reliably reinitialize the MIPI PHY
-when switching modes in-process. Use `/api/v1/restart` (reloads `/etc/venc.json`) or
-restart the venc process to change sensor modes.
+**Mode switching:** a live fps change cannot change sensor mode (e.g. 90fps→120fps). That
+takes a pipeline rebuild: set `sensor.mode` or `video0.size` (restart-class), or edit
+`/etc/venc.json` and call `/api/v1/restart`. On Star6E (from 0.96.29) a rebuild whose
+changes are all `sensor`/`image`/`video0`/`isp`/`record` keys (not `record.mode`) runs in
+the same process in ~0.5 s; other changes, and every Maruko and CV610 rebuild, still
+respawn the process (~20 s). Either way a restart-class set answers `"reinit_pending": true`
+and `/api/v1/restart` answers `"reinit": true`.
 
 ### `GET /api/v1/restart`
 

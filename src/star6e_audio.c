@@ -440,8 +440,8 @@ int star6e_audio_init(Star6eAudioState *state, const VencConfig *vcfg,
 		state->channel_enabled = 1;
 		state->lib.fnSetVolume(0, 0,
 			star6e_audio_volume_to_db(vcfg->audio.volume));
-		if (vcfg->audio.mute)
-			state->lib.fnSetMute(0, 0, 1);
+		/* Both ways: the reused channel keeps a live mute. */
+		state->lib.fnSetMute(0, 0, vcfg->audio.mute ? 1 : 0);
 	} else {
 		if (star6e_audio_lib_load(&state->lib) != 0) {
 			fprintf(stderr, "[audio] WARNING: audio enabled but libmi_ai.so not available\n");
@@ -513,10 +513,10 @@ void star6e_audio_teardown(Star6eAudioState *state)
 	 * CamOsMutexLock on Star6E — observed during pipeline_stop with
 	 * audio thread joined cleanly but the channel/device disable below
 	 * hanging, and the watchdog SIGKILL'ing us before MI_SYS_Exit could
-	 * run.  In-process reinit no longer rebuilds the pipeline (we
-	 * fork+exec for that — see venc_respawn_after_exit),
-	 * so the only consumer of this teardown is the final shutdown,
-	 * where kernel-side cleanup runs on process exit anyway. */
+	 * run.  So the device stays enabled: on shutdown the kernel cleans
+	 * it up at process exit, and an in-process rebuild (star6e_runtime.c,
+	 * "Reinit") finds it still enabled and reuses it.  That is also why
+	 * an audio.* change takes the respawn, not the rebuild. */
 
 	if (state->started) {
 		state->running = 0;

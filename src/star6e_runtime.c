@@ -211,6 +211,22 @@ typedef struct {
 	 * sensor-mode boundary), so the respawn can cold-init VIF/VPE. */
 	uint32_t started_base_w;
 	uint32_t started_base_h;
+	/* The config this pipeline was built from, as loaded: an in-process
+	 * rebuild is allowed only for the keys that differ from it. */
+	VencConfig started_cfg;
+	/* After an in-process rebuild: wait for its first frame. */
+	int rebuild_check;
+	struct timespec rebuild_t0;       /* the reinit began */
+	struct timespec rebuild_started;  /* the rebuilt pipeline started */
+	VencConfig next_cfg;              /* the reload a reinit compares */
+	/* The encoder thread's scheduling before star6e_runner_run raised it:
+	 * an in-process rebuild creates its workers with these. */
+	int sched_saved;
+	int orig_policy;
+	struct sched_param orig_sp;
+	int cpus_saved;
+	cpu_set_t orig_cpus;
+	int rt_prio;                      /* the encoder thread's SCHED_FIFO */
 } Star6eRunnerContext;
 
 static void install_signal_handlers(void);
@@ -996,6 +1012,24 @@ static void dual_rec_thread_start(Star6eDualVenc *d)
 	printf("> Dual recording thread started (mode: %s)\n", d->mode);
 }
 
+/* Start dual ch1, then rebind ch0.  Two channels on one VPE port: the one
+ * bound last gets the lower VENC pipeline delay, the other ~3.4 ms more
+ * (Star6E 720p100, DequeueInputTask 13.5 vs 17.0 ms).  Rebinding ch0 makes
+ * the live stream the one bound last and the recorder pays; live fps
+ * rebinds (apply_fps) keep it so.  httpd is already accepting: pause it so
+ * a live fps apply cannot rebind ch0 in between. */
+static void star6e_runtime_start_dual(Star6ePipelineState *ps,
+	const VencConfig *vcfg)
+{
+	venc_httpd_pause();
+	star6e_pipeline_start_dual(ps, vcfg->record.bitrate, vcfg->record.fps,
+		vcfg->record.gop_size, vcfg->record.mode,
+		vcfg->record.server[0] ? vcfg->record.server : "");
+	if (ps->dual)
+		star6e_controls_rebind_main();
+	venc_httpd_resume();
+}
+
 static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 {
 	Star6ePipelineState *ps = &ctx->ps;
@@ -1121,10 +1155,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	 * until a record/start opens the file. */
 	if (strcmp(vcfg->record.mode, "dual") == 0 ||
 	    strcmp(vcfg->record.mode, "dual-stream") == 0) {
-		star6e_pipeline_start_dual(ps,
-			vcfg->record.bitrate, vcfg->record.fps,
-			vcfg->record.gop_size, vcfg->record.mode,
-			vcfg->record.server[0] ? vcfg->record.server : "");
+		star6e_runtime_start_dual(ps, vcfg);
 
 		/* For dual-stream: init second RTP output */
 		if (ps->dual && strcmp(vcfg->record.mode, "dual-stream") == 0 &&
@@ -1171,26 +1202,267 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	return 0;
 }
 
-/* Same-PID (in-process) pipeline reinit does NOT work on Star6E — the
- * reliable cold restart is a *new PID* via fork+exec.  This was retested
- * exhaustively on imx335 @ 192.168.1.13 (2026-06-07) and confirmed at the
- * SigmaStar I6E driver level — see
- * documentation/STAR6E_SINGLE_PID_REINIT_FINDINGS.md for the full evidence.
+/* Reinit: rebuild in-process when only pipeline keys changed, else respawn.
  *
- * Note the historical reason recorded here was partly OUTDATED: a second
- * MI_SYS_Init in the same PID no longer hangs MI_DEVICE_Open (that mode is
- * gone).  But resetting MI_SYS, the /dev/mi_vif+vpe fds, AND the MI vendor
- * lib globals (dlclose+dlopen) in one process is STILL insufficient — the
- * VIF/VPE/ISP channel state the rebuild needs is pinned to the task in the
- * kernel driver and only released by execv (fresh address space + fd
- * context, same PID slot).  Symptom of an in-process rebuild: ISP readiness
- * timeout + CmdLoadBinFile -1 + VIF "layout type 2 bindmode 4 not sync err"
- * → no frames.
- *
- * The fork+exec machinery lives in src/venc_respawn.c (shared with Maruko);
- * the Star6E runtime just calls venc_respawn_request() in its reinit
- * handler.  Bench-validated against 12 consecutive cross-mode sensor
- * SIGHUPs (rounds 0→1→2→3 ×3) with no degradation. */
+ * The rebuild (stop and start the pipeline, MI_SYS and httpd kept) covers
+ * what was tested: sensor, image, video0, isp and record keys, with audio on
+ * or off but unchanged.  Everything else keeps the fork+exec respawn
+ * (src/venc_respawn.c): audio (the AI device persists across the stop),
+ * outgoing, system, discovery, debug, fpv, snapshot, a record.mode change
+ * (adds or removes the dual channel), and any change while detect is or was
+ * active.  The config is reloaded from disk, as a respawn would, and compared
+ * with the one this pipeline was built from; a key changed live since then
+ * and outside the list forces one respawn.  Why it used to fail and what was
+ * measured: documentation/STAR6E_SINGLE_PID_REINIT_FINDINGS.md. */
+static const char *const REBUILD_ALLOW[] = {
+	"sensor", "image", "video0", "isp", "record", NULL
+};
+
+/* Stop + start normally take ~0.5 s; this is for a hang, which the old
+ * in-process failures ended in.  A stuck SDK call cannot be undone, so the
+ * deadline takes the teardown watchdog's last resort: a reboot.  A thread,
+ * not a child: it still runs while the main thread is stuck in the driver,
+ * and it holds no copy of the MI fds, so it can never make their last close
+ * (see the teardown watchdog). */
+#define REBUILD_DEADLINE_MS 10000
+/* No frame this long after the rebuilt pipeline started: respawn. */
+#define REBUILD_FIRST_FRAME_MS 3000
+
+static long ms_since(const struct timespec *t0)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (long)(now.tv_sec - t0->tv_sec) * 1000 +
+		(now.tv_nsec - t0->tv_nsec) / 1000000;
+}
+
+/* arg: the int the runner sets when the reinit is over. */
+static void *rebuild_deadline_thread(void *arg)
+{
+	const int *finished = arg;
+	struct sched_param sp;
+	struct timespec t0;
+	int policy;
+
+	/* Created by the encoder thread, so FIFO on CPU 0 like it: one step
+	 * up, or a runner spinning at the same priority would starve it. */
+	if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0 &&
+	    policy == SCHED_FIFO &&
+	    sp.sched_priority < sched_get_priority_max(SCHED_FIFO)) {
+		sp.sched_priority++;
+		(void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	while (!__atomic_load_n(finished, __ATOMIC_ACQUIRE)) {
+		if (ms_since(&t0) >= REBUILD_DEADLINE_MS) {
+			static const char m[] = "[watchdog] in-process "
+				"rebuild hung, sysrq reboot\n";
+			int fd = open("/proc/sysrq-trigger", O_WRONLY);
+
+			(void)write(STDERR_FILENO, m, sizeof(m) - 1);
+			if (fd < 0 || write(fd, "b", 1) != 1) {
+				/* No SysRq: end the process (the teardown
+				 * watchdog's first step) rather than hang. */
+				static const char k[] =
+					"[watchdog] no sysrq, kill -9\n";
+
+				(void)write(STDERR_FILENO, k, sizeof(k) - 1);
+				kill(getpid(), SIGKILL);
+			}
+			if (fd >= 0)
+				close(fd);
+			return NULL;
+		}
+		usleep(10 * 1000);
+	}
+	return NULL;
+}
+
+/* Stop everything the pipeline started, in teardown order.  The process
+ * level (httpd, MI_SYS, MI libraries) is the caller's.  httpd must already
+ * be paused: its handlers use the control context and channels torn down
+ * here. */
+static void star6e_runtime_stop_pipeline(Star6eRunnerContext *ctx)
+{
+	star6e_cus3a_request_stop();
+
+	/* Pipeline stop MUST happen before recorder stop.  The recording
+	 * thread runs inside pipeline_stop() and needs the ts_recorder fd
+	 * open until StopRecvPic completes. */
+	if (ctx->pipeline_started) {
+		star6e_iq_cleanup();
+		star6e_controls_reset();
+		star6e_pipeline_stop(&ctx->ps);
+		ctx->pipeline_started = 0;
+	}
+
+	/* Now safe to join the 3A thread — pipeline is stopped so ISP
+	 * calls will return errors and the thread will exit. */
+	star6e_cus3a_join();
+
+	/* Safe to close files now — recording thread has been joined
+	 * inside pipeline_stop().  Bounded — see MIRROR_REC_TEARDOWN_GRACE_MS:
+	 * both callers are watchdogged, so waiting out a stalled card trades
+	 * a lost recording tail for an emergency reboot. */
+	mirror_record_close_mode(&ctx->ps, MIRROR_REC_TEARDOWN_GRACE_MS, 0);
+	audio_ring_destroy(&ctx->ps.audio_ring);
+	if (ctx->ps.rec_locks_ready) {
+		pthread_mutex_destroy(&ctx->ps.rec_writer_lock);
+		ctx->ps.rec_locks_ready = 0;
+	}
+}
+
+/* Stop the pipeline and start it again from next.  0 on success; on failure
+ * the pipeline is down and the caller respawns. */
+/* Pin the encoder thread to CPU 0 at SCHED_FIFO ctx->rt_prio.  Each setting
+ * is changed only when its original was saved, so star6e_leave_rt can always
+ * undo it.  Returns 1 when the FIFO priority took. */
+static int star6e_enter_rt(Star6eRunnerContext *ctx)
+{
+	struct sched_param sp = { .sched_priority = ctx->rt_prio };
+	cpu_set_t cpu0;
+
+	if (ctx->cpus_saved) {
+		CPU_ZERO(&cpu0);
+		CPU_SET(0, &cpu0);
+		(void)sched_setaffinity(0, sizeof(cpu0), &cpu0);
+	}
+	return ctx->sched_saved &&
+		pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
+}
+
+/* Back to the scheduling the thread started with.  CPU set first: a thread
+ * left at FIFO on CPU 0 (the stab blit thread) must not hold this one off
+ * CPU 0 once it is back at normal priority. */
+static void star6e_leave_rt(Star6eRunnerContext *ctx)
+{
+	if (ctx->cpus_saved &&
+	    sched_setaffinity(0, sizeof(ctx->orig_cpus), &ctx->orig_cpus) != 0)
+		fprintf(stderr, "> WARNING: could not restore the encoder "
+			"thread's CPU set\n");
+	if (ctx->sched_saved &&
+	    pthread_setschedparam(pthread_self(), ctx->orig_policy,
+	    &ctx->orig_sp) != 0)
+		fprintf(stderr, "> WARNING: could not restore the encoder "
+			"thread's scheduling policy\n");
+}
+
+static int star6e_runtime_rebuild(Star6eRunnerContext *ctx,
+	const VencConfig *next)
+{
+	int ret;
+
+	star6e_runtime_stop_pipeline(ctx);
+	memset(&ctx->rate_watch, 0, sizeof(ctx->rate_watch));
+	ctx->vcfg = *next;
+	ctx->started_cfg = *next;
+
+	/* Threads inherit their creator's policy and CPU set, and this is the
+	 * encoder thread: start the workers with the settings a cold start
+	 * creates them with. */
+	star6e_leave_rt(ctx);
+	ret = star6e_pipeline_start(&ctx->ps, &ctx->vcfg, &g_sdk_quiet);
+	if (ret == 0) {
+		ctx->pipeline_started = 1;
+		ctx->started_base_w = ctx->vcfg.video0.width;
+		ctx->started_base_h = ctx->vcfg.video0.height;
+		ret = star6e_runtime_apply_startup_controls(ctx);
+	}
+	(void)star6e_enter_rt(ctx);
+	return ret;
+}
+
+/* 0 = rebuilt in-process, 1 = not eligible (pipeline untouched), -1 = the
+ * rebuild failed (pipeline down). */
+static int star6e_runtime_try_rebuild(Star6eRunnerContext *ctx)
+{
+	VencConfig *next = &ctx->next_cfg;
+	pthread_t deadline;
+	int finished = 0;
+	char why[128];
+	int r;
+
+	/* An async record stop still reaping would write to the recorder the
+	 * rebuild re-creates; a respawn ends that writer with the process. */
+	if (__atomic_load_n(&ctx->ps.rec_reap_pending, __ATOMIC_ACQUIRE)) {
+		fprintf(stderr, "> Reinit: recording still closing, "
+			"respawning\n");
+		return 1;
+	}
+
+	/* Before the reload: a live set landing after it would be reverted
+	 * by the rebuild, in memory and on the pipeline.  The deadline starts
+	 * after it: the pause waits out an in-flight handler, which can be a
+	 * long but healthy download. */
+	clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_t0);
+	venc_httpd_pause();
+	if (pthread_create(&deadline, NULL, rebuild_deadline_thread,
+	    &finished) != 0) {
+		venc_httpd_resume();
+		return 1;
+	}
+
+	/* As main() loads it: the file overlays the defaults. */
+	venc_config_defaults(next);
+	why[0] = '\0';
+	if (venc_config_load(VENC_CONFIG_DEFAULT_PATH, next) != 0) {
+		snprintf(why, sizeof(why), "config reload failed");
+	} else if (ctx->started_cfg.detect.enabled ||
+	    ctx->vcfg.detect.enabled || next->detect.enabled) {
+		snprintf(why, sizeof(why), "detect active");
+	} else if (strcmp(ctx->started_cfg.record.mode, next->record.mode)) {
+		snprintf(why, sizeof(why), "record.mode changed");
+	} else {
+		char bad[96];
+		int c = venc_config_changes_within(&ctx->started_cfg, next,
+			REBUILD_ALLOW, bad, sizeof(bad));
+
+		if (c != 1)
+			snprintf(why, sizeof(why), "%s changed",
+				c < 0 ? "(config compare failed)" : bad);
+	}
+	if (why[0]) {
+		fprintf(stderr, "> Reinit: %s, respawning\n", why);
+		r = 1;
+	} else {
+		r = star6e_runtime_rebuild(ctx, next) == 0 ? 0 : -1;
+		/* stderr: Star6E stdout is block-buffered (audio filter
+		 * pipe). */
+		fprintf(stderr, "> In-process rebuild %s in %ld ms\n",
+			r == 0 ? "done" : "FAILED", ms_since(&ctx->rebuild_t0));
+		ctx->rebuild_check = (r == 0);
+		clock_gettime(CLOCK_MONOTONIC, &ctx->rebuild_started);
+	}
+	__atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
+	(void)pthread_join(deadline, NULL);
+	/* A failed rebuild left no pipeline and the process is respawning:
+	 * stay paused rather than serve handlers on torn-down state. */
+	if (r != -1)
+		venc_httpd_resume();
+	return r;
+}
+
+/* After a rebuild: the first frame ends the check; none in time means the
+ * rebuild came up silently broken (the old failure returned success), so
+ * respawn, cold-initing VIF/VPE. */
+static void star6e_runtime_check_rebuild(Star6eRunnerContext *ctx)
+{
+	if (ctx->ps.video.frame_counter > 0) {
+		fprintf(stderr, "> In-process rebuild: first frame %ld ms "
+			"after the reinit\n", ms_since(&ctx->rebuild_t0));
+		ctx->rebuild_check = 0;
+		return;
+	}
+	if (ms_since(&ctx->rebuild_started) < REBUILD_FIRST_FRAME_MS)
+		return;
+	fprintf(stderr, "> In-process rebuild: no frame %d ms after start, "
+		"respawning\n", REBUILD_FIRST_FRAME_MS);
+	ctx->rebuild_check = 0;
+	venc_respawn_set_cold_vif(1);
+	venc_respawn_request();
+	g_running = 0;
+}
 
 static int star6e_runtime_handle_reinit(int *handled)
 {
@@ -1200,6 +1472,15 @@ static int star6e_runtime_handle_reinit(int *handled)
 		return 0;
 	*handled = 1;
 	venc_api_clear_reinit();
+
+	if (g_runner_ctx) {
+		int r = star6e_runtime_try_rebuild(g_runner_ctx);
+
+		if (r == 0)
+			return 0;
+		if (r < 0)
+			venc_respawn_set_cold_vif(1);
+	}
 
 	printf("> Reinit requested: cold restart via fork+exec on shutdown\n");
 	fflush(stdout);
@@ -1732,6 +2013,14 @@ static int star6e_runtime_process_stream(Star6eRunnerContext *ctx,
 		clock_gettime(CLOCK_MONOTONIC, &osd_now);
 		long osd_ms = (osd_now.tv_sec - osd_prev_ts.tv_sec) * 1000 +
 			(osd_now.tv_nsec - osd_prev_ts.tv_nsec) / 1000000;
+		if (ps->video.frame_counter < osd_prev_frame) {
+			/* An in-process rebuild restarted the counter: start a
+			 * fresh window rather than subtract across it. */
+			osd_prev_frame = ps->video.frame_counter;
+			osd_prev_ts = osd_now;
+			g_osd_enc_bytes = 0;
+			osd_ms = 0;
+		}
 		if (osd_ms >= 1000) {
 			unsigned int df = ps->video.frame_counter - osd_prev_frame;
 			osd_fps = (unsigned int)(df * 1000 / (unsigned long)osd_ms);
@@ -1987,6 +2276,7 @@ static int star6e_runner_init(void *opaque)
 	venc_httpd_start(ctx->vcfg.system.web_port);
 	ctx->httpd_started = 1;
 
+	ctx->started_cfg = ctx->vcfg;
 	ret = star6e_pipeline_start(&ctx->ps, &ctx->vcfg, &g_sdk_quiet);
 	if (ret != 0) {
 		return ret;
@@ -2023,7 +2313,18 @@ static int star6e_runner_loop(void *opaque)
 			return ret;
 		}
 		if (handled) {
+			/* After an in-process rebuild the sensor rate needs the
+			 * same late re-kick as a cold boot. */
+			cold_boot_fps_kick_done = 0;
+			clock_gettime(CLOCK_MONOTONIC, &run_start);
+			/* And the CUS3A handoff waits its second again. */
+			clock_gettime(CLOCK_MONOTONIC, &cus3a_ts_last);
 			continue;
+		}
+		if (ctx->rebuild_check) {
+			star6e_runtime_check_rebuild(ctx);
+			if (!g_running)
+				break;
 		}
 
 		/* Service any pending detector live model-swap on this (pipeline)
@@ -2034,6 +2335,12 @@ static int star6e_runner_loop(void *opaque)
 		ret = star6e_runtime_process_stream(ctx, &cus3a_ts_last,
 			&idle_counter);
 		if (ret != 0) {
+			/* Before a rebuilt pipeline's first frame: the rebuild
+			 * failed, so respawn (cold VIF/VPE) rather than exit. */
+			if (ctx->rebuild_check) {
+				venc_respawn_set_cold_vif(1);
+				venc_respawn_request();
+			}
 			return ret;
 		}
 
@@ -2074,53 +2381,30 @@ static int star6e_runner_loop(void *opaque)
  * thread of the respawned process would start at RT on CPU 0. */
 static int star6e_runner_run(void *opaque)
 {
-	struct sched_param orig_sp, sp;
-	int orig_policy;
-	cpu_set_t orig_cpus, cpu0;
-	int have_policy, have_cpus;
+	Star6eRunnerContext *ctx = opaque;
 	const char *env = getenv("VENC_RT_PRIO");
 	int ret;
 
-	have_policy = pthread_getschedparam(pthread_self(), &orig_policy,
-		&orig_sp) == 0;
-	have_cpus = sched_getaffinity(0, sizeof(orig_cpus), &orig_cpus) == 0;
-
-	/* Each setting is changed only when its original was saved, so the
-	 * restore below can always undo it. */
-	if (have_cpus) {
-		CPU_ZERO(&cpu0);
-		CPU_SET(0, &cpu0);
-		(void)sched_setaffinity(0, sizeof(cpu0), &cpu0);
-	}
-
-	sp.sched_priority = 50;
+	ctx->sched_saved = pthread_getschedparam(pthread_self(),
+		&ctx->orig_policy, &ctx->orig_sp) == 0;
+	ctx->cpus_saved = sched_getaffinity(0, sizeof(ctx->orig_cpus),
+		&ctx->orig_cpus) == 0;
+	ctx->rt_prio = 50;
 	if (env && *env) {
 		/* strtol saturates out-of-range input, so the clamp holds. */
 		long v = strtol(env, NULL, 10);
 
-		sp.sched_priority = v < 1 ? 1 : v > 80 ? 80 : (int)v;
+		ctx->rt_prio = v < 1 ? 1 : v > 80 ? 80 : (int)v;
 	}
-	if (!have_policy ||
-	    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+	if (star6e_enter_rt(ctx))
+		printf("> encoder thread: SCHED_FIFO prio %d, pinned CPU0\n",
+			ctx->rt_prio);
+	else
 		fprintf(stderr, "> note: RT priority not available"
 			" (run as root)\n");
-	else
-		printf("> encoder thread: SCHED_FIFO prio %d, pinned CPU0\n",
-			sp.sched_priority);
 
-	ret = star6e_runner_loop(opaque);
-
-	/* CPU set first: a thread this loop left at FIFO on CPU 0 (the stab
-	 * blit thread) must not hold this one off CPU 0 during teardown once
-	 * it is back at normal priority. */
-	if (have_cpus &&
-	    sched_setaffinity(0, sizeof(orig_cpus), &orig_cpus) != 0)
-		fprintf(stderr, "> WARNING: could not restore the encoder "
-			"thread's CPU set; a respawn inherits the CPU 0 pin\n");
-	if (have_policy &&
-	    pthread_setschedparam(pthread_self(), orig_policy, &orig_sp) != 0)
-		fprintf(stderr, "> WARNING: could not restore the encoder "
-			"thread's scheduling policy; a respawn inherits it\n");
+	ret = star6e_runner_loop(ctx);
+	star6e_leave_rt(ctx);
 	return ret;
 }
 
@@ -2261,34 +2545,7 @@ static void star6e_runner_teardown(void *opaque)
 	 * during the window receive 503.  No resume — the process is exiting
 	 * (SIGHUP fork+exec parent, or normal shutdown). */
 	venc_httpd_pause();
-	star6e_cus3a_request_stop();
-
-	/* Pipeline stop MUST happen before recorder stop.  The recording
-	 * thread runs inside pipeline_stop() and needs the ts_recorder fd
-	 * open until StopRecvPic completes.  The thread skips SD writes
-	 * when g_running==0 (already set by the signal handler). */
-	if (ctx->pipeline_started) {
-		star6e_iq_cleanup();
-		star6e_controls_reset();
-		star6e_pipeline_stop(&ctx->ps);
-		ctx->pipeline_started = 0;
-	}
-
-	/* Now safe to join the 3A thread — pipeline is stopped so ISP
-	 * calls will return errors and the thread will exit. */
-	star6e_cus3a_join();
-
-	/* Safe to close files now — recording thread has been joined
-	 * inside pipeline_stop(). */
-	/* Bounded — see MIRROR_REC_TEARDOWN_GRACE_MS: this teardown is
-	 * watchdogged, so waiting out a stalled card here trades a lost
-	 * recording tail for an emergency reboot. */
-	mirror_record_close_mode(&ctx->ps, MIRROR_REC_TEARDOWN_GRACE_MS, 0);
-	audio_ring_destroy(&ctx->ps.audio_ring);
-	if (ctx->ps.rec_locks_ready) {
-		pthread_mutex_destroy(&ctx->ps.rec_writer_lock);
-		ctx->ps.rec_locks_ready = 0;
-	}
+	star6e_runtime_stop_pipeline(ctx);
 	if (ctx->httpd_started) {
 		venc_httpd_stop();
 		ctx->httpd_started = 0;
