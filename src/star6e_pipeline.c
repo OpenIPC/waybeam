@@ -2425,12 +2425,11 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 
 	star6e_awb_stop();
 
-	/* Clear userspace persist flags.  runner_teardown follows with
-	 * MI_SYS_Exit, and the next pipeline_start always runs in a fresh
-	 * process (SIGHUP-respawn forks a successor), so the kernel
-	 * ISP/CUS3A state is genuinely cold on the next start.  Skipping
-	 * these clears would leave stale "already initialised" flags that
-	 * bypass the very work the fresh kernel state expects us to redo. */
+	/* Clear userspace persist flags.  The next pipeline_start is either
+	 * a fresh process (respawn, after MI_SYS_Exit) or an in-process
+	 * rebuild, and both redo the ISP/CUS3A bring-up.  Skipping these
+	 * clears would leave stale "already initialised" flags that bypass
+	 * the very work the next start must redo. */
 	g_isp_initialized = 0;
 	g_last_isp_bin_path[0] = '\0';
 	g_cus3a_handoff_done = 0;
@@ -2440,8 +2439,10 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	/* AE crop: the SDK rejected our "restore full-frame" call on this BSP,
 	 * so we never emit it.  Cycle the ready flag so the next start
 	 * re-arms via the ISP-ready hook, and re-seed the cache so the next
-	 * sub-rect (if any) is unconditionally re-emitted. */
+	 * sub-rect (if any) is unconditionally re-emitted.  A rejection latch
+	 * is per pipeline: an in-process rebuild must try the SDK again. */
 	g_star6e_ae_crop_ready = 0;
+	g_star6e_ae_crop_disabled = 0;
 	g_star6e_ae_crop_last.crop_x = 0;
 	g_star6e_ae_crop_last.crop_y = 0;
 	g_star6e_ae_crop_last.crop_w = 1023;
@@ -2470,8 +2471,6 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 
 	star6e_audio_teardown(&state->audio);
 	star6e_output_teardown(&state->output);
-	if (state->dual)
-		star6e_output_teardown(&state->dual->output);
 
 	/* Stop the recording thread FIRST.  The thread's GetStream and
 	 * the main thread's UnBindChnPort contend for the same kernel
@@ -2488,6 +2487,10 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 		state->dual->rec_started = 0;
 		printf("> Dual recording thread joined\n");
 	}
+	/* After the join: a dual-stream ch1 thread sends through this output
+	 * until it exits (with g_running still set in an in-process rebuild). */
+	if (state->dual)
+		star6e_output_teardown(&state->dual->output);
 
 	/* Tear down JPEG snapshot channel first — it's bound to the same
 	 * VPE port we're about to unbind, and its UnBindChnPort/DestroyChn

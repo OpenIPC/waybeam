@@ -11,7 +11,7 @@ enum {
 /** Bind pipeline and config to runtime control state. */
 void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg);
 
-/** Reset control state to defaults (called between pipeline restarts). */
+/** Reset control state to defaults (process start, teardown, in-process rebuild). */
 void star6e_controls_reset(void);
 
 /** Re-issue the main VPE->VENC bind at its current rates (programmed sensor
