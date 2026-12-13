@@ -10,18 +10,34 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+/* Datagrams lost to congestion (socket_drops) or a real error
+ * (send_errors), or parity lost either way: parity has its own counter, so
+ * socket_drops (the sidecar's transport_drops) and the frame's fec_lost0
+ * baseline count video only. */
+static void maruko_count_lost(MarukoOutput *output, uint32_t packets,
+	int as_error)
+{
+	if (output->batch.parity)
+		__atomic_fetch_add(&output->fec.parity_drops, packets,
+			__ATOMIC_RELAXED);
+	else if (as_error)
+		output->send_errors += packets;
+	else
+		__atomic_fetch_add(&output->socket_drops, packets,
+			__ATOMIC_RELAXED);
+}
+
 void maruko_output_account_send_failure(MarukoOutput *output, int socket_handle,
 	uint32_t packets)
 {
+	int congested;
+
 	if (!output)
 		return;
-	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+	congested = errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS;
+	if (congested)
 		output_socket_note_saturation(socket_handle, &output->send_queue);
-		__atomic_fetch_add(&output->socket_drops, packets,
-			__ATOMIC_RELAXED);
-	} else {
-		output->send_errors += packets;
-	}
+	maruko_count_lost(output, packets, !congested);
 }
 
 int maruko_output_init(MarukoOutput *output, const VencOutputUri *uri,
@@ -193,11 +209,8 @@ static int maruko_batch_flush(MarukoOutput *output)
 	if (b->count == 0)
 		return 0;
 	if (b->discard_remaining) {
-		if (b->discard_as_error)
-			output->send_errors += (uint32_t)b->count;
-		else
-			__atomic_fetch_add(&output->socket_drops,
-				(uint32_t)b->count, __ATOMIC_RELAXED);
+		maruko_count_lost(output, (uint32_t)b->count,
+			b->discard_as_error);
 		b->count = 0;
 		return 0;
 	}
@@ -207,7 +220,7 @@ static int maruko_batch_flush(MarukoOutput *output)
 	 * begin_frame and here. */
 	fd = b->socket_handle;
 	if (fd < 0) {
-		output->send_errors += (uint32_t)b->count;
+		maruko_count_lost(output, (uint32_t)b->count, 1);
 		b->discard_remaining = 1;
 		b->discard_as_error = 1;
 		b->count = 0;
@@ -246,9 +259,8 @@ static int maruko_batch_flush(MarukoOutput *output)
 				}
 				if (wb_monotonic_us() < deadline)
 					continue;
-				__atomic_fetch_add(&output->socket_drops,
-					(uint32_t)(b->count - sent_total),
-					__ATOMIC_RELAXED);
+				maruko_count_lost(output,
+					(uint32_t)(b->count - sent_total), 0);
 				b->discard_remaining = 1;
 				break;
 			}
@@ -258,21 +270,20 @@ static int maruko_batch_flush(MarukoOutput *output)
 				 * no sleep, so retrying here would spin the
 				 * encode thread for the whole budget.  Count
 				 * as congestion and move on. */
-				__atomic_fetch_add(&output->socket_drops,
-					(uint32_t)(b->count - sent_total),
-					__ATOMIC_RELAXED);
+				maruko_count_lost(output,
+					(uint32_t)(b->count - sent_total), 0);
 				b->discard_remaining = 1;
 				break;
 			}
-			output->send_errors +=
-				(uint32_t)(b->count - sent_total);
+			maruko_count_lost(output,
+				(uint32_t)(b->count - sent_total), 1);
 			b->discard_remaining = 1;
 			b->discard_as_error = 1;
 			break;
 		}
 		if (n == 0) {
-			output->send_errors +=
-				(uint32_t)(b->count - sent_total);
+			maruko_count_lost(output,
+				(uint32_t)(b->count - sent_total), 1);
 			b->discard_remaining = 1;
 			b->discard_as_error = 1;
 			break;
@@ -285,9 +296,8 @@ static int maruko_batch_flush(MarukoOutput *output)
 				continue;
 			}
 			if (wb_monotonic_us() >= deadline) {
-				__atomic_fetch_add(&output->socket_drops,
-					(uint32_t)(b->count - sent_total),
-					__ATOMIC_RELAXED);
+				maruko_count_lost(output,
+					(uint32_t)(b->count - sent_total), 0);
 				b->discard_remaining = 1;
 				break;
 			}
@@ -389,7 +399,7 @@ static int maruko_fec_write(const uint8_t *header, size_t header_len,
  * the socket gave up; the frame counts as unprotected only if its video all
  * went out, since a refused packet is already a transport drop.  fec.count
  * is 0 unless fec.frame latched on.  Parity is counted as it reaches the
- * socket. */
+ * socket, and a parity datagram that does not as fec.parity_drops. */
 int maruko_output_end_frame(MarukoOutput *output)
 {
 	int sent;
@@ -405,8 +415,10 @@ int maruko_output_end_frame(MarukoOutput *output)
 		const uint32_t w0 = __atomic_load_n(&output->socket_writes,
 			__ATOMIC_RELAXED);
 
+		output->batch.parity = 1;
 		venc_fec_emit(&output->fec, maruko_fec_write, output);
 		sent += maruko_batch_flush(output);
+		output->batch.parity = 0;
 		__atomic_fetch_add(&output->fec.parity_pkts,
 			__atomic_load_n(&output->socket_writes, __ATOMIC_RELAXED) - w0,
 			__ATOMIC_RELAXED);
@@ -436,22 +448,14 @@ int maruko_output_batch_enqueue(MarukoOutput *output,
 	if (scratch_len > MARUKO_OUTPUT_BATCH_SLOT_SCRATCH)
 		return -1;
 	if (b->discard_remaining) {
-		if (b->discard_as_error)
-			output->send_errors++;
-		else
-			__atomic_fetch_add(&output->socket_drops, 1,
-				__ATOMIC_RELAXED);
+		maruko_count_lost(output, 1, b->discard_as_error);
 		return 0;
 	}
 
 	if (b->count >= MARUKO_OUTPUT_BATCH_MAX) {
 		maruko_batch_flush(output);
 		if (b->discard_remaining) {
-			if (b->discard_as_error)
-				output->send_errors++;
-			else
-				__atomic_fetch_add(&output->socket_drops, 1,
-					__ATOMIC_RELAXED);
+			maruko_count_lost(output, 1, b->discard_as_error);
 			return 0;
 		}
 	}

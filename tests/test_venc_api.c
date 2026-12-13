@@ -2300,7 +2300,8 @@ static int test_outgoing_fec_validation(void)
 		CHECK(c[i].name,
 			(venc_api_validate_loaded_config(&cfg) == NULL) == c[i].ok);
 	}
-	CHECK("fec video share 8000 -> 6400", venc_fec_video_kbps(1, 8000) == 6400);
+	CHECK("fec video share 8000 at 25 % -> 6400",
+		venc_fec_video_kbps(250, 8000) == 6400);
 	CHECK("fec off keeps the total", venc_fec_video_kbps(0, 8000) == 8000);
 	CHECK("fec payload: nothing learned -> 1400",
 		venc_fec_payload_size(3780, 0) == 1400);
@@ -2321,11 +2322,13 @@ static int test_outgoing_fec_validation(void)
 
 static int g_fec_calls;
 static bool g_fec_last;
+static uint16_t g_fec_last_pct;
 
-static int test_apply_fec(bool on)
+static int test_apply_fec(bool on, uint16_t percent)
 {
 	g_fec_calls++;
 	g_fec_last = on;
+	g_fec_last_pct = percent;
 	return 0;
 }
 
@@ -2368,6 +2371,27 @@ static int test_outgoing_fec_live(void)
 				"outgoing.server=frame-shm://x", &status, response,
 				sizeof(response)) == 0 && status == 409 &&
 			strncmp(cfg.outgoing.server, "frame-shm", 9) != 0);
+		CHECK("fec live: fecPercent supported",
+			venc_api_field_supported_for_backend(be,
+				"outgoing.fecPercent") == 1);
+		CHECK("fec live: fecPercent 40 applied with fec on",
+			apply_set_query_http(&cfg, be, &cb, "outgoing.fecPercent=40",
+				&status, response, sizeof(response)) == 0 &&
+			status == 200 && g_fec_calls == 2 && g_fec_last &&
+			g_fec_last_pct == 40 && cfg.outgoing.fec_percent == 40);
+		CHECK("fec live: fecPercent 4 rejected",
+			apply_set_query_http(&cfg, be, &cb, "outgoing.fecPercent=4",
+				&status, response, sizeof(response)) == 0 &&
+			status == 409 && cfg.outgoing.fec_percent == 40);
+		CHECK("fec live: fecPercent 61 rejected",
+			apply_set_query_http(&cfg, be, &cb, "outgoing.fecPercent=61",
+				&status, response, sizeof(response)) == 0 &&
+			status == 409 && cfg.outgoing.fec_percent == 40);
+		CHECK("fec live: fecPercent -1 is not a uint16: 400",
+			apply_set_query_http(&cfg, be, &cb, "outgoing.fecPercent=-1",
+				&status, response, sizeof(response)) == 0 &&
+			status == 400 && cfg.outgoing.fec_percent == 40);
+		g_fec_calls = 1;
 		CHECK("fec live: off",
 			apply_set_query_http(&cfg, be, &cb, "outgoing.fec=false",
 				&status, response, sizeof(response)) == 0 &&

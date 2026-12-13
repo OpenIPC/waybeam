@@ -171,6 +171,10 @@ typedef struct {
 	 * Star6E's discard_remaining.  Cleared per frame in
 	 * cv610_send_rtp_frame. */
 	int discard_rest;
+	/* Sending this frame's parity: a datagram it loses counts as
+	 * fec.parity_drops, not output_drops (the sidecar's transport_drops
+	 * and the frame's drops0 baseline, which count video only). */
+	int tx_parity;
 	/* The RTP access unit being sent, from cv610_rtp_frame_begin() to
 	 * cv610_rtp_frame_end().  Whole-frame output opens and closes it in one
 	 * call; video0.low_latency keeps it open across a frame's slices. */
@@ -333,6 +337,12 @@ static int cv610_update_venc_attr(uint32_t bitrate, uint32_t gop,
 	return ret == TD_SUCCESS ? 0 : -1;
 }
 
+/* The parity share for the encoder split, 0 with RS parity off. */
+static uint32_t cv610_fec_split_pm(const Cv610RunnerContext *ctx)
+{
+	return venc_fec_live_split_pm(&ctx->fec, &ctx->config);
+}
+
 /* video0.bitrate is the wire total: with RS parity on, the encoder gets
  * its video share (venc_fec_video_kbps). */
 static int cv610_apply_bitrate(uint32_t kbps)
@@ -342,8 +352,7 @@ static int cv610_apply_bitrate(uint32_t kbps)
 	if (!g_cv610_runner)
 		return -1;
 	ret = cv610_update_venc_attr(venc_fec_video_kbps(
-		__atomic_load_n(&g_cv610_runner->fec.on, __ATOMIC_RELAXED), kbps),
-		0, 1u);
+		cv610_fec_split_pm(g_cv610_runner), kbps), 0, 1u);
 
 	if (ret == 0)
 		__atomic_store_n(&g_cv610_runner->live_bitrate, kbps,
@@ -351,32 +360,33 @@ static int cv610_apply_bitrate(uint32_t kbps)
 	return ret;
 }
 
-/* Live outgoing.fec, in Star6E's order (apply_fec in star6e_controls.c).
- * Validation holds it to a udp:// / unix:// server; a frame-shm ring is
- * only still here while a respawn is pending. */
-static int cv610_apply_fec(bool on)
+/* Live outgoing.fec / fecPercent, in Star6E's order (apply_fec in
+ * star6e_controls.c).  Validation holds it to a udp:// / unix:// server; a
+ * frame-shm ring is only still here while a respawn is pending. */
+static int cv610_fec_program(void *ctx, uint32_t split_pm)
+{
+	const uint32_t total = __atomic_load_n(
+		&((Cv610RunnerContext *)ctx)->live_bitrate, __ATOMIC_ACQUIRE);
+
+	return cv610_update_venc_attr(venc_fec_video_kbps(split_pm, total), 0,
+		1u);
+}
+
+static int cv610_fec_set_on(void *ctx, int on)
+{
+	return venc_fec_set(&((Cv610RunnerContext *)ctx)->fec, on);
+}
+
+static int cv610_apply_fec(bool on, uint16_t percent)
 {
 	Cv610RunnerContext *ctx = g_cv610_runner;
-	uint32_t total;
 
-	if (!ctx || ctx->frame_ring)
+	/* No parity on the frame ring; a percent set with FEC off is kept
+	 * for later (venc_fec_apply does nothing then). */
+	if (!ctx || (on && ctx->frame_ring))
 		return -1;
-	if (__atomic_load_n(&ctx->fec.on, __ATOMIC_RELAXED) == (int)on)
-		return 0;
-	total = __atomic_load_n(&ctx->live_bitrate, __ATOMIC_ACQUIRE);
-	if (on && cv610_update_venc_attr(venc_fec_video_kbps(1, total), 0,
-	    1u) != 0)
-		return -1;
-	if (venc_fec_set(&ctx->fec, on) != 0) {
-		(void)cv610_update_venc_attr(total, 0, 1u);
-		return -1;
-	}
-	if (!on && cv610_update_venc_attr(total, 0, 1u) != 0) {
-		(void)venc_fec_set(&ctx->fec, 1);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec %s (live)\n", on ? "on" : "off");
-	return 0;
+	return venc_fec_apply(&ctx->fec, on, percent, &ctx->config,
+		cv610_fec_program, cv610_fec_set_on, ctx);
 }
 
 /* The CV610 encoder cannot take a GOP change while intra refresh is running.
@@ -1213,6 +1223,7 @@ static char *cv610_query_transport_status(void)
 			"\"fillPct\":%u,\"inPressure\":%s,"
 			"\"pressureDrops\":%u,\"transportDrops\":%llu,"
 			"\"packetsSent\":%llu,\"fecParityPkts\":%u,"
+			"\"fecParityDrops\":%u,"
 			"\"fecUnprotected\":%u,\"rtpPayload\":%u,"
 			"\"frameEndLatencyUs\":%u,\"frameEndLatencyMaxUs\":%u}}",
 			ts.name, (unsigned)ts.fill_pct,
@@ -1221,6 +1232,8 @@ static char *cv610_query_transport_status(void)
 			(unsigned long long)ts.transport_drops,
 			(unsigned long long)ts.packets_sent,
 			(unsigned)__atomic_load_n(&ctx->fec.parity_pkts,
+				__ATOMIC_RELAXED),
+			(unsigned)__atomic_load_n(&ctx->fec.parity_drops,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&ctx->fec.unprotected,
 				__ATOMIC_RELAXED),
@@ -1756,6 +1769,14 @@ static void cv610_transport_begin_frame(Cv610RunnerContext *ctx)
 	}
 }
 
+static void cv610_count_drop(Cv610RunnerContext *ctx)
+{
+	if (ctx->tx_parity)
+		__atomic_add_fetch(&ctx->fec.parity_drops, 1, __ATOMIC_RELAXED);
+	else
+		__atomic_add_fetch(&ctx->output_drops, 1, __ATOMIC_RELAXED);
+}
+
 static int cv610_output_write(const uint8_t *header, size_t header_len,
 	const uint8_t *payload1, size_t payload1_len,
 	const uint8_t *payload2, size_t payload2_len, void *opaque)
@@ -1774,7 +1795,7 @@ static int cv610_output_write(const uint8_t *header, size_t header_len,
 	 * snapshot provides none of the protection this comment used to claim.
 	 * See the seqlock note on transport_gen. */
 	if (ctx->discard_rest) {
-		__atomic_add_fetch(&ctx->output_drops, 1, __ATOMIC_RELAXED);
+		cv610_count_drop(ctx);
 		return 0;
 	}
 	/* With allowUnixEncoderStall the send blocks and never times out, so
@@ -1797,7 +1818,7 @@ static int cv610_output_write(const uint8_t *header, size_t header_len,
 			payload1_len, payload2, payload2_len, 0);
 	}
 	if (ret != 0) {
-		__atomic_add_fetch(&ctx->output_drops, 1, __ATOMIC_RELAXED);
+		cv610_count_drop(ctx);
 		/* A full queue (the bounded unix:// wait expired) drops the
 		 * rest of the frame, as documented and as Star6E does: one
 		 * timeout per frame, never one per packet.  The rest is
@@ -1982,14 +2003,17 @@ static void cv610_rtp_frame_end(Cv610RunnerContext *ctx, uint64_t pts)
 	/* Parity after the video, and none for a frame that lost a packet
 	 * (an EAGAIN drop or a hard failure): the queue is already full, and
 	 * the spec sends no parity for a frame the sender had to drop from,
-	 * as Star6E does.  Counted as it reaches the socket. */
+	 * as Star6E does.  Counted as it reaches the socket, or as
+	 * fec.parity_drops when it does not. */
 	if (ctx->txf.status == 0 && ctx->fec.count &&
 	    __atomic_load_n(&ctx->output_drops, __ATOMIC_RELAXED) ==
 	    ctx->txf.drops0) {
 		const uint64_t sent0 = __atomic_load_n(&ctx->packets_sent,
 			__ATOMIC_RELAXED);
 
+		ctx->tx_parity = 1;
 		venc_fec_emit(&ctx->fec, cv610_output_write, ctx);
+		ctx->tx_parity = 0;
 		__atomic_fetch_add(&ctx->fec.parity_pkts, (uint32_t)(
 			__atomic_load_n(&ctx->packets_sent, __ATOMIC_RELAXED) -
 			sent0), __ATOMIC_RELAXED);
@@ -2472,7 +2496,9 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 	attr.rc_attr.h265_cbr.src_frame_rate = ctx->pipeline.fps;
 	attr.rc_attr.h265_cbr.dst_frame_rate = ctx->pipeline.fps;
 	attr.rc_attr.h265_cbr.bit_rate = venc_fec_video_kbps(
-		ctx->config.outgoing.fec, ctx->config.video0.bitrate);
+		ctx->config.outgoing.fec ? venc_fec_split_pm(&ctx->fec,
+		ctx->config.outgoing.fec_percent, &ctx->config) : 0,
+		ctx->config.video0.bitrate);
 	attr.gop_attr.gop_mode = OT_VENC_GOP_MODE_NORMAL_P;
 	/* normal_p.ip_qp_delta is deliberately left at 0.  The CBR rate
 	 * controller stores it and ignores it -- measured across -12..+12, live
@@ -2644,6 +2670,7 @@ static int cv610_output_start(Cv610RunnerContext *ctx)
 	 * encoder its video share, and a craft that boots disabled must send
 	 * parity once enabled.  Load validation holds fec:true to a udp:// /
 	 * unix:// RTP server. */
+	venc_fec_set_percent(&ctx->fec, ctx->config.outgoing.fec_percent);
 	if (ctx->config.outgoing.fec && venc_fec_set(&ctx->fec, 1) != 0)
 		return -1;
 

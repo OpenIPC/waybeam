@@ -37,6 +37,8 @@ typedef struct {
 	double venc_gop_seconds;
 	uint16_t rtp_payload_size;
 	bool fec;                    /* outgoing.fec at startup */
+	uint16_t fec_percent;        /* outgoing.fecPercent at startup */
+	uint32_t fec_split_pm;       /* its encoder split (venc_fec_split_pm) */
 	VencOutputUri output_uri;
 	uint16_t sidecar_port;
 	PAYLOAD_TYPE_E rc_codec;

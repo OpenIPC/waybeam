@@ -544,10 +544,21 @@ static const FieldUi ui_outgoing_fec = {
 	"Outgoing", "RS parity (FEC)", "toggle", 0, 0, 0, NULL,
 	"Send Reed-Solomon parity after each frame so a receiver with the decoder can "
 	"rebuild lost packets. video0.bitrate stays the total: the encoder gets "
-	"4/5, parity the rest. RTP over udp:// or unix://, maxPayloadSize <= 3780. "
+	"the video share, parity the rest (see fecPercent). RTP over udp:// or "
+	"unix://, maxPayloadSize <= 3780. "
 	"Live: a toggle re-programs the bitrate, which costs one IDR. "
 	"While on, the payload size follows the slice size, with "
 	"maxPayloadSize as its ceiling."
+};
+static const FieldUi ui_outgoing_fec_percent = {
+	"Outgoing", "FEC parity (% of video)", "number", VENC_FEC_PERCENT_MIN,
+	VENC_FEC_PERCENT_MAX, 1, NULL,
+	"RS parity as a share of the video: 25 sends a quarter of the video's "
+	"bytes again as parity. Every frame gets at least one parity packet; on "
+	"frames of only a few packets that floor costs more than the percent, "
+	"and the encoder is then given less so video0.bitrate stays the total. "
+	"Never more than 60 %. Live: a change re-splits the bitrate, which "
+	"costs one IDR."
 };
 
 static const FieldDesc g_fields[] = {
@@ -584,6 +595,7 @@ static const FieldDesc g_fields[] = {
 	FIELD(outgoing, server,            FT_STRING, MUT_LIVE),
 	FIELD(outgoing, max_payload_size,  FT_UINT16, MUT_LIVE),
 	FIELD_UI(outgoing, fec,            FT_BOOL,   MUT_LIVE,    &ui_outgoing_fec),
+	FIELD_UI(outgoing, fec_percent,    FT_UINT16, MUT_LIVE,    &ui_outgoing_fec_percent),
 	FIELD(outgoing, connected_udp,     FT_BOOL,   MUT_RESTART),
 	FIELD(outgoing, allow_unix_encoder_stall, FT_BOOL, MUT_RESTART),
 	FIELD(outgoing, audio_port,        FT_INT,    MUT_RESTART),
@@ -729,6 +741,7 @@ static const FieldAlias g_field_aliases[] = {
 	{ "video0.minQp", "video0.min_qp" },
 	{ "video0.maxQp", "video0.max_qp" },
 	{ "outgoing.maxPayloadSize", "outgoing.max_payload_size" },
+	{ "outgoing.fecPercent", "outgoing.fec_percent" },
 	{ "outgoing.audioPort", "outgoing.audio_port" },
 	{ "fpv.roiEnabled", "fpv.roi_enabled" },
 	{ "fpv.roiQp", "fpv.roi_qp" },
@@ -982,7 +995,7 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 			"outgoing.allow_unix_encoder_stall",
 			/* RS parity after each frame, live through
 			 * cv610_apply_fec() (protocols/venc-fec.md). */
-			"outgoing.fec",
+			"outgoing.fec", "outgoing.fec_percent",
 			/* Read once by cv610_output_start(), which binds the
 			 * sidecar listener before the transport dispatch.  The
 			 * shared table already marks it MUT_RESTART, so there is
@@ -1435,6 +1448,11 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 		 * silent clamp. */
 		if (cfg->snapshot.quality < 1 || cfg->snapshot.quality > 99)
 			return "snapshot.quality must be in range [1, 99]";
+	}
+	if (strcmp(key, "outgoing.fec_percent") == 0) {
+		if (cfg->outgoing.fec_percent < VENC_FEC_PERCENT_MIN ||
+		    cfg->outgoing.fec_percent > VENC_FEC_PERCENT_MAX)
+			return "outgoing.fec_percent must be in range [5, 60]";
 	}
 	if (strcmp(key, "outgoing.max_payload_size") == 0) {
 		uint16_t v = cfg->outgoing.max_payload_size;
@@ -1903,7 +1921,8 @@ static LiveApplyGroup live_group_for_key(const char *canonical_key)
 		return LIVE_GROUP_MAX_PAYLOAD;
 	if (strcmp(canonical_key, "audio.mute") == 0)
 		return LIVE_GROUP_MUTE;
-	if (strcmp(canonical_key, "outgoing.fec") == 0)
+	if (strcmp(canonical_key, "outgoing.fec") == 0 ||
+	    strcmp(canonical_key, "outgoing.fec_percent") == 0)
 		return LIVE_GROUP_FEC;
 	if (strcmp(canonical_key, "video0.zoom_x") == 0 ||
 	    strcmp(canonical_key, "video0.zoom_y") == 0)
@@ -1957,7 +1976,7 @@ static const char *live_group_name(LiveApplyGroup group)
 	case LIVE_GROUP_MUTE:
 		return "audio.mute";
 	case LIVE_GROUP_FEC:
-		return "outgoing.fec";
+		return "outgoing.fec/fec_percent";
 	case LIVE_GROUP_ZOOM:
 		return "video0.zoom_*";
 	case LIVE_GROUP_ISP_BIN:
@@ -2217,6 +2236,7 @@ static void copy_live_group_fields(VencConfig *dst, const VencConfig *src,
 		break;
 	case LIVE_GROUP_FEC:
 		dst->outgoing.fec = src->outgoing.fec;
+		dst->outgoing.fec_percent = src->outgoing.fec_percent;
 		break;
 	case LIVE_GROUP_ZOOM:
 		dst->video0.zoom_pct = src->video0.zoom_pct;
@@ -2376,7 +2396,8 @@ static int apply_live_group_for_cfg(const VencConfig *cfg,
 	case LIVE_GROUP_MUTE:
 		return g_cb->apply_mute(cfg->audio.mute);
 	case LIVE_GROUP_FEC:
-		return g_cb->apply_fec(cfg->outgoing.fec);
+		return g_cb->apply_fec(cfg->outgoing.fec,
+			cfg->outgoing.fec_percent);
 	case LIVE_GROUP_ZOOM:
 		return g_cb->apply_zoom(cfg->video0.zoom_pct,
 			cfg->video0.zoom_x, cfg->video0.zoom_y);
