@@ -1012,6 +1012,24 @@ static void dual_rec_thread_start(Star6eDualVenc *d)
 	printf("> Dual recording thread started (mode: %s)\n", d->mode);
 }
 
+/* Start dual ch1, then rebind ch0.  Two channels on one VPE port: the one
+ * bound last gets the lower VENC pipeline delay, the other ~3.4 ms more
+ * (Star6E 720p100, DequeueInputTask 13.5 vs 17.0 ms).  Rebinding ch0 makes
+ * the live stream the one bound last and the recorder pays; live fps
+ * rebinds (apply_fps) keep it so.  httpd is already accepting: pause it so
+ * a live fps apply cannot rebind ch0 in between. */
+static void star6e_runtime_start_dual(Star6ePipelineState *ps,
+	const VencConfig *vcfg)
+{
+	venc_httpd_pause();
+	star6e_pipeline_start_dual(ps, vcfg->record.bitrate, vcfg->record.fps,
+		vcfg->record.gop_size, vcfg->record.mode,
+		vcfg->record.server[0] ? vcfg->record.server : "");
+	if (ps->dual)
+		star6e_controls_rebind_main();
+	venc_httpd_resume();
+}
+
 static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 {
 	Star6ePipelineState *ps = &ctx->ps;
@@ -1137,10 +1155,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 	 * until a record/start opens the file. */
 	if (strcmp(vcfg->record.mode, "dual") == 0 ||
 	    strcmp(vcfg->record.mode, "dual-stream") == 0) {
-		star6e_pipeline_start_dual(ps,
-			vcfg->record.bitrate, vcfg->record.fps,
-			vcfg->record.gop_size, vcfg->record.mode,
-			vcfg->record.server[0] ? vcfg->record.server : "");
+		star6e_runtime_start_dual(ps, vcfg);
 
 		/* For dual-stream: init second RTP output */
 		if (ps->dual && strcmp(vcfg->record.mode, "dual-stream") == 0 &&
@@ -1153,7 +1168,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 				if (star6e_output_init(&ps->dual->output,
 				    &ds_setup) == 0) {
 					star6e_video_init(&ps->dual->video, vcfg,
-						ps->sensor.mode.maxFps);
+						ps->dual->fps);
 					printf("> Dual-stream: ch1 → %s\n",
 						ps->dual->server);
 				}
