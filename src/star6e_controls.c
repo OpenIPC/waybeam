@@ -2052,8 +2052,10 @@ void star6e_controls_rebind_main(void)
 	for (tries = 0; tries < 2; tries++)
 		if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
 		    &g_star6e_control_ctx.venc_port, src, dst,
-		    I6_SYS_LINK_FRAMEBASE, 0) == 0)
+		    I6_SYS_LINK_FRAMEBASE, 0) == 0) {
+			set_delivered_fps(dst);
 			return;
+		}
 	fprintf(stderr, "> Rebind VPE->VENC %u:%u failed: encoder unbound\n",
 		src, dst);
 	/* Unknown delivery: the next fps apply at any rate rebinds. */

@@ -15,8 +15,9 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg);
 void star6e_controls_reset(void);
 
 /** Re-issue the main VPE->VENC bind at its current rates (programmed sensor
- *  rate : delivered fps) so ch0 is the channel bound last.  A failed bind
- *  leaves VENC unbound and is logged. */
+ *  rate : delivered fps) so ch0 is the channel bound last.  A failed bind is
+ *  retried once; if that fails too it is logged and the rate left unknown,
+ *  so the next fps apply rebinds. */
 void star6e_controls_rebind_main(void);
 
 /** Return Star6E backend's live control callback table. */
