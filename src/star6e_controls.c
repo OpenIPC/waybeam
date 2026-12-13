@@ -704,9 +704,11 @@ static int apply_fps(uint32_t fps)
 			g_star6e_control_ctx.vcfg->video0.bitrate : 0;
 
 		set_delivered_fps(fps);
-		if (cfg_kbps > 0 &&
+		/* An unknown old rate (a failed restore or rebind) may have
+		 * left any budget in place: re-program it. */
+		if (cfg_kbps > 0 && (old_delivered == 0 ||
 		    rc_compensate_kbps(cfg_kbps, old_delivered) !=
-		    rc_compensate_kbps(cfg_kbps, fps))
+		    rc_compensate_kbps(cfg_kbps, fps)))
 			(void)apply_bitrate(cfg_kbps);
 	}
 
