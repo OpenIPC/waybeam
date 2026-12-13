@@ -2,13 +2,12 @@
 #define VENC_RESPAWN_H
 
 /* Process-level respawn helper, shared between Star6E and Maruko
- * backends.  Both BSPs have the same fundamental limitation:
- * in-process MI_SYS_Exit + MI_SYS_Init does not yield a clean
- * kernel-side SDK state — the driver retains "already_inited"
- * flags tied to the PID, and on Maruko the teardown path can hit
- * a page fault inside MI_SYS_IMPL_FlushInputPortTasks.
+ * backends.  Maruko respawns on every reinit: its in-process teardown
+ * can page-fault inside MI_SYS_IMPL_FlushInputPortTasks.  Star6E
+ * respawns only for changes its in-process rebuild does not cover (see
+ * "Reinit" in star6e_runtime.c), and as that rebuild's fallback.
  *
- * The only reliable cold restart is a *new PID*.  Pattern:
+ * Pattern:
  *
  *   1. Runtime's reinit handler calls venc_respawn_request()
  *      and exits the run loop.

@@ -385,8 +385,8 @@ static int apply_pause_stab(bool paused)
 }
 
 /* Driver-default QP bounds, captured on the first Get before any write so
- * a later 0 can restore them. The channel's rate mode is fixed for the
- * process lifetime (reinit is fork+exec), so one capture is enough. */
+ * a later 0 can restore them.  One capture per channel: an in-process rebuild
+ * clears it (star6e_controls_reset). */
 static struct {
 	int      captured;
 	uint32_t min_qp;
@@ -571,18 +571,20 @@ static int program_sensor_fps(uint32_t fps)
  * SetFps and need a full reset to recover), and once refused, bind-only
  * from then on: the bind alone is what delivered before.  Returns the
  * sensor rate before the call, for a rollback (0 = untouched). */
+static int g_fps_raise_refused;
+
 static uint32_t raise_sensor_fps(uint32_t fps)
 {
-	static int refused;
 	Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
 	uint32_t prev;
 
-	if (!ps || refused || ps->sensor.fps_fallback || ps->sensor.fps == 0 ||
+	if (!ps || g_fps_raise_refused || ps->sensor.fps_fallback ||
+	    ps->sensor.fps == 0 ||
 	    fps <= ps->sensor.fps)
 		return 0;
 	prev = ps->sensor.fps;
 	if (program_sensor_fps(fps) != 0) {
-		refused = 1;
+		g_fps_raise_refused = 1;
 		fprintf(stderr, "> Sensor refused %u fps; staying at %u, "
 			"bind-only\n", fps, prev);
 		return 0;
@@ -2036,6 +2038,11 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg)
 void star6e_controls_reset(void)
 {
 	memset(&g_star6e_control_ctx, 0, sizeof(g_star6e_control_ctx));
+	/* Per-channel state too: an in-process rebuild gets a new channel and
+	 * may get a new sensor mode. */
+	memset(&g_qp_defaults, 0, sizeof(g_qp_defaults));
+	memset(&g_rc_intent, 0, sizeof(g_rc_intent));
+	g_fps_raise_refused = 0;
 }
 
 const VencApplyCallbacks *star6e_controls_callbacks(void)

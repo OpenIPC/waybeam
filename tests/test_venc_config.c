@@ -1493,6 +1493,86 @@ static int test_detect_export_roundtrip(void)
 	return failures;
 }
 
+static int test_changes_within(void)
+{
+	static const char *const allow[] = { "sensor", "video0", "record",
+		NULL };
+	static const char *const deny[] = { "record.mode", NULL };
+	static const char *const allow_video[] = { "video", NULL };
+	int failures = 0;
+	VencConfig a, b;
+	char bad[96];
+
+	venc_config_defaults(&a);
+	b = a;
+	CHECK("changes_none", venc_config_changes_within(&a, &b, allow, deny,
+		bad, sizeof(bad)) == 1 && bad[0] == '\0');
+
+	b.video0.bitrate = a.video0.bitrate + 1000;
+	b.video0.fps = a.video0.fps + 30;
+	CHECK("changes_allowed_section", venc_config_changes_within(&a, &b,
+		allow, deny, bad, sizeof(bad)) == 1);
+
+	b.record.enabled = !a.record.enabled;
+	CHECK("changes_allowed_child_beside_deny", venc_config_changes_within(
+		&a, &b, allow, deny, bad, sizeof(bad)) == 1);
+
+	snprintf(b.record.mode, sizeof(b.record.mode), "%s",
+		strcmp(a.record.mode, "dual") ? "dual" : "mirror");
+	CHECK("changes_denied_key", venc_config_changes_within(&a, &b, allow,
+		deny, bad, sizeof(bad)) == 0 &&
+		strcmp(bad, "record.mode") == 0);
+
+	b = a;
+	b.audio.enabled = !a.audio.enabled;
+	CHECK("changes_outside_allow", venc_config_changes_within(&a, &b,
+		allow, NULL, bad, sizeof(bad)) == 0 &&
+		strcmp(bad, "audio.enabled") == 0);
+
+	b = a;
+	b.video0.bitrate = a.video0.bitrate + 1000;
+	CHECK("changes_prefix_needs_dot_boundary", venc_config_changes_within(
+		&a, &b, allow_video, NULL, bad, sizeof(bad)) == 0 &&
+		strncmp(bad, "video0.", 7) == 0);
+
+	CHECK("changes_null_config", venc_config_changes_within(NULL, &b,
+		allow, deny, bad, sizeof(bad)) == -1);
+
+	/* A reinit compares a fresh load with the config the pipeline was
+	 * built from: a field that does not survive save + load would make
+	 * every reinit respawn. */
+	{
+		static const char *const none[] = { NULL };
+		static const char *const srcs[] = {
+			NULL, "config/waybeam.default.json" };
+		size_t i;
+
+		for (i = 0; i < sizeof(srcs) / sizeof(srcs[0]); i++) {
+			char path[] = "/tmp/venc_test_rt_XXXXXX";
+			int fd = mkstemp(path);
+
+			venc_config_defaults(&a);
+			if (srcs[i])
+				CHECK("changes_roundtrip_src_load",
+					venc_config_load(srcs[i], &a) == 0);
+			if (fd >= 0)
+				close(fd);
+			CHECK("changes_roundtrip_save",
+				venc_config_save(path, &a) == 0);
+			venc_config_defaults(&b);
+			CHECK("changes_roundtrip_load",
+				venc_config_load(path, &b) == 0);
+			CHECK("changes_roundtrip_equal",
+				venc_config_changes_within(&a, &b, none, NULL,
+				bad, sizeof(bad)) == 1);
+			if (bad[0])
+				printf("    roundtrip differs at %s\n", bad);
+			unlink(path);
+		}
+	}
+	return failures;
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int test_venc_config(void)
@@ -1524,5 +1604,6 @@ int test_venc_config(void)
 	failures += test_resilience_preset_expansion();
 	failures += test_frame_gate_negative_not_clamped();
 	failures += test_detect_export_roundtrip();
+	failures += test_changes_within();
 	return failures;
 }

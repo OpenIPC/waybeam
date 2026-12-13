@@ -513,10 +513,10 @@ void star6e_audio_teardown(Star6eAudioState *state)
 	 * CamOsMutexLock on Star6E — observed during pipeline_stop with
 	 * audio thread joined cleanly but the channel/device disable below
 	 * hanging, and the watchdog SIGKILL'ing us before MI_SYS_Exit could
-	 * run.  In-process reinit no longer rebuilds the pipeline (we
-	 * fork+exec for that — see venc_respawn_after_exit),
-	 * so the only consumer of this teardown is the final shutdown,
-	 * where kernel-side cleanup runs on process exit anyway. */
+	 * run.  So the device stays enabled: on shutdown the kernel cleans
+	 * it up at process exit, and an in-process rebuild (star6e_runtime.c,
+	 * "Reinit") finds it still enabled and reuses it.  That is also why
+	 * an audio.* change takes the respawn, not the rebuild. */
 
 	if (state->started) {
 		state->running = 0;

@@ -2410,12 +2410,11 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 
 	star6e_awb_stop();
 
-	/* Clear userspace persist flags.  runner_teardown follows with
-	 * MI_SYS_Exit, and the next pipeline_start always runs in a fresh
-	 * process (SIGHUP-respawn forks a successor), so the kernel
-	 * ISP/CUS3A state is genuinely cold on the next start.  Skipping
-	 * these clears would leave stale "already initialised" flags that
-	 * bypass the very work the fresh kernel state expects us to redo. */
+	/* Clear userspace persist flags.  The next pipeline_start is either
+	 * a fresh process (respawn, after MI_SYS_Exit) or an in-process
+	 * rebuild, and both redo the ISP/CUS3A bring-up.  Skipping these
+	 * clears would leave stale "already initialised" flags that bypass
+	 * the very work the next start must redo. */
 	g_isp_initialized = 0;
 	g_last_isp_bin_path[0] = '\0';
 	g_cus3a_handoff_done = 0;

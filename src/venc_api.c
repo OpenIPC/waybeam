@@ -2957,12 +2957,12 @@ static int process_restart_set_query(const SetQueryParam *param,
 
 	/* Both classifications enqueue the same in-process signal: drop
 	 * out of the stream loop.  Each backend's runner then decides
-	 * what to do (Star6E and Maruko both currently always respawn on
-	 * reinit; the `path=` label above is forward-looking — it tells
-	 * an operator *why* this transition needs the slower path).  Do
-	 * not branch routing on needs_respawn yet — if a future change
-	 * re-enables in-process reconfigure for intra-only deltas, that
-	 * lives in the runner, not the HTTP path. */
+	 * what to do: Maruko always respawns; Star6E rebuilds in-process
+	 * when only pipeline keys changed, else respawns (its runner
+	 * compares the reloaded config itself).  The `path=` label above
+	 * tells an operator *why* the transition is restart-class.  Do not
+	 * branch routing on needs_respawn here — that decision lives in
+	 * the runner, not the HTTP path. */
 	(void)needs_respawn;
 	venc_api_request_reinit();
 

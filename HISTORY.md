@@ -1,5 +1,37 @@
 # History
 
+## [0.96.29] - 2026-12-13
+
+- **Star6E: a sensor-mode or resolution change takes ~0.5 s, not ~20 s.**
+  A reinit whose changes are all `sensor`, `image`, `video0`, `isp` or
+  `record` keys (not `record.mode`), with detect off, now rebuilds the
+  pipeline in the same process: stop and start, with MI_SYS, the MI
+  libraries and httpd kept. Other changes still respawn the process, as do
+  all Maruko and CV610 reinits.
+  - Covers every reinit trigger: a restart-class `/api/v1/set`, SIGHUP,
+    `/api/v1/restart` and `/api/v1/defaults`. The config is reloaded from
+    disk and compared with the one the pipeline was built from. A change
+    outside the list respawns and logs the key
+    (`> Reinit: audio.enabled changed, respawning`).
+  - Measured on IMX415: 12 `sensor.mode` switches, `video0.size`
+    1280x720↔1920x1080, SIGHUP, `/api/v1/restart` and a cold boot. Each
+    rebuild took 434–650 ms with the first frame ~0.8 s after the request,
+    the same process throughout, fds and RSS flat. Audio on and unchanged
+    is covered. IMX335: 24 switches over all six modes (30–144 fps),
+    357–609 ms each, first frame 0.43–0.82 s.
+  - **Guards:** a rebuild with no frame within 3 s respawns, cold-initing
+    VIF/VPE; verified with a forced bad VIF word. One that hangs past 10 s
+    reboots (`sysrq-b`), like the teardown watchdog.
+  - This was blocked by the `MI_VIF_SetDevAttr` struct size fixed in
+    0.96.26: the rebuild sent a stack pointer as `multiDevMap`, and the
+    driver refused it. `STAR6E_SINGLE_PID_REINIT_FINDINGS.md` and
+    `SIGHUP_REINIT.md` are rewritten with the evidence. Thanks to
+    [mabur](https://github.com/gilankpam/mabur) for doing in-process
+    restart first.
+- No HTTP API or config change. A restart-class set still answers
+  `"reinit_pending": true`; the HTTP API is unavailable for the ~0.5 s of a
+  rebuild (503) instead of ~13 s.
+
 ## [0.96.26] - 2026-12-13
 
 - **MI struct sizes match the shipped libraries (Star6E, Maruko).** Five

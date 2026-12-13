@@ -449,6 +449,16 @@ char *venc_config_to_json_string(const VencConfig *cfg);
  * Returns 0 on success, -1 on write error. */
 int venc_config_save(const char *path, const VencConfig *cfg);
 
+/* Compare a and b key by key (their JSON form, e.g. "video0.size").  Returns
+ * 1 when every key that differs lies under an entry of allow and under none
+ * of deny (an entry covers itself and its children: "isp" covers
+ * "isp.exposure"); also 1 when nothing differs.  Returns 0 otherwise, with the
+ * first offending key in bad; -1 on allocation failure.  allow and deny are
+ * NULL-terminated; deny may be NULL. */
+int venc_config_changes_within(const VencConfig *a, const VencConfig *b,
+	const char *const *allow, const char *const *deny,
+	char *bad, size_t bad_len);
+
 /* Expand a resilience preset name into the derived intra_refresh_*, ref_*,
  * and (for named presets) gop_size fields of `v`.  Mirrors what the disk
  * loader does in load_video0() — exposed so the HTTP-API can evaluate the
