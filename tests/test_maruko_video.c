@@ -356,7 +356,7 @@ static int test_maruko_video_fec_parity_drops(void)
 	CHECK("mk fec pdrop: queue holds more than the frame",
 		queued > MK_FEC_SLICES);
 	for (int i = 0; i < MK_FEC_SLICES; i++)
-		(void)recv(rx, fill, sizeof(fill), 0);
+		(void)recv(rx, fill, sizeof(fill), MSG_DONTWAIT);
 
 	mk_fec_frame(&pack, &stream, buf, 0);
 	(void)maruko_video_send_frame(&stream, &output, &rtp, &params, &cfg, NULL);

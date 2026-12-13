@@ -381,7 +381,9 @@ static int cv610_apply_fec(bool on, uint16_t percent)
 {
 	Cv610RunnerContext *ctx = g_cv610_runner;
 
-	if (!ctx || ctx->frame_ring)
+	/* No parity on the frame ring; a percent set with FEC off is kept
+	 * for later (venc_fec_apply does nothing then). */
+	if (!ctx || (on && ctx->frame_ring))
 		return -1;
 	return venc_fec_apply(&ctx->fec, on, percent, &ctx->config,
 		cv610_fec_program, cv610_fec_set_on, ctx);

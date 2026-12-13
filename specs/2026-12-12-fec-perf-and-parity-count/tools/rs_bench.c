@@ -270,10 +270,20 @@ int main(int argc, char **argv)
 	};
 	const int reps = argc > 1 ? atoi(argv[1]) : 200;
 	const size_t stride = 3782, ostride = 3788;
-	uint8_t *src = malloc(256 * stride);
-	uint8_t *ref = malloc(40 * ostride), *out = malloc(40 * ostride);
-	double *t = malloc(sizeof(double) * (size_t)reps);
+	uint8_t *src, *ref, *out;
+	double *t;
 	int bad = 0;
+
+	if (reps < 1 || reps > 1000000) {
+		fprintf(stderr, "usage: rs_bench [repeats, 1..1000000]\n");
+		return 2;
+	}
+	src = malloc(256 * stride);
+	ref = malloc(40 * ostride);
+	out = malloc(40 * ostride);
+	t = malloc(sizeof(double) * (size_t)reps);
+	if (!src || !ref || !out || !t)
+		return 1;
 
 	init();
 	srand(1);
