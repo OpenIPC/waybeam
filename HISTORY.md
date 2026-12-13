@@ -1,5 +1,26 @@
 # History
 
+## [0.96.25] - 2026-12-13
+
+- **The RS parity encoder is built at `-O2 -funroll-loops` (every backend);
+  the rest of venc stays at `-Os`.** At `-Os` its NEON loop is not
+  unrolled, so each 16 B chunk waits on the one before; unrolled 4x it
+  is about 10 % faster with the same parity bytes out. Measured with
+  `specs/2026-12-12-fec-perf-and-parity-count/tools/rs_bench.c` linked
+  against the objects this build ships (median us, 300 runs, venc
+  running):
+
+  | Block | Star6E -Os | Star6E -O2 | CV610 -Os | CV610 -O2 |
+  |---|---|---|---|---|
+  | 6+1 / 1402 B | 16 | 15 | 21 | 19 (-10 %) |
+  | 12+3 / 3782 B | 265 | 238 (-10 %) | 344 | 311 (-10 %) |
+  | 40+10 / 3782 B | 3236 | 2998 (-7 %) | 4570 | 4199 (-8 %) |
+
+  Every variant byte-identical on both SoCs. Cost: about 1.7 KB of text
+  (`rs_fec.o` 612 -> 2332 B on Star6E). Short of the plan's 15 % line,
+  but no logic change; the larger rewrites the plan listed (no `memset`,
+  two sources a pass) were slower on the hardware. Maruko not measured.
+
 ## [0.96.24] - 2026-12-12
 
 - **New `outgoing.fecPercent`: the RS parity amount is now a setting
