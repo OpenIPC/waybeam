@@ -39,7 +39,14 @@ typedef struct {
 	uint32_t ShutterHDRShort;
 	uint32_t SensorGainHDRShort;
 	uint32_t IspGainHDRShort;
+	/* CUS3A v1.1 tail (PreAvgY, HDRCtlMode, FNx10, CurFPS, PreWeightY,
+	 * packed), unread here: GetAeStatus writes all of it. */
+	uint8_t v11_tail[17];
 } Cus3aAeInfo;
+
+/* libmi_isp MI_ISP_CUS3A_GetAeStatus writes 65 bytes (Star6E).  Not packed,
+ * so sizeof is 68; only the lower bound matters. */
+_Static_assert(sizeof(Cus3aAeInfo) >= 65, "Cus3aAeInfo smaller than GetAeStatus writes");
 
 #define CUS3A_ISP_STATE_NORMAL 0
 
