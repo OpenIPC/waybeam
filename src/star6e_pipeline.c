@@ -164,6 +164,7 @@ static void star6e_pipeline_reset(Star6ePipelineState *state)
  * closed. The preset persists in kernel memory until the next init. */
 void star6e_pipeline_vpe_scl_preset_shutdown(void)
 {
+	static const char msg[] = "[waybeam] VPE SCL preset stored for next run\n";
 	int fd = open("/sys/devices/virtual/mstar/mscl/clk", O_WRONLY);
 
 	if (fd < 0)
@@ -171,8 +172,7 @@ void star6e_pipeline_vpe_scl_preset_shutdown(void)
 
 	(void)write(fd, "384000000\n", 10);
 	close(fd);
-	(void)write(STDERR_FILENO, "[waybeam] VPE SCL preset stored for next run\n",
-		42);
+	(void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
 }
 
 /* Called after MI_SYS_Init() to silently tear down any pipeline state left
