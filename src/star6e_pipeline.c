@@ -489,6 +489,21 @@ int star6e_pipeline_set_sensor_fps(Star6ePipelineState *state, uint32_t fps)
 	return ret;
 }
 
+/* Bind from the programmed rate, not mode.maxFps.  The SDK's VPE->VENC rate
+ * limiter is time-based and passes a little under its dst rate (59.96 for
+ * 60), so maxFps:fps over a sensor programmed to fps (100:60 with the sensor
+ * at 60.005 Hz) dropped a frame every ~25 s.  src == dst passes every frame;
+ * a real decimation (dst below the programmed rate) still limits. */
+uint32_t star6e_pipeline_running_fps(const Star6ePipelineState *state)
+{
+	uint32_t max = state->sensor.mode.maxFps;
+
+	if (max && (state->sensor.fps_fallback || !state->sensor.fps ||
+	    state->sensor.fps > max))
+		return max;
+	return state->sensor.fps;
+}
+
 /* Which algorithm owns AWB.  1 = handed to userspace (our star6e_awb loop
  * drives it); 0 = ISP-internal, which is what isp.awbMode=ct_manual needs so
  * the existing MI_ISP_AWB_SetCTMwbAttr apply path still reaches the hardware.
@@ -2141,14 +2156,14 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 		 * hardware-crops the stab window straight to a VENC bind (zero-copy)
 		 * while a tiny port1 tap feeds the detector, setting
 		 * state->bound_vpe_venc=1 for the standard teardown. */
-		bind_src_fps = state->sensor.mode.maxFps ?
-			state->sensor.mode.maxFps : pconf->sensor_framerate;
+		bind_src_fps = star6e_pipeline_running_fps(state);
 		bind_dst_fps = vcfg->video0.fps;
 		if (bind_dst_fps == 0 || bind_dst_fps > bind_src_fps)
 			bind_dst_fps = bind_src_fps;
-		/* Deliver the TRUE sensor rate to VENC (e.g. ~143 for the 144 mode) so
-		 * the encoder actually outputs it.  The RC fpsNum is separately capped
-		 * to STAR6E_VENC_INPUT_FPS_MAX below — see venc_fps. */
+		/* src = the programmed sensor rate, dst = video0.fps clamped to it
+		 * (src == dst passes every frame, e.g. ~143 for the 144 mode).  The
+		 * RC fpsNum is separately capped to STAR6E_VENC_INPUT_FPS_MAX below
+		 * — see venc_fps. */
 
 		ret = g_framing->setup_ports(state, bind_src_fps, bind_dst_fps);
 		if (ret != 0) {
@@ -2177,14 +2192,14 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 		if (g_framing->uses_vpe_port1)
 			(void)star6e_vpe_port1_claim(g_framing->preset_name);
 	} else {
-		bind_src_fps = state->sensor.mode.maxFps ?
-			state->sensor.mode.maxFps : pconf->sensor_framerate;
+		bind_src_fps = star6e_pipeline_running_fps(state);
 		bind_dst_fps = vcfg->video0.fps;
 		if (bind_dst_fps == 0 || bind_dst_fps > bind_src_fps)
 			bind_dst_fps = bind_src_fps;
-		/* Deliver the TRUE sensor rate to VENC (e.g. ~143 for the 144 mode) so
-		 * the encoder actually outputs it.  The RC fpsNum is separately capped
-		 * to STAR6E_VENC_INPUT_FPS_MAX below — see venc_fps. */
+		/* src = the programmed sensor rate, dst = video0.fps clamped to it
+		 * (src == dst passes every frame, e.g. ~143 for the 144 mode).  The
+		 * RC fpsNum is separately capped to STAR6E_VENC_INPUT_FPS_MAX below
+		 * — see venc_fps. */
 
 		ret = MI_SYS_BindChnPort2(&state->vpe_port, &state->venc_port,
 			bind_src_fps, bind_dst_fps, I6_SYS_LINK_FRAMEBASE, 0);
@@ -2649,8 +2664,7 @@ int star6e_pipeline_start(Star6ePipelineState *state, const VencConfig *vcfg,
 	 * below drops the sensor's ~143 down to match).  Both mismatches otherwise
 	 * make CBR overshoot the configured bitrate several-fold. */
 	{
-		uint32_t delivered = state->sensor.mode.maxFps ?
-			state->sensor.mode.maxFps : pconf.sensor_framerate;
+		uint32_t delivered = star6e_pipeline_running_fps(state);
 		uint32_t delivered_true = delivered;
 		if (delivered > STAR6E_VENC_INPUT_FPS_MAX)
 			delivered = STAR6E_VENC_INPUT_FPS_MAX;
@@ -2779,7 +2793,7 @@ int star6e_pipeline_start_dual(Star6ePipelineState *state,
 		return 0;
 	}
 
-	sensor_fps = state->sensor.mode.maxFps;
+	sensor_fps = star6e_pipeline_running_fps(state);
 	if (sensor_fps == 0) sensor_fps = 30;
 	if (fps == 0) fps = sensor_fps;
 	if (fps > sensor_fps) fps = sensor_fps;

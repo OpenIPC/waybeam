@@ -1,5 +1,33 @@
 # History
 
+## [0.96.27] - 2026-12-13
+
+- **Star6E: the VPE->VENC bind no longer drops frames when the sensor runs at
+  the target rate.** Every bind used the sensor mode's max as its source
+  rate (`maxFps:video0.fps`). The SDK's bind rate limiter is time-based and
+  passes a little under its destination rate, so with the sensor programmed
+  to the target it still dropped frames now and then. Measured on IMX415
+  (mode 1728x972@100 programmed to 60 fps, sensor 60.005 Hz): the 100:60
+  bind passed 59.96 fps, **5 dropped frames per 120 s**. The binds now use
+  the rate the sensor is programmed to (`star6e_pipeline_running_fps()`):
+  60:60 in the same setup passed every frame (**0 per 120 s**). A real
+  decimation still limits (live 60 -> 50 binds 60:50; a live lower after a
+  raise keeps the sensor and binds 100:60, as before). Covers the main bind,
+  the stabilization bind and the live `video0.fps` rebind.
+  - **Dual ch1** took its default rate (`record.fps` 0) from the mode max,
+    so with the sensor below it ch1 budgeted CBR and GOP for frames that
+    never came: 100 fps against 60 delivered gave ~4.9 Mbit/s on an 8 Mbit/s
+    `record.bitrate`. It now follows the programmed rate: 60 fps, GOP 60,
+    8.2 Mbit/s.
+  - The same programmed rate now seeds the live-control delivered fps and
+    the main channel's RC fps, and drives the dual-stream ch1 RTP clock. With
+    `video0.fps` 0 in the config (sensor programmed to 30) a live raise to
+    100 used to keep a stale delivered rate; it now rebinds 100:100.
+  - A failed live fps apply now checks its restore bind and logs if VENC is
+    left unbound.
+  - Finding first reported by [mabur](https://github.com/gilankpam/mabur).
+- No HTTP API or config change.
+
 ## [0.96.25] - 2026-12-13
 
 - **The RS parity encoder is built at `-O2 -funroll-loops` (every backend);

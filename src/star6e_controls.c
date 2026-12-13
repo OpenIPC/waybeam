@@ -611,23 +611,33 @@ static uint32_t sensor_running_fps(uint32_t mode_max)
 {
 	const Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
 
-	return ps && ps->sensor.fps && !ps->sensor.fps_fallback &&
-		ps->sensor.fps < mode_max ? ps->sensor.fps : mode_max;
+	return ps ? star6e_pipeline_running_fps(ps) : mode_max;
 }
 
-/* A failed apply rolls the config back, so the sensor too; the bind is
- * back at mode_max:mode_max. */
+/* A failed apply rolls the config back, so the sensor too, and rebinds at
+ * the rate the sensor then runs (src == dst: every frame). */
 static void fps_apply_failed(uint32_t raised_from, uint32_t mode_max)
 {
+	uint32_t running;
+
 	if (raised_from)
 		(void)program_sensor_fps(raised_from);
-	set_delivered_fps(sensor_running_fps(mode_max));
+	running = sensor_running_fps(mode_max);
+	MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
+		&g_star6e_control_ctx.venc_port);
+	if (MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
+	    &g_star6e_control_ctx.venc_port, running, running,
+	    I6_SYS_LINK_FRAMEBASE, 0) != 0)
+		fprintf(stderr, "> Restore bind VPE->VENC %u:%u failed: "
+			"encoder unbound\n", running, running);
+	set_delivered_fps(running);
 }
 
 static int apply_fps(uint32_t fps)
 {
 	MI_S32 bind_ret;
 	uint32_t sensor_fps;
+	uint32_t bind_src;
 	uint32_t raised_from;
 	uint32_t rc_fps;
 
@@ -646,8 +656,9 @@ static int apply_fps(uint32_t fps)
 	raised_from = raise_sensor_fps(fps);
 	/* A refused raise stays bind-only: deliver, clock and budget what the
 	 * sensor really runs. */
-	if (fps > sensor_running_fps(sensor_fps))
-		fps = sensor_running_fps(sensor_fps);
+	bind_src = sensor_running_fps(sensor_fps);
+	if (fps > bind_src)
+		fps = bind_src;
 	if (fps == g_star6e_control_ctx.delivered_fps)
 		return 0;
 	/* Decouple delivery from rate control: the VPE->VENC bind DELIVERS the
@@ -660,30 +671,21 @@ static int apply_fps(uint32_t fps)
 	MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
 		&g_star6e_control_ctx.venc_port);
 	bind_ret = MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
-		&g_star6e_control_ctx.venc_port, sensor_fps, fps,
+		&g_star6e_control_ctx.venc_port, bind_src, fps,
 		I6_SYS_LINK_FRAMEBASE, 0);
 	if (bind_ret != 0) {
 		printf("> Rebind VPE->VENC at %u:%u fps failed %d, restoring\n",
-			sensor_fps, fps, bind_ret);
-		MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
-			&g_star6e_control_ctx.venc_port, sensor_fps, sensor_fps,
-			I6_SYS_LINK_FRAMEBASE, 0);
+			bind_src, fps, bind_ret);
 		fps_apply_failed(raised_from, sensor_fps);
 		return -1;
 	}
 
 	if (apply_encoder_fps(rc_fps) != 0 || apply_scene_fps(rc_fps) != 0) {
 		/* Bind succeeded but the encoder/scene fps write failed —
-		 * restore the bind to sensor_fps:sensor_fps so we don't leave
-		 * VPE->VENC bound at the new fps while the caller treats the
-		 * group as failed and rolls back the committed config. */
-		printf("> Encoder fps apply failed, restoring bind %u:%u\n",
-			sensor_fps, sensor_fps);
-		MI_SYS_UnBindChnPort(&g_star6e_control_ctx.vpe_port,
-			&g_star6e_control_ctx.venc_port);
-		MI_SYS_BindChnPort2(&g_star6e_control_ctx.vpe_port,
-			&g_star6e_control_ctx.venc_port, sensor_fps, sensor_fps,
-			I6_SYS_LINK_FRAMEBASE, 0);
+		 * restore the full-rate bind so we don't leave VPE->VENC
+		 * bound at the new fps while the caller treats the group as
+		 * failed and rolls back the committed config. */
+		printf("> Encoder fps apply failed, restoring bind\n");
 		fps_apply_failed(raised_from, sensor_fps);
 		return -1;
 	}
@@ -714,7 +716,7 @@ static int apply_fps(uint32_t fps)
 	/* stderr: Star6E stdout is block-buffered and runs through the audio
 	 * filter pipe, and live-trial logs lost these lines on it. */
 	fprintf(stderr, "> FPS delivered %u, RC fpsNum %u (bind %u:%u)\n", fps,
-		rc_fps, sensor_fps, fps);
+		rc_fps, bind_src, fps);
 	return 0;
 }
 
@@ -2010,8 +2012,8 @@ void star6e_controls_bind(Star6ePipelineState *pipeline, VencConfig *vcfg)
 	g_star6e_control_ctx.sensor_fps = pipeline->sensor.mode.maxFps ?
 		pipeline->sensor.mode.maxFps : pipeline->video.sensor_framerate;
 	/* Mirror the create-path VPE->VENC bind: delivery = video0.fps
-	 * clamped to the mode's true rate (0 = full rate). */
-	g_star6e_control_ctx.delivered_fps = g_star6e_control_ctx.sensor_fps;
+	 * clamped to the programmed sensor rate. */
+	g_star6e_control_ctx.delivered_fps = star6e_pipeline_running_fps(pipeline);
 	if (vcfg->video0.fps &&
 	    vcfg->video0.fps < g_star6e_control_ctx.delivered_fps)
 		g_star6e_control_ctx.delivered_fps = vcfg->video0.fps;

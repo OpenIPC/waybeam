@@ -1137,7 +1137,7 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 				if (star6e_output_init(&ps->dual->output,
 				    &ds_setup) == 0) {
 					star6e_video_init(&ps->dual->video, vcfg,
-						ps->sensor.mode.maxFps);
+						ps->dual->fps);
 					printf("> Dual-stream: ch1 → %s\n",
 						ps->dual->server);
 				}
