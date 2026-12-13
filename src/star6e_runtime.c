@@ -2133,21 +2133,19 @@ static int star6e_runner_run(void *opaque)
 static void star6e_close_mi_fds(void)
 {
 	enum { MAX_MI = 32 };
-	int other[MAX_MI], sensor[MAX_MI], sys[MAX_MI];
-	int n_other = 0, n_sensor = 0, n_sys = 0, i;
+	int sensor[MAX_MI], sys[MAX_MI];
+	int n_sensor = 0, n_sys = 0, i;
 	struct dirent *e;
 	DIR *d = opendir("/proc/self/fd");
 
 	if (!d)
 		return;
 	while ((e = readdir(d)) != NULL) {
-		char path[32], link[64];
+		char path[300], link[64];
 		ssize_t len;
 		int fd = atoi(e->d_name);
 
-		if (fd <= STDERR_FILENO || fd == dirfd(d))
-			continue;
-		snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+		snprintf(path, sizeof(path), "/proc/self/fd/%s", e->d_name);
 		len = readlink(path, link, sizeof(link) - 1);
 		if (len <= 0)
 			continue;
@@ -2158,12 +2156,10 @@ static void star6e_close_mi_fds(void)
 			sys[n_sys++] = fd;
 		else if (!strcmp(link, "/dev/mi_sensor") && n_sensor < MAX_MI)
 			sensor[n_sensor++] = fd;
-		else if (n_other < MAX_MI)
-			other[n_other++] = fd;
+		else
+			close(fd);
 	}
 	closedir(d);
-	for (i = 0; i < n_other; i++)
-		close(other[i]);
 	for (i = 0; i < n_sensor; i++)
 		close(sensor[i]);
 	for (i = 0; i < n_sys; i++)
@@ -2174,22 +2170,15 @@ static void star6e_runner_teardown(void *opaque)
 {
 	Star6eRunnerContext *ctx = opaque;
 
-	/* Fork a watchdog child that will force-kill us if teardown hangs.
-	 * Unlike SIGALRM + _exit(), a child's kill -9 works even if the
-	 * parent is in D-state on a kernel-side VPE flush — the kernel
-	 * delivers SIGKILL to the parent process, which tears down all
-	 * threads and releases driver resources from a clean context.
+	/* Fork a watchdog child that SIGKILLs us if teardown hangs (that works
+	 * even with the parent in D-state on a kernel-side VPE flush), then, if
+	 * even that fails, writes sysrq-b.
 	 *
-	 * If even SIGKILL can't recover (driver holds an uninterruptible
-	 * lock), the child triggers sysrq-b (emergency reboot) as a
-	 * last resort to prevent an indefinitely hung system. */
-	/* The child holds a copy of every fd until it closes them.  It closes
-	 * them at once and reports it by closing wd_pipe[1] last; the sweep at
-	 * the end of teardown waits for that, so every MI device's last close
-	 * is this process's own, in star6e_close_mi_fds' order.  A final
-	 * release from another pid is the hazard: the respawn child's
-	 * /dev/mi_sys close deadlocked (venc_respawn.c), and the child's
-	 * fd-order exit left the next start without ISP frames. */
+	 * The child holds a copy of every fd: it closes them at once and says
+	 * so by closing wd_pipe[1] last, and the sweep at the end of teardown
+	 * waits for that.  Every MI device's last close is then ours, in
+	 * star6e_close_mi_fds' order; one from another pid is the hazard (the
+	 * respawn child's /dev/mi_sys close deadlocked, venc_respawn.c). */
 	int wd_pipe[2] = { -1, -1 };
 	pid_t parent = getpid();
 
@@ -2224,8 +2213,7 @@ static void star6e_runner_teardown(void *opaque)
 			for (fd = STDOUT_FILENO; fd < 1024; fd++)
 				if (fd != STDERR_FILENO && fd != wd_pipe[1])
 					close(fd);
-			if (wd_pipe[1] >= 0)
-				close(wd_pipe[1]);
+			close(wd_pipe[1]);
 			/* Child: poll parent liveness, escalate if stuck.
 			 * Exit as soon as the parent is gone, so we don't
 			 * linger as an orphan. */
@@ -2256,8 +2244,7 @@ static void star6e_runner_teardown(void *opaque)
 			_exit(0);
 		}
 		/* Parent: ignore watchdog errors, continue teardown */
-		if (wd_pipe[1] >= 0)
-			close(wd_pipe[1]);
+		close(wd_pipe[1]);
 		if (watchdog < 0 && wd_pipe[0] >= 0) {
 			close(wd_pipe[0]);
 			wd_pipe[0] = -1;
@@ -2314,9 +2301,15 @@ static void star6e_runner_teardown(void *opaque)
 	star6e_mi_deinit();
 	if (wd_pipe[0] >= 0) {
 		struct pollfd pfd = { .fd = wd_pipe[0], .events = POLLIN };
+		int i, r;
 
-		/* EOF once the watchdog child has closed its copies. */
-		(void)poll(&pfd, 1, 1000);
+		/* EOF once the watchdog child has closed its copies.  1 s at
+		 * most, in slices a signal (SIGHUP) cannot cut short. */
+		for (i = 0; i < 10; i++) {
+			r = poll(&pfd, 1, 100);
+			if (r > 0 || (r < 0 && errno != EINTR))
+				break;
+		}
 		close(wd_pipe[0]);
 	}
 	star6e_close_mi_fds();
