@@ -285,6 +285,13 @@ $(OBJ_DIR)/%.o: %.c VERSION
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# The RS parity encoder runs once per frame on the send thread.  At -Os its
+# NEON loop is not unrolled and each 16 B chunk waits on the one before;
+# -O2 -funroll-loops is about 10 % faster on Star6E and CV610 with the same
+# bytes out (specs/2026-12-12-fec-perf-and-parity-count, T1), for about
+# 1.7 KB of text.  GCC takes the last -O, so this overrides -Os here only.
+$(OBJ_DIR)/src/rs_fec.o: CFLAGS += -O2 -funroll-loops
+
 $(TARGET): $(OBJS)
 	$(CC) $(LDFLAGS) $(OBJS) $(if $(DRV),-L$(DRV),) $(if $(DRV_EXTRA),-L$(DRV_EXTRA),) $(if $(DRV),-Ltools,) $(BASE_LIBS) $(SOC_LIBS) -o $@
 	@$(SOC_POSTLINK)
