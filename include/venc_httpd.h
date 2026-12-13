@@ -60,7 +60,9 @@ void venc_httpd_stop(void);
  * constraint is trivially satisfied. */
 void venc_httpd_pause(void);
 
-/* Resume request dispatch.  Idempotent.  Pairs with venc_httpd_pause(). */
+/* Undo one venc_httpd_pause(): pauses nest (a reinit pauses around the
+ * startup controls, which pause on their own), and dispatch resumes when
+ * every pause is undone.  A resume with no pause is a no-op. */
 void venc_httpd_resume(void);
 
 /* ── Response helpers ────────────────────────────────────────────────── */

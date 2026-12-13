@@ -439,7 +439,7 @@ static void dispatch(int client_fd, const HttpRequest *req)
  * Single-threaded worker: at most one dispatch in flight, so a plain
  * mutex is sufficient (no refcount needed). */
 static pthread_mutex_t g_dispatch_mu = PTHREAD_MUTEX_INITIALIZER;
-static int g_paused = 0;
+static int g_paused = 0;   /* pause depth: pauses nest */
 
 /* ── Server thread ───────────────────────────────────────────────────── */
 
@@ -571,13 +571,14 @@ void venc_httpd_stop(void)
 void venc_httpd_pause(void)
 {
 	pthread_mutex_lock(&g_dispatch_mu);
-	g_paused = 1;
+	g_paused++;
 	pthread_mutex_unlock(&g_dispatch_mu);
 }
 
 void venc_httpd_resume(void)
 {
 	pthread_mutex_lock(&g_dispatch_mu);
-	g_paused = 0;
+	if (g_paused > 0)
+		g_paused--;
 	pthread_mutex_unlock(&g_dispatch_mu);
 }

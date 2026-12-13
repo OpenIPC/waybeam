@@ -1233,8 +1233,18 @@ static long ms_since(const struct timespec *t0)
 static void *rebuild_deadline_thread(void *arg)
 {
 	const int *finished = arg;
+	struct sched_param sp;
 	struct timespec t0;
+	int policy;
 
+	/* Created by the encoder thread, so FIFO on CPU 0 like it: one step
+	 * up, or a runner spinning at the same priority would starve it. */
+	if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0 &&
+	    policy == SCHED_FIFO &&
+	    sp.sched_priority < sched_get_priority_max(SCHED_FIFO)) {
+		sp.sched_priority++;
+		(void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+	}
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	while (!__atomic_load_n(finished, __ATOMIC_ACQUIRE)) {
 		if (ms_since(&t0) >= REBUILD_DEADLINE_MS) {
@@ -1396,7 +1406,10 @@ static int star6e_runtime_try_rebuild(Star6eRunnerContext *ctx)
 	}
 	__atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
 	(void)pthread_join(deadline, NULL);
-	venc_httpd_resume();
+	/* A failed rebuild left no pipeline and the process is respawning:
+	 * stay paused rather than serve handlers on torn-down state. */
+	if (r != -1)
+		venc_httpd_resume();
 	return r;
 }
 
