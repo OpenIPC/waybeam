@@ -270,7 +270,7 @@ static uint32_t rc_compensate_kbps(uint32_t kbps, uint32_t delivered_fps)
  * cannot gate: MI_VENC_RcParam_t carries no bitrate field on either
  * SigmaStar backend (include/star6e.h), so there is no rate-only actuator
  * to switch to.  Calling SetChnAttr less often is the open follow-up. */
-static int program_bitrate(uint32_t kbps, int fec)
+static int program_bitrate(uint32_t kbps, uint32_t fec_split_pm)
 {
 	MI_VENC_ChnAttr_t attr = {0};
 	MI_U32 bits;
@@ -279,7 +279,7 @@ static int program_bitrate(uint32_t kbps, int fec)
 	 * absolute MIN/MAX rails, so the correction cannot push the programmed
 	 * value outside what the encoder accepts.  With RS parity on, kbps is
 	 * the wire total and the encoder gets its video share. */
-	kbps = venc_fec_video_kbps(fec, kbps);
+	kbps = venc_fec_video_kbps(fec_split_pm, kbps);
 	kbps = rc_compensate_kbps(kbps, g_star6e_control_ctx.delivered_fps);
 	if (kbps > VENC_BITRATE_MAX_KBPS)
 		kbps = VENC_BITRATE_MAX_KBPS;
@@ -318,11 +318,18 @@ static int program_bitrate(uint32_t kbps, int fec)
 	return 0;
 }
 
+/* The parity share for the encoder split, 0 with RS parity off. */
+static uint32_t fec_split_pm(void)
+{
+	const Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
+
+	return ps ? venc_fec_live_split_pm(&ps->output.fec,
+		g_star6e_control_ctx.vcfg) : 0;
+}
+
 static int apply_bitrate(uint32_t kbps)
 {
-	return program_bitrate(kbps, g_star6e_control_ctx.pipeline &&
-		__atomic_load_n(&g_star6e_control_ctx.pipeline->output.fec.on,
-			__ATOMIC_RELAXED));
+	return program_bitrate(kbps, fec_split_pm());
 }
 
 static int apply_encoder_gop(uint32_t gop_size)
@@ -1640,33 +1647,32 @@ static int apply_max_payload_size(uint16_t size)
 	return 0;
 }
 
-/* video0.bitrate is the wire total, so a toggle re-splits it: one
- * SetChnAttr, one IDR.  Parity starts or stops at the next frame.  Compares
- * the APPLIED flag, not vcfg (already committed), so a re-POST is free.
- * Rate first when turning on, flag first when turning off: no frame ever
- * carries parity on top of the full video rate. */
-static int apply_fec(bool on)
+/* video0.bitrate is the wire total, so a toggle or a new fecPercent
+ * re-splits it: one SetChnAttr, one IDR.  Parity changes at the next frame.
+ * Compares the APPLIED state, not vcfg (already committed), so a re-POST is
+ * free.  Rate first when parity starts or grows, parity first when it stops
+ * or shrinks: no frame carries parity on top of a video rate with no room
+ * for it. */
+static int fec_program(void *ctx, uint32_t split_pm)
+{
+	(void)ctx;
+	return program_bitrate(g_star6e_control_ctx.vcfg->video0.bitrate,
+		split_pm);
+}
+
+static int fec_set_on(void *ctx, int on)
+{
+	return star6e_output_set_fec(ctx, on);
+}
+
+static int apply_fec(bool on, uint16_t percent)
 {
 	Star6ePipelineState *ps = g_star6e_control_ctx.pipeline;
-	uint32_t total;
 
 	if (!ps || !g_star6e_control_ctx.vcfg)
 		return -1;
-	if (__atomic_load_n(&ps->output.fec.on, __ATOMIC_RELAXED) == (int)on)
-		return 0;
-	total = g_star6e_control_ctx.vcfg->video0.bitrate;
-	if (on && program_bitrate(total, 1) != 0)
-		return -1;
-	if (star6e_output_set_fec(&ps->output, on) != 0) {
-		(void)program_bitrate(total, 0);
-		return -1;
-	}
-	if (!on && program_bitrate(total, 0) != 0) {
-		(void)star6e_output_set_fec(&ps->output, 1);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec %s (live)\n", on ? "on" : "off");
-	return 0;
+	return venc_fec_apply(&ps->output.fec, on, percent,
+		g_star6e_control_ctx.vcfg, fec_program, fec_set_on, &ps->output);
 }
 
 static int apply_mute(bool on)
@@ -1784,6 +1790,7 @@ static char *query_transport_status(void)
 			"\"transportDrops\":%u,"
 			"\"packetsSent\":%u,"
 			"\"fecParityPkts\":%u,"
+			"\"fecParityDrops\":%u,"
 			"\"fecUnprotected\":%u,"
 			"\"rtpPayload\":%u,"
 			"\"badAuDrops\":%llu}}",
@@ -1796,6 +1803,8 @@ static char *query_transport_status(void)
 			(unsigned)__atomic_load_n(&ps->output.socket_writes,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&ps->output.fec.parity_pkts,
+				__ATOMIC_RELAXED),
+			(unsigned)__atomic_load_n(&ps->output.fec.parity_drops,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&ps->output.fec.unprotected,
 				__ATOMIC_RELAXED),

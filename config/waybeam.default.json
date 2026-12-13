@@ -54,6 +54,7 @@
     "server": "",
     "maxPayloadSize": 1400,
     "fec": false,
+    "fecPercent": 25,
     "connectedUdp": true,
     "allowUnixEncoderStall": false,
     "audioPort": 5601,

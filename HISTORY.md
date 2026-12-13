@@ -1,5 +1,106 @@
 # History
 
+## [0.96.25] - 2026-12-13
+
+- **The RS parity encoder is built at `-O2 -funroll-loops` (every backend);
+  the rest of venc stays at `-Os`.** At `-Os` its NEON loop is not
+  unrolled, so each 16 B chunk waits on the one before; unrolled 4x it
+  is about 10 % faster with the same parity bytes out. Measured with
+  `specs/2026-12-12-fec-perf-and-parity-count/tools/rs_bench.c` linked
+  against the objects this build ships (median us, 300 runs, venc
+  running):
+
+  | Block | Star6E -Os | Star6E -O2 | CV610 -Os | CV610 -O2 |
+  |---|---|---|---|---|
+  | 6+1 / 1402 B | 16 | 15 | 21 | 19 (-10 %) |
+  | 12+3 / 3782 B | 265 | 238 (-10 %) | 344 | 311 (-10 %) |
+  | 40+10 / 3782 B | 3236 | 2998 (-7 %) | 4570 | 4199 (-8 %) |
+
+  Every variant byte-identical on both SoCs. Cost: about 1.7 KB of text
+  (`rs_fec.o` 612 -> 2332 B on Star6E). Short of the plan's 15 % line,
+  but no logic change; the larger rewrites the plan listed (no `memset`,
+  two sources a pass) were slower on the hardware. Maruko not measured.
+- **Review fixes to 0.96.24 (upstream review):**
+  - **The 60 % cap held only while blocks kept their size.** A floor
+    datagram borrowed on the percent's debt did not count against the cap,
+    and that debt is bounded in rows of the current block, so a run of
+    blocks that shrink and grow (a 1400 B and a 400 B one-packet frame in
+    turn) could keep borrowing past 60 %. The floor now also needs the
+    cap's own balance, which is never forgiven. New test: 2000 such frames
+    at 5 % stay within 60 %.
+  - **CV610 on `frame-shm://` (its default) refused any
+    `outgoing.fecPercent` write with a 500**, also with FEC off. It now
+    keeps the percent for later and refuses only turning FEC on.
+  - **A bitrate write could keep a parity cost measured at the old rate.**
+    Frames with fewer packets cost more, so a step down on a one-slice
+    stream (8 -> 2 Mbit/s at 60 fps) left the wire about 28 % over
+    `video0.bitrate` until the next write. The split now takes the larger
+    of the measured cost and the estimate for the stream as configured
+    now, so a payload or fps change is also picked up at the next bitrate
+    write. Cost: on frames of a few packets the estimate can over-reserve,
+    leaving the encoder up to about 7 % under the wire total (3 equal
+    packets: 433 per mille estimated, about 335 real).
+  - Two parity-drop tests drained their socket with a blocking `recv` and
+    could hang where the queue is shorter; `rs_bench` checks its repeat
+    count.
+
+## [0.96.24] - 2026-12-12
+
+- **New `outgoing.fecPercent`: the RS parity amount is now a setting
+  (Star6E, Maruko, CV610; live, 5..60, default 25).** Parity was fixed at
+  25 % of the video (20 % of the wire). Now:
+  - **Percent:** parity bytes are that share of the video's datagram bytes,
+    on average, through the same byte budget carried between frames. At 25
+    it is the old behaviour, except for the floor.
+  - **Floor:** every block (a frame of up to 40 packets) gets at least one
+    parity datagram. Before, a frame of one to three packets often got none
+    (`fecUnprotected`): the budget let small frames "share" protection. A
+    floor datagram the budget cannot pay for is borrowed and repaid by
+    later frames, so the average stays at the percent.
+  - **Cap:** on frames of only a few packets one parity datagram costs more
+    than the percent (about 130/packets %: 43 % at 3 packets), and the
+    floor then wins, up to 60 % of the video. A block the 60 % cannot pay
+    for goes without and counts in `fecUnprotected`.
+  - **The wire total holds:** `video0.bitrate` stays the total. The encoder
+    gets `total x 100 / (100 + p)`, with `p` the percent or, when more,
+    what the floor really costs (measured once the stream has sent parity
+    for 16 frames, and used at that percent or a higher one; it restarts
+    when the percent changes or FEC turns back on; estimated from
+    bitrate, fps, `sliceCount` and `maxPayloadSize` before that), at most
+    60. It is re-worked out on every
+    `video0.bitrate` write. Without this, a `sliceCount: 1` stream at
+    120 fps with a 3780 B payload (about 2 packets a frame) would have
+    sent parity on top of a video rate with no room for it.
+  - **Live:** a change while `outgoing.fec` is on re-programs the encoder
+    bitrate (one IDR on Star6E and Maruko, none on CV610) and takes effect
+    at the next frame. Same live group as `outgoing.fec`, so
+    `fec=true&fecPercent=40` is one change. Outside 5..60 the API answers
+    409; a config file value is clamped.
+  - **Why a percent, not a packet count:** a simulation of both
+    (`specs/2026-12-12-fec-perf-and-parity-count/tools/fec_sim.py`) gives
+    the same broken-frame rate at the same overhead, under random and
+    bursty loss. A percent keeps the overhead fixed as bitrate, fps and
+    slice count change; the floor covers the count's one advantage, that
+    no frame goes unprotected.
+- No wire change: every parity datagram already carries its block's k and
+  its own index, so receivers need nothing new.
+- **RS parity drops no longer count as video drops (Star6E, Maruko,
+  CV610).** With `outgoing.fec` on, a parity datagram the socket refused
+  (`EAGAIN`/`ENOBUFS`, a send error, or the frame's flush budget running
+  out during parity) was counted in the video loss counters:
+  `socket_drops` / `output_drops`, which reach `transportDrops` and the RTP
+  sidecar's `transport_drops`, and on Star6E and Maruko `send_errors` too.
+  A ground reading `transport_drops` could not tell lost parity from lost
+  video, and on a congested `unix://` link up to a frame's worth of parity
+  per frame landed there. Each backend now marks its parity send, and a
+  loss during it goes to a new `fec.parity_drops`.
+- `GET /api/v1/transport/status` on `udp://` and `unix://` gains
+  `fecParityDrops` on every backend (contract 0.48.0, additive;
+  `transportDrops` now counts video only).
+- Host tests for Star6E and Maruko fill a `unix://` peer queue to leave
+  room for exactly one frame's video, and check its parity lands in
+  `fec.parity_drops` with the video counters at 0. Both fail on 0.96.23.
+
 ## [0.96.23] - 2026-12-12
 
 - **frame-shm keyframe flag for a single-NAL keyframe (Star6E, Maruko):**

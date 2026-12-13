@@ -301,7 +301,7 @@ static int maruko_rc_commit_intent(int require_bounds)
  * set_chn_attr keyframes implicitly too: measured on a Maruko (0.89.0),
  * three spaced video0.bitrate writes and one outgoing.fec toggle each gave
  * exactly one IRAP access unit in the pcap, and none came between them. */
-static int maruko_program_bitrate(uint32_t kbps, int fec)
+static int maruko_program_bitrate(uint32_t kbps, uint32_t fec_split_pm)
 {
 	i6c_venc_chn attr = {0};
 	if (maruko_mi_venc_get_chn_attr(g_ctx.venc_dev,
@@ -309,7 +309,7 @@ static int maruko_program_bitrate(uint32_t kbps, int fec)
 		return -1;
 	/* With RS parity on, kbps is the wire total and the encoder gets
 	 * its video share. */
-	kbps = venc_fec_video_kbps(fec, kbps);
+	kbps = venc_fec_video_kbps(fec_split_pm, kbps);
 	if (kbps > VENC_BITRATE_MAX_KBPS)
 		kbps = VENC_BITRATE_MAX_KBPS;
 	if (kbps < VENC_BITRATE_MIN_KBPS)
@@ -339,37 +339,41 @@ static int maruko_program_bitrate(uint32_t kbps, int fec)
 
 static MarukoOutput *g_maruko_output_ptr;
 
+/* The parity share for the encoder split, 0 with RS parity off. */
+static uint32_t maruko_fec_split_pm(void)
+{
+	const MarukoOutput *o = g_maruko_output_ptr;
+
+	return o ? venc_fec_live_split_pm(&o->fec, g_ctx.vcfg) : 0;
+}
+
 static int maruko_apply_bitrate(uint32_t kbps)
 {
-	return maruko_program_bitrate(kbps, g_maruko_output_ptr &&
-		__atomic_load_n(&g_maruko_output_ptr->fec.on, __ATOMIC_RELAXED));
+	return maruko_program_bitrate(kbps, maruko_fec_split_pm());
 }
 
 /* Star6E's apply_fec order: the encoder drops to its video share before
- * parity starts, and returns to the total only after parity stopped, so
- * the wire never carries more than video0.bitrate. */
-static int maruko_apply_fec(bool on)
+ * parity starts or grows, and parity stops or shrinks before the encoder
+ * gets more, so the wire never carries more than video0.bitrate. */
+static int maruko_fec_program(void *ctx, uint32_t split_pm)
+{
+	(void)ctx;
+	return maruko_program_bitrate(g_ctx.vcfg->video0.bitrate, split_pm);
+}
+
+static int maruko_fec_set_on(void *ctx, int on)
+{
+	return maruko_output_set_fec(ctx, on);
+}
+
+static int maruko_apply_fec(bool on, uint16_t percent)
 {
 	MarukoOutput *o = g_maruko_output_ptr;
-	uint32_t total;
 
 	if (!o || !g_ctx.vcfg)
 		return -1;
-	if (__atomic_load_n(&o->fec.on, __ATOMIC_RELAXED) == (int)on)
-		return 0;
-	total = g_ctx.vcfg->video0.bitrate;
-	if (on && maruko_program_bitrate(total, 1) != 0)
-		return -1;
-	if (maruko_output_set_fec(o, on) != 0) {
-		(void)maruko_program_bitrate(total, 0);
-		return -1;
-	}
-	if (!on && maruko_program_bitrate(total, 0) != 0) {
-		(void)maruko_output_set_fec(o, 1);
-		return -1;
-	}
-	fprintf(stderr, "> outgoing.fec %s (live)\n", on ? "on" : "off");
-	return 0;
+	return venc_fec_apply(&o->fec, on, percent, g_ctx.vcfg,
+		maruko_fec_program, maruko_fec_set_on, o);
 }
 
 static int maruko_apply_gop(uint32_t gop_size)
@@ -1559,6 +1563,7 @@ static char *maruko_query_transport_status(void)
 			"\"transportDrops\":%u,"
 			"\"packetsSent\":%u,"
 			"\"fecParityPkts\":%u,"
+			"\"fecParityDrops\":%u,"
 			"\"fecUnprotected\":%u,"
 			"\"rtpPayload\":%u,"
 			"\"badAuDrops\":%llu}}",
@@ -1571,6 +1576,8 @@ static char *maruko_query_transport_status(void)
 			(unsigned)__atomic_load_n(&backend->output.socket_writes,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&backend->output.fec.parity_pkts,
+				__ATOMIC_RELAXED),
+			(unsigned)__atomic_load_n(&backend->output.fec.parity_drops,
 				__ATOMIC_RELAXED),
 			(unsigned)__atomic_load_n(&backend->output.fec.unprotected,
 				__ATOMIC_RELAXED),
