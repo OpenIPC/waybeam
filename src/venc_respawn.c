@@ -189,8 +189,9 @@ void venc_respawn_after_exit(void)
 				 * Star6E closes every /dev/mi_* fd itself at
 				 * the end of teardown, in order, before this
 				 * fork (star6e_close_mi_fds), so nothing is
-				 * left here.  Maruko still leaves them: skip
-				 * /dev/mi_* fds — let them be inherited into
+				 * left here.  Maruko does not close them
+				 * itself: skip /dev/mi_* fds — let them be
+				 * inherited into
 				 * the exec'd image as orphans.  This
 				 * reintroduces a slow ~1-fd-per-respawn leak
 				 * (the original concern this scrub was for),
