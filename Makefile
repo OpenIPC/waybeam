@@ -112,6 +112,7 @@ CV610_SRC := src/backend_cv610.c src/cv610_runtime.c \
 	src/cv610_pq_bin.c \
 	src/cv610_pq_bin_load.c \
 	src/cv610_jpeg.c \
+	src/cv610_dual.c \
 	src/cv610_pipeline.c src/cv610_validation.c
 # Image-stabilization framing module (Star6E).  STAB=1 (default) compiles it
 # in; STAB=0 drops the source + the -DHAVE_FRAMING_STAB define, so the binary

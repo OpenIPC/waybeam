@@ -1,5 +1,36 @@
 # History
 
+## [0.96.33] - 2026-12-14
+
+- **CV610: `record.mode=dual-stream`.** ch1 is a second H.265 CBR channel
+  bound to the main stream's VPSS output, as the JPEG channel is: the main
+  stream's size, no VPSS channel or frame pool of its own, its rate from the
+  encoder's frame-rate control (`record.fps`, at most the main rate). It is
+  sent as RTP to `record.server`, `udp://` only, as on Maruko
+  (`src/cv610_dual.c`). Star6E's defaults: `record.fps` 0 = the main rate,
+  `record.bitrate` 0 = 8000 kbit/s, `record.gopSize` 0 = one second.
+  - `record.bitrate`/`fps`/`gopSize`/`server` are supported on CV610 now;
+    `/api/v1/dual/set` (`bitrate`, `gop`, `awake`) and `/api/v1/dual/idr`
+    serve ch1 instead of answering 501.
+  - Asleep, ch1 is stopped and stays bound. `ss_mpi_venc_start_chn` emits
+    no IDR here, so a wake resets the channel first: the next picture is
+    an IDR, and nothing buffered before the sleep goes out.
+  - `record.mode=dual` (ch1 to the card) is still refused with a warning.
+  - Measured on .142 (720p50 main, `sweep`, `lowLatency` on; ch1 25 fps
+    2 Mbit/s; 2 min per run, each started 20 s after a venc start, because
+    CV610's PTS offset drifts about 1.5 ms/min after it is sampled and the
+    sidecar's capture times drift with it; the latency is the linear fit at
+    the run's start): main stream 10.04 ms with no dual, 9.75 ms with ch1
+    awake, 9.70 ms asleep, 50.03 fps and no frame gaps in each; venc CPU
+    17.4 % / 19.8 % / 17.4 %. Asleep, ch1 sent nothing for 2 min and the
+    driver counted every frame VPSS offered it as stopped. 50 sleep/wake
+    cycles: every wake opened on VPS/SPS/PPS + IDR, first packet 28 ms
+    (median, 33 ms worst) after the call, main stream 50.03 fps with no
+    gaps. A decode started while asleep had no errors from the wake on.
+    Live `bitrate` 3000/1000 measured 3004/993 kbit/s. Media memory 14.3 →
+    16.4 MB of 84 MB.
+- Contract 0.50.0 (additive).
+
 ## [0.96.32] - 2026-12-13
 
 - **Star6E: the `dual-stream` ch1 can sleep.** `GET
