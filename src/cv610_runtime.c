@@ -2414,6 +2414,11 @@ fail:
  * - No re-encoding: the SDK default lets CBR encode an over-budget picture up
  *   to 2 more times, which holds it and every slice behind it.  A late picture
  *   costs more on a live link than an oversized one.
+ * - The rate statistics survive a live bitrate write (rc_adv_param): by
+ *   default set_chn_attr clears them, and the rate controller starts again
+ *   budgeting an I frame every GOP (/proc/umap/rc ip_ratio 0 -> 7-9).  Intra
+ *   refresh sends none, so the P frames got about 0.6 of the bitrate until
+ *   the next restart (.142, 720p50; with this ip_ratio stays 0, on target).
  * - resilience "sweep": bench CV610, 720p50: with the SDK's row_qp_delta 1 and
  *   max_i_proportion 20 the P picture after an IDR came out 4-9x a normal one;
  *   6 and 3 keep it near normal and cut the largest pictures under stress by
@@ -2421,6 +2426,7 @@ fail:
  *   camera that does not move. */
 static int cv610_apply_rc_tuning(uint32_t sweep)
 {
+	ot_venc_rc_adv_param adv;
 	ot_venc_rc_param rc_param;
 	td_s32 ret;
 
@@ -2442,6 +2448,15 @@ static int cv610_apply_rc_tuning(uint32_t sweep)
 			(unsigned)ret);
 		return -1;
 	}
+	memset(&adv, 0, sizeof(adv));
+	ret = ss_mpi_venc_get_rc_adv_param(CV610_VENC_CHN, &adv);
+	if (ret == TD_SUCCESS) {
+		adv.clear_stats_after_set_attr = 0;
+		ret = ss_mpi_venc_set_rc_adv_param(CV610_VENC_CHN, &adv);
+	}
+	if (ret != TD_SUCCESS)  /* the stream runs; a live bitrate write costs */
+		fprintf(stderr, "WARN: rc_adv_param=0x%x: a live bitrate write "
+			"will clear the rate statistics\n", (unsigned)ret);
 	if (sweep) {
 		ret = ss_mpi_venc_set_scene_mode(CV610_VENC_CHN, OT_VENC_SCENE_1);
 		if (ret != TD_SUCCESS) {
