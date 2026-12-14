@@ -119,6 +119,35 @@ typedef struct {
 void pipeline_common_rate_watch(PipelineRateWatch *rw, const VencConfig *cfg,
 	uint32_t frame_bytes, uint64_t now_us);
 
+/* ch1's backpressure (record.mode dual and dual-stream).
+ *
+ * A consumer that cannot keep up with ch1 (a slow SD card; a unix:// reader
+ * behind it with outgoing.allowUnixEncoderStall) holds ch1's thread in the
+ * sink: the TS write or the RTP send.  The encoder then drops input frames
+ * rather than queueing them.  Measured on Star6E (.119, 2026-12-14):
+ * MI_VENC_Query's curPacks was 1 on every frame (a frame is one pack) and
+ * leftFrames 1-2, so no queue depth shows it, and the old curPacks >= 2 rule
+ * never fired.  The share of time in the sink does: 0.4 % with a reader at
+ * full speed, about 15 / 40 / 75 % with readers at 92 / 73 / 29 % of ch1's
+ * rate.  The sends block in bursts while the consumer's queue refills, so the
+ * share is judged over a window, not per second.
+ *
+ * The threshold is a quarter of the window: 750 ms blocked in 3 s, so one
+ * slow write (an SD card's pause) does not cut a bitrate the session then
+ * keeps. */
+#define PIPELINE_SINK_PRESSURE_WINDOW_US 3000000ULL
+
+typedef struct {
+	uint64_t window_start_us;
+	uint64_t sink_us;
+} PipelineSinkPressure;
+
+/** Call once per ch1 frame with the time its sink took.  Returns 1 when a
+ *  window closed with over a quarter of it in the sink: cut ch1's bitrate a
+ *  step.  Start the window at the thread's start (window_start_us). */
+int pipeline_common_sink_pressure(PipelineSinkPressure *sp, uint64_t sink_us,
+	uint64_t now_us);
+
 /** Maximum number of ROI band regions. */
 #define PIPELINE_ROI_MAX_STEPS 4
 

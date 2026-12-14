@@ -144,6 +144,81 @@ static int test_rate_watch(void)
 	return failures;
 }
 
+/* Feed `frames` ch1 frames `interval_us` apart from *now, each `sink_us` in
+ * the sink; returns how many cuts the helper asked for. */
+static int feed_sink(PipelineSinkPressure *sp, uint64_t *now, int frames,
+	uint64_t interval_us, uint64_t sink_us)
+{
+	int cuts = 0;
+
+	for (int i = 0; i < frames; i++) {
+		*now += interval_us;
+		cuts += pipeline_common_sink_pressure(sp, sink_us, *now);
+	}
+	return cuts;
+}
+
+static int test_sink_pressure(void)
+{
+	int failures = 0;
+	PipelineSinkPressure sp;
+	uint64_t now;
+
+	/* Normal: 25 fps, 160 us a send (the 0.4 % measured on .119). */
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	CHECK("sink pressure normal never cuts",
+		feed_sink(&sp, &now, 25 * 30, 40000, 160) == 0);
+
+	/* No verdict before the window closes, whatever the sink took. */
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	CHECK("sink pressure waits for the window",
+		feed_sink(&sp, &now, 74, 40000, 40000) == 0);
+	CHECK("sink pressure verdict at the window's close",
+		feed_sink(&sp, &now, 1, 40000, 40000) == 1);
+	CHECK("sink pressure window reset after a verdict",
+		sp.sink_us == 0 && sp.window_start_us == now);
+	CHECK("sink pressure next clean window does not cut",
+		feed_sink(&sp, &now, 75, 40000, 160) == 0);
+
+	/* A quarter is the line: 10000 of every 40000 us is not over it,
+	 * 10100 is. */
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	CHECK("sink pressure exactly a quarter does not cut",
+		feed_sink(&sp, &now, 75, 40000, 10000) == 0);
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	CHECK("sink pressure over a quarter cuts once a window",
+		feed_sink(&sp, &now, 75 * 4, 40000, 10100) == 4);
+
+	/* One SD-card pause of 700 ms in a window: no cut. */
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	CHECK("sink pressure single 700 ms stall does not cut",
+		feed_sink(&sp, &now, 1, 700000, 700000) +
+		feed_sink(&sp, &now, 75, 40000, 160) == 0);
+
+	/* Bursts as measured with a reader at 73 % of ch1's rate: about
+	 * 580 ms blocked in each of two seconds out of three. */
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	{
+		int cuts = 0;
+
+		for (int w = 0; w < 4; w++) {
+			cuts += feed_sink(&sp, &now, 1, 580000, 580000);
+			cuts += feed_sink(&sp, &now, 1, 580000, 580000);
+			cuts += feed_sink(&sp, &now, 46, 40000, 160);
+		}
+		CHECK("sink pressure bursty overload cuts", cuts >= 3);
+	}
+
+	/* ch1 asleep 10 s: the first frame after it closes a 10 s window
+	 * with nothing in the sink, so a wake does not cut. */
+	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	CHECK("sink pressure wake after a sleep does not cut",
+		feed_sink(&sp, &now, 10, 40000, 40000) +
+		feed_sink(&sp, &now, 1, 10000000, 160) == 0);
+
+	return failures;
+}
+
 int test_pipeline_common(void)
 {
 	int failures = 0;
@@ -159,6 +234,7 @@ int test_pipeline_common(void)
 	int rc;
 
 	failures += test_rate_watch();
+	failures += test_sink_pressure();
 
 	CHECK("pipeline common gop zero", pipeline_common_gop_frames(0.0, 120) == 1);
 	CHECK("pipeline common gop fps zero", pipeline_common_gop_frames(1.0, 0) == 30);

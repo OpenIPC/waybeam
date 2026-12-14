@@ -1,5 +1,26 @@
 # History
 
+## [0.96.34] - 2026-12-14
+
+- **Star6E, Maruko: ch1's bitrate reducer works.** It cut ch1's bitrate
+  when 80 % of a second's frames found `MI_VENC_Query`'s `curPacks` at 2 or
+  more, read as "another frame waiting". `curPacks` counts the current
+  frame's packs, and a frame is one pack: measured on .119, `curPacks` was 1
+  on every frame and `leftFrames` 1-2 even with ch1 far behind, because the
+  encoder drops input frames rather than queueing them. So it never cut.
+  - It now times the sink, the TS write or the RTP send, and cuts a 10 %
+    step when the sink held the thread for over a quarter of a 3 s window
+    (`pipeline_common_sink_pressure()`), down to the floor as before
+    (a quarter of the start rate, at least 1000 kbit/s).
+  - Measured on .119 (ch1 2000 kbit/s, 25 fps, to `unix://` with
+    `allowUnixEncoderStall`, read on the camera at a set rate): with a reader
+    at full speed, 0.4 % of the time in the sink and no cut in 30 s; at
+    1500 kbit/s it cut 2000 → 1800 → 1620 and held; at 600 kbit/s it stepped
+    to the 1000 floor and held. The main stream ran 49.99 fps with no gaps
+    throughout. Before the fix, 90 s with readers at 1500 and 600 kbit/s
+    cut nothing.
+  - Maruko gets the same rule; built, not run on hardware.
+
 ## [0.96.33] - 2026-12-14
 
 - **CV610: `record.mode=dual-stream`.** ch1 is a second H.265 CBR channel

@@ -727,21 +727,18 @@ static void start_ae_enforcer(const Star6ePipelineState *ps,
  * is never blocked by TS mux + SD write.  Follows the audio thread
  * pattern (volatile running flag + pthread_join on stop).
  *
- * Adaptive bitrate: if the SD card can't keep up, the thread detects
- * backpressure (frames queuing faster than written) and reduces ch1
- * bitrate by 10% per second until stabilized.  Once reduced, the
- * bitrate stays at the lower level for the rest of the session. */
+ * Adaptive bitrate: if the consumer can't keep up (the SD card, or a
+ * unix:// reader with allowUnixEncoderStall), the thread spends its time
+ * in the sink (pipeline_common_sink_pressure()) and cuts ch1's bitrate a
+ * 10% step per 3 s window until it does.  Once reduced, the bitrate stays
+ * at the lower level for the rest of the session. */
 static void *dual_rec_thread_fn(void *arg)
 {
 	Star6eDualVenc *d = arg;
 	uint32_t min_kbps = d->bitrate / 4;
 	if (min_kbps < 1000) min_kbps = 1000;  /* floor at 25%, min 1 Mbps */
-	struct timespec interval_start;
-	unsigned int behind_count = 0;
-	unsigned int total_count = 0;
-	unsigned int pressure_seconds = 0;
-
-	clock_gettime(CLOCK_MONOTONIC, &interval_start);
+	PipelineSinkPressure pressure = { wb_monotonic_us(), 0 };
+	uint64_t sink_start_us = 0;
 
 	/* Block on MI_VENC_GetFd(chn) via poll() instead of spinning on
 	 * MI_VENC_Query + usleep(1000).  The fd signals POLLIN when a
@@ -796,18 +793,12 @@ static void *dual_rec_thread_fn(void *arg)
 				usleep(1000);
 				continue;
 			}
-			if (!(pfd.revents & POLLIN)) {
-				/* A timeout: the queue ran empty (and does
-				 * all along while ch1 sleeps), so no pressure
-				 * streak survives it into the next frames. */
-				pressure_seconds = 0;
+			if (!(pfd.revents & POLLIN))
 				continue;
-			}
 		}
 
 		ret = MI_VENC_Query(d->channel, &stat);
 		if (ret != 0 || stat.curPacks == 0) {
-			pressure_seconds = 0;  /* empty: as a poll timeout */
 			/* Always sleep before retry: even with venc_fd >= 0,
 			 * a spurious POLLIN that's not matched by an actual
 			 * Query packet (rare BSP edge case) would otherwise
@@ -846,6 +837,7 @@ static void *dual_rec_thread_fn(void *arg)
 			continue;
 		}
 
+			sink_start_us = wb_monotonic_us();
 			/* Skip slow SD writes during shutdown — keep draining
 			 * to prevent VPE backpressure while pipeline tears down. */
 			if (g_running) {
@@ -873,55 +865,19 @@ static void *dual_rec_thread_fn(void *arg)
 
 		MI_VENC_ReleaseStream(d->channel, &stream);
 
-		total_count++;
-
-		/* Backpressure signal: the pre-GetStream Query found >= 2
-		 * packets queued, meaning the encoder produced another frame
-		 * before we consumed the prior one.  Equivalent semantics to
-		 * a post-ReleaseStream peek but avoids one MI_VENC_Query
-		 * syscall per recorded frame (~120/s at 120 fps). */
-		if (stat.curPacks >= 2)
-			behind_count++;
-
-		/* Every second: evaluate backpressure */
 		{
-			struct timespec now;
-			long long elapsed_ms;
+			uint64_t now_us = wb_monotonic_us();
+			uint32_t from, to;
 
-			clock_gettime(CLOCK_MONOTONIC, &now);
-			elapsed_ms = (long long)(now.tv_sec - interval_start.tv_sec) * 1000LL +
-				(long long)(now.tv_nsec - interval_start.tv_nsec) / 1000000LL;
-
-			if (elapsed_ms >= 1000) {
-				/* Sustained pressure: >80% of frames had
-				 * another waiting behind them.  Transient
-				 * peaks (single slow write) won't trigger
-				 * because most frames will have empty queue. */
-				if (total_count > 0 &&
-				    behind_count > total_count * 4 / 5) {
-					pressure_seconds++;
-					if (pressure_seconds >= 3) {
-						uint32_t from, to;
-
-						/* Through the API, under the
-						 * same lock as dual/set, from
-						 * the rate actually running
-						 * and reported to /dual/status. */
-						if (venc_api_dual_reduce_bitrate(
-						    min_kbps, &from, &to) == 1)
-							printf("[dual] backpressure: "
-								"bitrate %u -> %u kbps\n",
-								from, to);
-						pressure_seconds = 0;
-					}
-				} else {
-					pressure_seconds = 0;
-				}
-
-				behind_count = 0;
-				total_count = 0;
-				interval_start = now;
-			}
+			/* Through the API, under the same lock as dual/set,
+			 * from the rate actually running and reported to
+			 * /dual/status. */
+			if (pipeline_common_sink_pressure(&pressure,
+			    now_us - sink_start_us, now_us) &&
+			    venc_api_dual_reduce_bitrate(min_kbps, &from,
+			    &to) == 1)
+				printf("[dual] backpressure: bitrate %u -> %u kbps\n",
+					from, to);
 		}
 	}
 

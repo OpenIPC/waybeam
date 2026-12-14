@@ -392,6 +392,22 @@ void pipeline_common_rate_watch(PipelineRateWatch *rw, const VencConfig *cfg,
 	}
 }
 
+int pipeline_common_sink_pressure(PipelineSinkPressure *sp, uint64_t sink_us,
+	uint64_t now_us)
+{
+	uint64_t window;
+	int over;
+
+	sp->sink_us += sink_us;
+	if (now_us < sp->window_start_us + PIPELINE_SINK_PRESSURE_WINDOW_US)
+		return 0;
+	window = now_us - sp->window_start_us;
+	over = sp->sink_us > window / 4;
+	sp->window_start_us = now_us;
+	sp->sink_us = 0;
+	return over;
+}
+
 int pipeline_common_roi_band(uint32_t width, uint32_t height,
 	float center_frac, int qp, int steps, int index,
 	PipelineRoiBand *out)
