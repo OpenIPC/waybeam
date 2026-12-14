@@ -331,7 +331,7 @@ typedef struct {
 	/* Dual/gemini channel settings (used when mode=dual or dual-stream) */
 	uint32_t bitrate;         /* ch1 bitrate kbps, 0=match ch0 */
 	uint32_t fps;             /* ch1 fps, 0=match sensor */
-	double gop_size;          /* ch1 GOP in seconds, 0=match ch0 */
+	double gop_size;          /* ch1 GOP in seconds, 0-20, 0=one second */
 	char server[VENC_CONFIG_STRING_MAX]; /* dual-stream destination URI */
 } VencConfigRecord;
 

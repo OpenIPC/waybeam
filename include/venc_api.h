@@ -188,6 +188,13 @@ void venc_api_get_record_dir(char *buf, size_t buf_size);
 void venc_api_dual_register(int channel, uint32_t bitrate, uint32_t fps,
 	uint32_t gop, int is_stream);
 void venc_api_dual_unregister(void);
+/* ch1 backpressure.  Star6E: cut ch1's bitrate by 10 %, not below
+ * min_kbps, through the dual/set path; 1 = reduced (*from -> *to), 0 =
+ * already at the floor, -1 = failed.  Maruko, whose dual/set is 501:
+ * record what its own reducer applied, for /dual/status. */
+int venc_api_dual_reduce_bitrate(uint32_t min_kbps, uint32_t *from,
+	uint32_t *to);
+void venc_api_dual_note_bitrate(uint32_t kbps);
 
 /* Sensor info — set by backend after sensor_select() to expose via /api/v1/modes. */
 void venc_api_set_sensor_info(int pad, int mode_index, int forced_pad);

@@ -723,57 +723,6 @@ static void start_ae_enforcer(const Star6ePipelineState *ps,
 	ae_cfg.verbose = vcfg->system.verbose;
 	star6e_cus3a_start(&ae_cfg);
 }
-/* Reduce ch1 bitrate by 10%.  Mirrors apply_bitrate() from
- * star6e_controls.c but operates on the dual VENC channel. */
-static int dual_rec_reduce_bitrate(MI_VENC_CHN chn, uint32_t *current_kbps,
-	uint32_t min_kbps)
-{
-	MI_VENC_ChnAttr_t attr = {0};
-	uint32_t new_kbps;
-	MI_U32 bits;
-
-	if (MI_VENC_GetChnAttr(chn, &attr) != 0)
-		return -1;
-
-	new_kbps = *current_kbps * 9 / 10;
-	if (new_kbps < min_kbps)
-		new_kbps = min_kbps;
-	if (new_kbps == *current_kbps)
-		return 0;  /* already at floor */
-
-	bits = new_kbps * 1024;
-	switch (attr.rate.mode) {
-	case I6_VENC_RATEMODE_H265CBR:
-		attr.rate.h265Cbr.bitrate = bits;
-		break;
-	case I6_VENC_RATEMODE_H264CBR:
-		attr.rate.h264Cbr.bitrate = bits;
-		break;
-	case I6_VENC_RATEMODE_H265VBR:
-		attr.rate.h265Vbr.maxBitrate = bits;
-		break;
-	case I6_VENC_RATEMODE_H264VBR:
-		attr.rate.h264Vbr.maxBitrate = bits;
-		break;
-	case I6_VENC_RATEMODE_H265AVBR:
-		attr.rate.h265Avbr.maxBitrate = bits;
-		break;
-	case I6_VENC_RATEMODE_H264AVBR:
-		attr.rate.h264Avbr.maxBitrate = bits;
-		break;
-	default:
-		return -1;
-	}
-
-	if (MI_VENC_SetChnAttr(chn, &attr) != 0)
-		return -1;
-
-	printf("[dual] SD backpressure: bitrate %u -> %u kbps\n",
-		*current_kbps, new_kbps);
-	*current_kbps = new_kbps;
-	return 0;
-}
-
 /* Recording thread: drains ch1 frames at full speed so the main loop
  * is never blocked by TS mux + SD write.  Follows the audio thread
  * pattern (volatile running flag + pthread_join on stop).
@@ -785,7 +734,6 @@ static int dual_rec_reduce_bitrate(MI_VENC_CHN chn, uint32_t *current_kbps,
 static void *dual_rec_thread_fn(void *arg)
 {
 	Star6eDualVenc *d = arg;
-	uint32_t current_kbps = d->bitrate;
 	uint32_t min_kbps = d->bitrate / 4;
 	if (min_kbps < 1000) min_kbps = 1000;  /* floor at 25%, min 1 Mbps */
 	struct timespec interval_start;
@@ -947,10 +895,17 @@ static void *dual_rec_thread_fn(void *arg)
 				    behind_count > total_count * 4 / 5) {
 					pressure_seconds++;
 					if (pressure_seconds >= 3) {
-						dual_rec_reduce_bitrate(
-							d->channel,
-							&current_kbps,
-							min_kbps);
+						uint32_t from, to;
+
+						/* Through the API, under the
+						 * same lock as dual/set, from
+						 * the rate actually running
+						 * and reported to /dual/status. */
+						if (venc_api_dual_reduce_bitrate(
+						    min_kbps, &from, &to) == 1)
+							printf("[dual] backpressure: "
+								"bitrate %u -> %u kbps\n",
+								from, to);
 						pressure_seconds = 0;
 					}
 				} else {

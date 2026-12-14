@@ -2921,7 +2921,8 @@ static i6c_venc_pack *dual_ensure_packs(i6c_venc_pack **packs,
 }
 
 /* Reduce chn 1 bitrate by 10% on sustained pressure.  Mirrors
- * star6e_runtime.c:dual_rec_reduce_bitrate(). */
+ * venc_api_dual_reduce_bitrate(), which Star6E uses; Maruko has no live
+ * dual/set writer to share a lock with, so it only reports the result. */
 static int dual_reduce_bitrate(MI_VENC_DEV venc_dev, MI_VENC_CHN chn,
 	uint32_t *current_kbps, uint32_t min_kbps)
 {
@@ -2968,6 +2969,7 @@ static int dual_reduce_bitrate(MI_VENC_DEV venc_dev, MI_VENC_CHN chn,
 	printf("[maruko][dual] backpressure: bitrate %u -> %u kbps\n",
 		*current_kbps, new_kbps);
 	*current_kbps = new_kbps;
+	venc_api_dual_note_bitrate(new_kbps);  /* what /dual/status reports */
 	return 0;
 }
 

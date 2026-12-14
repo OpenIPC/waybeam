@@ -3048,6 +3048,43 @@ static int test_dual_awake_contract(void)
 			sizeof(response)) == 0);
 	CHECK("dual awake set 501 without backend", status == 501);
 
+	/* A backpressure cut is what /dual/status must then report. */
+	venc_api_dual_note_bitrate(3600);
+	CHECK("dual status after note handled",
+		apply_query_http_path(&cfg, "star6e", &cb,
+			"/api/v1/dual/status", "", &status, response,
+			sizeof(response)) == 0);
+	CHECK("dual status reports noted bitrate",
+		strstr(response, "\"bitrate\":3600") != NULL);
+
+	/* record.gopSize: 0-20 s, refused at load beyond. */
+	{
+		static const double ok[] = { 0.0, 0.5, 20.0 };
+		static const double bad[] = { -1.0, 20.5, 1e9 };
+		size_t i;
+
+		for (i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
+			venc_config_defaults(&cfg);
+			cfg.record.gop_size = ok[i];
+			CHECK("record.gopSize in range accepted",
+				venc_api_validate_loaded_config(&cfg) == NULL);
+		}
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			venc_config_defaults(&cfg);
+			cfg.record.gop_size = bad[i];
+			CHECK("record.gopSize out of range refused",
+				venc_api_validate_loaded_config(&cfg) != NULL);
+		}
+		venc_config_defaults(&cfg);
+		CHECK("record.gopSize 25 via set handled",
+			apply_query_http_path(&cfg, "star6e", &cb,
+				"/api/v1/set", "record.gopSize=25", &status,
+				response, sizeof(response)) == 0);
+		CHECK("record.gopSize 25 via set refused", status == 409);
+		CHECK("record.gopSize 25 left config untouched",
+			cfg.record.gop_size == 0.0);
+	}
+
 	venc_api_dual_unregister();
 	CHECK("dual status after unregister handled",
 		apply_query_http_path(&cfg, "star6e", &cb,

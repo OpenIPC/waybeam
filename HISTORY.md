@@ -27,6 +27,18 @@
     wake opened on VPS/SPS/PPS + IDR, the first packet arrived 58 ms
     (median, 75 ms worst) after the HTTP call, and the main stream held
     60.08 fps with no gaps throughout.
+- **`record.gopSize` is range-checked: 0-20 s** (0 = one second, on every
+  backend; the docs said "same as video0"). Config load and `/api/v1/set`
+  refuse anything else, and `/api/v1/dual/set?gop=` takes above 0 up to
+  20. A negative or huge value used to reach a float-to-int conversion
+  with undefined behaviour, and a huge one left ch1 silently unstarted.
+- **ch1's backpressure bitrate cut shows in `/api/v1/dual/status`.** The
+  ch1 drain thread lowers ch1's bitrate 10 % at a time when its consumer
+  falls behind; `/dual/status` kept reporting the configured rate. On
+  Star6E the cut now goes through the `dual/set` path, under its lock and
+  from the rate actually running (it used to start from the thread's own
+  copy, so a live `bitrate=` in between was undone), and its duplicate of
+  the attribute write is gone. Maruko reports what its reducer applied.
 - **Star6E dual-stream: the sidecar reports the main stream again.** ch1
   opened its own sidecar socket on `outgoing.sidecarPort` (`SO_REUSEADDR`).
   Bound last, it received every SUBSCRIBE, so a sidecar consumer (the
