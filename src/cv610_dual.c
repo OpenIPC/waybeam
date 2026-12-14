@@ -44,7 +44,7 @@ static struct {
 	pthread_mutex_t drain;
 	ot_mpp_chn src;
 	int created, bound, started, thread_up;
-	volatile int running;
+	int running;  /* __atomic: the thread's loop against stop */
 	pthread_t thread;
 	int venc_fd;
 	int sock;
@@ -58,6 +58,8 @@ static struct {
 	HevcRtpStats stats;
 	uint32_t frame_ticks;
 	uint64_t last_pts;
+	int sent_any;   /* the RTP clock has a frame to step from */
+	int au_failed;  /* a packet of this access unit failed */
 } g_d = { .lock = PTHREAD_MUTEX_INITIALIZER,
 	.drain = PTHREAD_MUTEX_INITIALIZER, .sock = -1 };
 
@@ -73,17 +75,38 @@ static int dual_write(const uint8_t *header, size_t header_len,
 	const uint8_t *payload2, size_t payload2_len, void *opaque)
 {
 	(void)opaque;
-	return output_socket_send_parts(g_d.sock, &g_d.dst, g_d.dst_len,
-		g_d.connected, header, header_len, payload1, payload1_len,
-		payload2, payload2_len);
+	/* As the main stream: after a failed packet nothing more of the
+	 * access unit goes out, and its sequence number is reserved (the
+	 * packetizer counts only sent packets), so a receiver sees the loss
+	 * instead of a damaged picture. */
+	if (g_d.au_failed)
+		return -1;
+	if (output_socket_send_parts(g_d.sock, &g_d.dst, g_d.dst_len,
+	    g_d.connected, header, header_len, payload1, payload1_len,
+	    payload2, payload2_len) == 0)
+		return 0;
+	g_d.au_failed = 1;
+	g_d.rtp.seq++;
+	return -1;
 }
 
 /* One access unit (is_by_frame), one RTP packet run with the marker on
- * its last packet; the clock steps by the encoder's PTS. */
+ * its last packet.  The clock steps by the encoder's PTS before the
+ * frame goes out, so the first frame after a sleep (the wake IDR) carries
+ * the time that passed; no usable step (no PTS, or backwards): the
+ * nominal frame. */
 static void dual_send(const ot_venc_stream *stream)
 {
 	uint64_t pts = stream->pack_cnt ? (uint64_t)stream->pack[0].pts : 0;
 	td_u32 i, last = 0;
+
+	if (g_d.sent_any)
+		g_d.rtp.timestamp += pts > g_d.last_pts && g_d.last_pts ?
+			(uint32_t)(pts * 9 / 100 - g_d.last_pts * 9 / 100) :
+			g_d.frame_ticks;
+	g_d.sent_any = 1;
+	g_d.last_pts = pts;
+	g_d.au_failed = 0;
 
 	for (i = 0; i < stream->pack_cnt; i++)
 		if (stream->pack[i].len > stream->pack[i].offset)
@@ -93,20 +116,12 @@ static void dual_send(const ot_venc_stream *stream)
 
 		if (p->len <= p->offset)
 			continue;
-		/* A failed send loses the rest of this NAL; the next frame
-		 * carries on, and the 1 s GOP resyncs a viewer. */
 		(void)hevc_rtp_send_annexb(p->addr + p->offset,
 			p->len - p->offset, &g_d.params, &g_d.rtp, dual_write,
 			NULL, i == last,
 			__atomic_load_n(&g_d.max_payload, __ATOMIC_RELAXED),
 			&g_d.stats);
 	}
-	if (pts > g_d.last_pts && g_d.last_pts)
-		g_d.rtp.timestamp += (uint32_t)(pts * 9 / 100 -
-			g_d.last_pts * 9 / 100);
-	else
-		g_d.rtp.timestamp += g_d.frame_ticks;
-	g_d.last_pts = pts;
 }
 
 static void *dual_thread(void *arg)
@@ -115,7 +130,7 @@ static void *dual_thread(void *arg)
 	td_u32 cap = 0;
 
 	(void)arg;
-	while (g_d.running) {
+	while (__atomic_load_n(&g_d.running, __ATOMIC_ACQUIRE)) {
 		struct pollfd pfd = { .fd = g_d.venc_fd, .events = POLLIN };
 		ot_venc_chn_status status;
 		ot_venc_stream stream;
@@ -248,9 +263,10 @@ int cv610_dual_start(const void *src_chn_opaque, const Cv610DualConfig *cfg)
 	g_d.frame_ticks = session.frame_ticks;
 	memset(&g_d.params, 0, sizeof(g_d.params));
 	g_d.last_pts = 0;
-	g_d.running = 1;
+	g_d.sent_any = 0;
+	__atomic_store_n(&g_d.running, 1, __ATOMIC_RELEASE);
 	if (pthread_create(&g_d.thread, NULL, dual_thread, NULL) != 0) {
-		g_d.running = 0;
+		__atomic_store_n(&g_d.running, 0, __ATOMIC_RELEASE);
 		cv610_dual_stop();
 		return -1;
 	}
@@ -273,7 +289,7 @@ void cv610_dual_stop(void)
 		g_d.started = 0;
 	}
 	if (g_d.thread_up) {
-		g_d.running = 0;
+		__atomic_store_n(&g_d.running, 0, __ATOMIC_RELEASE);
 		pthread_join(g_d.thread, NULL);
 		g_d.thread_up = 0;
 	}

@@ -2472,9 +2472,13 @@ static void cv610_start_dual(Cv610RunnerContext *ctx, const ot_mpp_chn *source)
 		.server = rec->server,
 	};
 
+	/* 0 = one second; any other interval at least one frame, as
+	 * dual/set?gop= rounds it. */
 	dcfg.gop_frames = (uint32_t)(rec->gop_size * dcfg.fps + 0.5);
-	if (dcfg.gop_frames < 1)
+	if (rec->gop_size <= 0.0)
 		dcfg.gop_frames = dcfg.fps;
+	else if (dcfg.gop_frames < 1)
+		dcfg.gop_frames = 1;
 	if (cv610_dual_start(source, &dcfg) != 0) {
 		fprintf(stderr, "WARNING: dual-stream ch1 not started\n");
 		return;
