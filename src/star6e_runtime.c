@@ -867,18 +867,22 @@ static void *dual_rec_thread_fn(void *arg)
 		sink_end_us = wb_monotonic_us();
 		MI_VENC_ReleaseStream(d->channel, &stream);
 
-		{
+		if (pipeline_common_sink_pressure(&pressure,
+		    sink_end_us - sink_start_us, sink_end_us)) {
 			uint32_t from, to;
-
 			/* Through the API, under the same lock as dual/set,
 			 * from the rate actually running and reported to
-			 * /dual/status. */
-			if (pipeline_common_sink_pressure(&pressure,
-			    sink_end_us - sink_start_us, sink_end_us) &&
-			    venc_api_dual_reduce_bitrate(min_kbps, &from,
-			    &to) == 1)
+			 * /dual/status.  0: at the floor already. */
+			int r = venc_api_dual_reduce_bitrate(min_kbps, &from,
+				&to);
+
+			if (r == 1)
 				printf("[dual] backpressure: bitrate %u -> %u kbps\n",
 					from, to);
+			else if (r < 0)
+				fprintf(stderr, "[dual] backpressure: bitrate cut "
+					"refused (ch1 not active, or the encoder "
+					"refused it)\n");
 		}
 	}
 

@@ -3069,9 +3069,11 @@ static void *maruko_dual_stream_thread(void *arg)
 			d->channel, &stream);
 
 		if (pipeline_common_sink_pressure(&pressure,
-		    sink_end_us - sink_start_us, sink_end_us))
-			dual_reduce_bitrate(ctx->venc_device, d->channel,
-				&current_kbps, min_kbps);
+		    sink_end_us - sink_start_us, sink_end_us) &&
+		    dual_reduce_bitrate(ctx->venc_device, d->channel,
+		    &current_kbps, min_kbps) != 0)
+			fprintf(stderr, "[maruko][dual] backpressure: bitrate "
+				"cut refused by the encoder\n");
 	}
 
 	if (venc_fd >= 0)

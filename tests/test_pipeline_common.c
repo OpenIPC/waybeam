@@ -163,6 +163,7 @@ static int test_sink_pressure(void)
 	int failures = 0;
 	PipelineSinkPressure sp;
 	uint64_t now;
+	int cuts;
 
 	/* Normal: 25 fps, 160 us a send (the 0.4 % measured on .119). */
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
@@ -184,10 +185,10 @@ static int test_sink_pressure(void)
 
 	/* A clean window between two loaded ones: no cut. */
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
-	CHECK("sink pressure loaded windows must be in a row",
-		feed_sink(&sp, &now, 75, 40000, 20000) +
-		feed_sink(&sp, &now, 75, 40000, 160) +
-		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
+	cuts = feed_sink(&sp, &now, 75, 40000, 20000);
+	cuts += feed_sink(&sp, &now, 75, 40000, 160);
+	cuts += feed_sink(&sp, &now, 75, 40000, 20000);
+	CHECK("sink pressure loaded windows must be in a row", cuts == 0);
 
 	/* An eighth is the line: 5000 of every 40000 us is not over it,
 	 * 5100 is; a cut starts the count again (two cuts in 4 windows). */
@@ -200,36 +201,34 @@ static int test_sink_pressure(void)
 
 	/* One stall, however long, loads one window only. */
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
-	CHECK("sink pressure single 1 s stall does not cut",
-		feed_sink(&sp, &now, 1, 1000000, 1000000) +
-		feed_sink(&sp, &now, 75 * 3, 40000, 160) == 0);
+	cuts = feed_sink(&sp, &now, 1, 1000000, 1000000);
+	cuts += feed_sink(&sp, &now, 75 * 3, 40000, 160);
+	CHECK("sink pressure single 1 s stall does not cut", cuts == 0);
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	cuts = feed_sink(&sp, &now, 1, 4000000, 4000000);
+	cuts += feed_sink(&sp, &now, 75 * 3, 40000, 160);
 	CHECK("sink pressure stall longer than a window does not cut",
-		feed_sink(&sp, &now, 1, 4000000, 4000000) +
-		feed_sink(&sp, &now, 75 * 3, 40000, 160) == 0);
+		cuts == 0);
 
 	/* Bursts as measured with a reader at 73 % of ch1's rate: about
 	 * 580 ms blocked in each of two seconds out of three. */
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
-	{
-		int cuts = 0;
-
-		for (int w = 0; w < 4; w++) {
-			cuts += feed_sink(&sp, &now, 1, 580000, 580000);
-			cuts += feed_sink(&sp, &now, 1, 580000, 580000);
-			cuts += feed_sink(&sp, &now, 46, 40000, 160);
-		}
-		CHECK("sink pressure bursty overload cuts", cuts == 2);
+	cuts = 0;
+	for (int w = 0; w < 4; w++) {
+		cuts += feed_sink(&sp, &now, 1, 580000, 580000);
+		cuts += feed_sink(&sp, &now, 1, 580000, 580000);
+		cuts += feed_sink(&sp, &now, 46, 40000, 160);
 	}
+	CHECK("sink pressure bursty overload cuts", cuts == 2);
 
 	/* ch1 asleep 10 s after a loaded window: the frame after the sleep
 	 * closes a 10 s window with nothing in the sink, so a wake does not
 	 * cut. */
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
-	CHECK("sink pressure wake after a sleep does not cut",
-		feed_sink(&sp, &now, 75, 40000, 20000) +
-		feed_sink(&sp, &now, 1, 10000000, 160) +
-		feed_sink(&sp, &now, 75, 40000, 160) == 0);
+	cuts = feed_sink(&sp, &now, 75, 40000, 20000);
+	cuts += feed_sink(&sp, &now, 1, 10000000, 160);
+	cuts += feed_sink(&sp, &now, 75, 40000, 160);
+	CHECK("sink pressure wake after a sleep does not cut", cuts == 0);
 
 	return failures;
 }
