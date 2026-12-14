@@ -2011,7 +2011,8 @@ in Notes. As of `contract_version: 0.29.0`:
   `dual/set` at 501). `GET /api/v1/dual/status` gains `awake`;
   `/dual/idr` answers `409` while ch1 is asleep. Runtime state only; ch1
   starts awake as before. `record.gopSize` must be 0-20 s (load and
-  `/api/v1/set` refuse more), and `dual/set?gop=` above 0 and at most 20.
+  `/api/v1/set` refuse anything outside that), and `dual/set?gop=` takes
+  above 0 up to 20.
 - `0.48.0` (additive, with a narrower counter; from venc 0.96.24):
   new live `outgoing.fecPercent` (5..60, default 25) on every backend: RS
   parity as a percentage of the video, at least one parity datagram per
