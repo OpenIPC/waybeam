@@ -165,13 +165,13 @@ static int test_sink_pressure(void)
 	uint64_t now;
 
 	/* Normal: 25 fps, 160 us a send (the 0.4 % measured on .119). */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure normal never cuts",
 		feed_sink(&sp, &now, 25 * 30, 40000, 160) == 0);
 
 	/* One loaded window does not cut, a second in a row does, at its
 	 * close and not before. */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure one loaded window does not cut",
 		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
 	CHECK("sink pressure waits for the second window's close",
@@ -183,7 +183,7 @@ static int test_sink_pressure(void)
 		sp.window_start_us == now);
 
 	/* A clean window between two loaded ones: no cut. */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure loaded windows must be in a row",
 		feed_sink(&sp, &now, 75, 40000, 20000) +
 		feed_sink(&sp, &now, 75, 40000, 160) +
@@ -191,26 +191,26 @@ static int test_sink_pressure(void)
 
 	/* An eighth is the line: 5000 of every 40000 us is not over it,
 	 * 5100 is; a cut starts the count again (two cuts in 4 windows). */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure exactly an eighth does not cut",
 		feed_sink(&sp, &now, 75 * 4, 40000, 5000) == 0);
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure over an eighth cuts every second window",
 		feed_sink(&sp, &now, 75 * 4, 40000, 5100) == 2);
 
 	/* One stall, however long, loads one window only. */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure single 1 s stall does not cut",
 		feed_sink(&sp, &now, 1, 1000000, 1000000) +
 		feed_sink(&sp, &now, 75 * 3, 40000, 160) == 0);
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure stall longer than a window does not cut",
 		feed_sink(&sp, &now, 1, 4000000, 4000000) +
 		feed_sink(&sp, &now, 75 * 3, 40000, 160) == 0);
 
 	/* Bursts as measured with a reader at 73 % of ch1's rate: about
 	 * 580 ms blocked in each of two seconds out of three. */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	{
 		int cuts = 0;
 
@@ -224,9 +224,9 @@ static int test_sink_pressure(void)
 
 	/* ch1 idle (asleep): the call site restarts the window, which
 	 * forgets a loaded one. */
-	now = 1000000; sp = (PipelineSinkPressure){ now };
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	feed_sink(&sp, &now, 75, 40000, 20000);
-	now += 5000000; sp = (PipelineSinkPressure){ now };
+	now += 5000000; sp = (PipelineSinkPressure){ .window_start_us = now };
 	CHECK("sink pressure restart forgets a loaded window",
 		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
 
