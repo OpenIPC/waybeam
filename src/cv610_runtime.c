@@ -561,6 +561,7 @@ static int cv610_apply_max_payload_size(uint16_t size)
 	if (!ctx)
 		return -1;
 	__atomic_store_n(&ctx->max_payload_size, size, __ATOMIC_RELEASE);
+	cv610_dual_set_max_payload(size);
 	return 0;
 }
 

@@ -38,10 +38,15 @@
 
 static struct {
 	pthread_mutex_t lock;  /* the controls against each other and stop */
+	/* Held by the thread from get_stream to release_stream, and by a
+	 * wake's reset, so a reset never frees a stream being sent.  Never
+	 * taken by stop, which joins the thread under lock. */
+	pthread_mutex_t drain;
 	ot_mpp_chn src;
 	int created, bound, started, thread_up;
 	volatile int running;
 	pthread_t thread;
+	int venc_fd;
 	int sock;
 	struct sockaddr_storage dst;
 	socklen_t dst_len;
@@ -53,7 +58,8 @@ static struct {
 	HevcRtpStats stats;
 	uint32_t frame_ticks;
 	uint64_t last_pts;
-} g_d = { .lock = PTHREAD_MUTEX_INITIALIZER, .sock = -1 };
+} g_d = { .lock = PTHREAD_MUTEX_INITIALIZER,
+	.drain = PTHREAD_MUTEX_INITIALIZER, .sock = -1 };
 
 static ot_mpp_chn dual_dst(void)
 {
@@ -91,7 +97,9 @@ static void dual_send(const ot_venc_stream *stream)
 		 * carries on, and the 1 s GOP resyncs a viewer. */
 		(void)hevc_rtp_send_annexb(p->addr + p->offset,
 			p->len - p->offset, &g_d.params, &g_d.rtp, dual_write,
-			NULL, i == last, g_d.max_payload, &g_d.stats);
+			NULL, i == last,
+			__atomic_load_n(&g_d.max_payload, __ATOMIC_RELAXED),
+			&g_d.stats);
 	}
 	if (pts > g_d.last_pts && g_d.last_pts)
 		g_d.rtp.timestamp += (uint32_t)(pts * 9 / 100 -
@@ -103,24 +111,19 @@ static void dual_send(const ot_venc_stream *stream)
 
 static void *dual_thread(void *arg)
 {
-	int fd = ss_mpi_venc_get_fd(CV610_DUAL_VENC_CHN);
 	ot_venc_pack *packs = NULL;
 	td_u32 cap = 0;
 
 	(void)arg;
 	while (g_d.running) {
-		struct pollfd pfd = { .fd = fd, .events = POLLIN };
+		struct pollfd pfd = { .fd = g_d.venc_fd, .events = POLLIN };
 		ot_venc_chn_status status;
 		ot_venc_stream stream;
 
 		/* Asleep, nothing arrives: the timeout only bounds how long
 		 * stop waits for this thread. */
-		if (fd < 0) {
-			usleep(10000);
-		} else if (poll(&pfd, 1, 200) <= 0 ||
-			   !(pfd.revents & POLLIN)) {
+		if (poll(&pfd, 1, 200) <= 0 || !(pfd.revents & POLLIN))
 			continue;
-		}
 		memset(&status, 0, sizeof(status));
 		if (ss_mpi_venc_query_status(CV610_DUAL_VENC_CHN, &status) !=
 		    TD_SUCCESS || status.cur_packs == 0)
@@ -129,8 +132,10 @@ static void *dual_thread(void *arg)
 			ot_venc_pack *np = realloc(packs,
 				status.cur_packs * sizeof(*np));
 
-			if (!np)
+			if (!np) {
+				usleep(10000);  /* the frame stays pending */
 				continue;
+			}
 			packs = np;
 			cap = status.cur_packs;
 		}
@@ -138,11 +143,14 @@ static void *dual_thread(void *arg)
 		memset(packs, 0, cap * sizeof(*packs));
 		stream.pack = packs;
 		stream.pack_cnt = status.cur_packs;
-		if (ss_mpi_venc_get_stream(CV610_DUAL_VENC_CHN, &stream, 0) !=
-		    TD_SUCCESS)
-			continue;
-		dual_send(&stream);
-		(void)ss_mpi_venc_release_stream(CV610_DUAL_VENC_CHN, &stream);
+		pthread_mutex_lock(&g_d.drain);
+		if (ss_mpi_venc_get_stream(CV610_DUAL_VENC_CHN, &stream, 0) ==
+		    TD_SUCCESS) {
+			dual_send(&stream);
+			(void)ss_mpi_venc_release_stream(CV610_DUAL_VENC_CHN,
+				&stream);
+		}
+		pthread_mutex_unlock(&g_d.drain);
 	}
 	free(packs);
 	return NULL;
@@ -159,8 +167,9 @@ static int dual_open_socket(const char *server)
 			"udp://host:port (got \"%s\")\n", server ? server : "");
 		return -1;
 	}
+	/* Connected: ch1's destination never changes while it runs. */
 	return output_socket_configure(&g_d.sock, &g_d.dst, &g_d.dst_len,
-		&transport, &uri, 0, 0, &g_d.connected);
+		&transport, &uri, 1, 0, &g_d.connected);
 }
 
 static int dual_create(const Cv610DualConfig *cfg)
@@ -218,9 +227,15 @@ int cv610_dual_start(const void *src_chn_opaque, const Cv610DualConfig *cfg)
 	    cfg->fps > cfg->src_fps || !cfg->gop_frames)
 		return -1;
 	g_d.src = *(const ot_mpp_chn *)src_chn_opaque;
-	g_d.max_payload = cfg->max_payload ? cfg->max_payload :
-		RTP_DEFAULT_PAYLOAD;
+	cv610_dual_set_max_payload(cfg->max_payload);
 	if (dual_open_socket(cfg->server) != 0 || dual_create(cfg) != 0) {
+		cv610_dual_stop();
+		return -1;
+	}
+	g_d.venc_fd = ss_mpi_venc_get_fd(CV610_DUAL_VENC_CHN);
+	if (g_d.venc_fd < 0) {
+		fprintf(stderr, "[dual-cv610] get_fd(%d) failed\n",
+			CV610_DUAL_VENC_CHN);
 		cv610_dual_stop();
 		return -1;
 	}
@@ -287,12 +302,14 @@ int cv610_dual_set_awake(int awake)
 	} else if (awake && !g_d.started) {
 		memset(&start, 0, sizeof(start));
 		start.recv_pic_num = -1;
+		pthread_mutex_lock(&g_d.drain);
 		if (ss_mpi_venc_reset_chn(CV610_DUAL_VENC_CHN) != TD_SUCCESS ||
 		    ss_mpi_venc_start_chn(CV610_DUAL_VENC_CHN, &start) !=
 		    TD_SUCCESS)
 			ret = -1;
 		else
 			g_d.started = 1;
+		pthread_mutex_unlock(&g_d.drain);
 	} else if (!awake && g_d.started) {
 		if (ss_mpi_venc_stop_chn(CV610_DUAL_VENC_CHN) != TD_SUCCESS)
 			ret = -1;
@@ -301,6 +318,12 @@ int cv610_dual_set_awake(int awake)
 	}
 	pthread_mutex_unlock(&g_d.lock);
 	return ret;
+}
+
+void cv610_dual_set_max_payload(uint16_t size)
+{
+	__atomic_store_n(&g_d.max_payload, size ? size : RTP_DEFAULT_PAYLOAD,
+		__ATOMIC_RELAXED);
 }
 
 static int dual_update_rc(uint32_t bitrate, uint32_t gop)

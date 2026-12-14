@@ -30,5 +30,7 @@ int cv610_dual_set_awake(int awake);
 int cv610_dual_set_bitrate(uint32_t kbps);
 int cv610_dual_set_gop(uint32_t frames);
 int cv610_dual_request_idr(void);
+/* Live outgoing.maxPayloadSize, as the main stream; 0 = the default. */
+void cv610_dual_set_max_payload(uint16_t size);
 
 #endif /* CV610_DUAL_H */
