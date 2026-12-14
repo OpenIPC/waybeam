@@ -65,6 +65,13 @@ TIMING_PROBE_TARGET := rtp_timing_probe
 TIMING_PROBE_SRC := tools/rtp_timing_probe.c
 UNIX_CONSUMER_TARGET := $(OUT_DIR)/unix_dgram_consumer
 UNIX_CONSUMER_SRC := tools/unix_dgram_consumer.c
+# The live view in a browser: a program beside venc (tools/liveview/).
+LIVEVIEW_TARGET := $(OUT_DIR)/waybeam_liveview
+LIVEVIEW_HOST_TARGET := out/host/waybeam_liveview
+LIVEVIEW_LIB_SRC := tools/liveview/h265_depay.c tools/liveview/live_stream.c
+LIVEVIEW_SRC := tools/liveview/liveview_main.c tools/liveview/liveview_page.c \
+	$(LIVEVIEW_LIB_SRC) src/venc_httpd.c
+LIVEVIEW_DEPS := $(LIVEVIEW_SRC) $(wildcard tools/liveview/*.h) include/venc_httpd.h VERSION
 
 VENC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 # -MMD -MP emits per-object .d files so a one-line change rebuilds just
@@ -205,7 +212,7 @@ LDFLAGS += $(COMMON_LDFLAGS) $(SOC_LDFLAGS)
         drivers-maruko ksrc-star6e drivers-star6e drivers-cv610 maruko-pull maruko-deploy maruko-full json_cli regscan \
         remote-test verify pre-pr \
         check check-soc-stamp print-config test test-werror test-asan test-tsan test-ci \
-        unix-dgram-consumer webui webui-check
+        unix-dgram-consumer liveview liveview-host webui webui-check
 
 help:
 	@echo "Targets:"
@@ -214,6 +221,8 @@ help:
 	@echo "  make build SOC_BUILD=cv610 CV610_CC=... CV610_SDK_INC=... CV610_SDK_LIB=..."
 	@echo "  make lint        Fast warning check (-Wall -Werror, compile only)"
 	@echo "  make unix-dgram-consumer Build the target-local unix:// RTP test consumer"
+	@echo "  make liveview      Build waybeam_liveview (video in a browser) for SOC_BUILD"
+	@echo "  make liveview-host Build waybeam_liveview for this machine (out/host/)"
 	@echo "  make lint SOC_BUILD=maruko"
 	@echo "  make stage       Build and stage runtime bundle in out/"
 	@echo "  make test        Run host-native unit tests"
@@ -311,6 +320,28 @@ unix-dgram-consumer: $(UNIX_CONSUMER_TARGET)
 $(UNIX_CONSUMER_TARGET): $(UNIX_CONSUMER_SRC)
 	@mkdir -p $(@D)
 	$(CC) -Os -s -Wall -Wextra -Werror -std=c99 -D_GNU_SOURCE -o $@ $<
+
+# waybeam_liveview: the camera's video in a browser, from the RTP venc sends.
+# Not part of venc and not built by default: `make liveview SOC_BUILD=...` for
+# a camera, `make liveview-host` for a PC or a ground station.
+LIVEVIEW_FLAGS = -Wall -Wextra -Werror -std=c99 -D_GNU_SOURCE -Iinclude \
+	-Itools/liveview -DLIVEVIEW_VERSION=\"$(VENC_VERSION)\"
+
+# The viewer needs only the compiler, not the CV610 SDK.
+LIVEVIEW_TOOLCHAIN := $(if $(filter cv610-sdk,$(TOOLCHAIN_TARGET)),toolchain-cv610,$(TOOLCHAIN_TARGET))
+liveview: $(LIVEVIEW_TARGET)
+
+# Order-only: the compiler is in place before the binary is built, also
+# under make -j, without rebuilding it when the toolchain's mtime changes.
+$(LIVEVIEW_TARGET): $(LIVEVIEW_DEPS) | $(LIVEVIEW_TOOLCHAIN) $(OUT_DIR)
+	@mkdir -p $(@D)
+	$(CC) -Os -s $(LIVEVIEW_FLAGS) -o $@ $(LIVEVIEW_SRC) -lpthread
+
+liveview-host: $(LIVEVIEW_HOST_TARGET)
+
+$(LIVEVIEW_HOST_TARGET): $(LIVEVIEW_DEPS)
+	@mkdir -p $(@D)
+	$(HOST_CC) -O2 $(LIVEVIEW_FLAGS) -o $@ $(LIVEVIEW_SRC) -lpthread
 
 # json_cli — vendored from waybeam-hub (tools/json_cli/{json_cli.c,jsmn.h}).
 # Cross-compiled with the SOC's toolchain so the same binary that runs venc
@@ -411,7 +442,7 @@ HOST_CC      := cc
 # _FILE_OFFSET_BITS=64 mirrors COMMON_CFLAGS: a no-op on x86_64, where off_t
 # is already 64-bit, but it keeps the tested ABI the same as the shipped one.
 HOST_CFLAGS  := -std=c99 -Wall -Wextra -g -O0 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
-                -Iinclude -Ilib -Itests
+                -Iinclude -Ilib -Itests -Itools/liveview
 TEST_RUNNER  := tests/test_runner
 CV610_VALIDATION_TEST := tests/test_cv610_validation
 TEST_SRCS    := tests/test_runner.c tests/test_venc_config.c \
@@ -450,7 +481,8 @@ TEST_SRCS    := tests/test_runner.c tests/test_venc_config.c \
                 tests/test_maruko_scl_ports.c \
                 tests/test_cv610_pq_bin_load.c \
                 tests/test_audio_out.c \
-                tests/test_ogg_opus.c
+                tests/test_ogg_opus.c \
+                tests/test_h265_depay.c tests/test_live_stream.c
 # Compiled into the test binary: the shared files, minus main() and debug_osd.c
 # (device only), plus the backend files the tests cover.
 # sensor_select.c's MI_SNR_* deps are stubbed in test_sensor_select.c.
@@ -462,7 +494,8 @@ TEST_LIB_SRCS := \
 	src/maruko_audio.c src/maruko_config.c src/maruko_output.c \
 	src/maruko_scl_ports.c src/maruko_video.c \
 	src/star6e_audio.c src/star6e_hevc_rtp.c src/star6e_output.c \
-	src/star6e_video.c src/star6e_vpe_ports.c
+	src/star6e_video.c src/star6e_vpe_ports.c \
+	$(LIVEVIEW_LIB_SRC)
 
 # Every header the test oracles can reach, not a hand-picked list.  They build
 # as one compiler invocation each, so there are no .d files to drive this the
@@ -479,7 +512,7 @@ TEST_LIB_SRCS := \
 # A full rebuild is ~9 s, far cheaper than one undetected stale run, so the
 # globs are deliberately wide.
 TEST_HEADERS := $(wildcard include/*.h) $(wildcard tests/*.h) \
-	$(wildcard lib/*.h)
+	$(wildcard lib/*.h) $(wildcard tools/liveview/*.h)
 
 $(TEST_RUNNER): $(TEST_SRCS) $(TEST_LIB_SRCS) $(TEST_HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) $(TEST_SRCS) $(TEST_LIB_SRCS) -lpthread -ldl -lm -o $@
@@ -716,7 +749,7 @@ pre-pr: verify
 	@echo "=== Pre-PR complete ==="
 
 clean:
-	rm -rf out/star6e out/maruko out/cv610
+	rm -rf out/star6e out/maruko out/cv610 out/host
 	rm -f $(TIMING_PROBE_TARGET)
 	rm -f $(TEST_RUNNER)
 	rm -f $(TEST_RUNNER_WERROR) $(TEST_RUNNER_ASAN) $(TEST_RUNNER_TSAN)
