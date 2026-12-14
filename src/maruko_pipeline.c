@@ -2982,7 +2982,8 @@ static void *maruko_dual_stream_thread(void *arg)
 	MarukoBackendContext *ctx = d->ctx;
 	uint32_t current_kbps = d->bitrate;
 	uint32_t min_kbps = d->bitrate / 4;
-	PipelineSinkPressure pressure = { wb_monotonic_us() };
+	PipelineSinkPressure pressure = {
+		.window_start_us = wb_monotonic_us() };
 	uint64_t sink_start_us = 0, sink_us;
 
 	if (min_kbps < 1000)
@@ -3011,7 +3012,7 @@ static void *maruko_dual_stream_thread(void *arg)
 				/* Idle (ch1 asleep): no pressure from
 				 * before it reaches the next frames. */
 				pressure = (PipelineSinkPressure){
-					wb_monotonic_us() };
+					.window_start_us = wb_monotonic_us() };
 				continue;
 			}
 		}

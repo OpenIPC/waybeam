@@ -140,7 +140,7 @@ typedef struct {
 /** Call once per ch1 frame with the time its sink took.  Returns 1 when a
  *  second window in a row closed with over an eighth of it in the sink: cut
  *  ch1's bitrate a step.  Start (and restart, when ch1 goes idle) with
- *  (PipelineSinkPressure){ now_us }. */
+ *  (PipelineSinkPressure){ .window_start_us = now_us }. */
 int pipeline_common_sink_pressure(PipelineSinkPressure *sp, uint64_t sink_us,
 	uint64_t now_us);
 

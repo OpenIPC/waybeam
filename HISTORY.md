@@ -17,10 +17,14 @@
   - Measured on .119 (ch1 2000 kbit/s, 25 fps, to `unix://` with
     `allowUnixEncoderStall`, read on the camera at a set rate): with a reader
     at full speed, 0.4 % of the time in the sink and no cut in 30 s; at
-    1500 kbit/s it cut 2000 → 1800 → 1620 and held; at 600 kbit/s it stepped
-    to the 1000 floor and held. The main stream ran 49.99 fps with no gaps
-    throughout. Before the fix, 90 s with readers at 1500 and 600 kbit/s
-    cut nothing.
+    1500 kbit/s it cut 2000 → 1800 → 1620 → 1458 and held; at 600 kbit/s it
+    stepped to the 1000 floor and held, 6-7 s a step. The main stream ran
+    49.99 fps with no gaps throughout. Before the fix, 90 s with readers at
+    1500 and 600 kbit/s cut nothing.
+  - SD (`record.mode=dual`), ch1 20000 kbit/s at 100 fps, segments of 20 s:
+    97 s, 5 segments, 0 dropped frames, no cut; main stream 50.0 fps.
+  - A ch1 at 5 fps or less is never cut on Star6E (its idle poll, 200 ms,
+    restarts the window).
   - Maruko gets the same rule; built, not run on hardware.
 
 ## [0.96.33] - 2026-12-14

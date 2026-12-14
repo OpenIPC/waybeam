@@ -730,14 +730,15 @@ static void start_ae_enforcer(const Star6ePipelineState *ps,
  * Adaptive bitrate: if the consumer can't keep up (the SD card, or a
  * unix:// reader with allowUnixEncoderStall), the thread spends its time
  * in the sink (pipeline_common_sink_pressure()) and cuts ch1's bitrate a
- * 10% step per two loaded 3 s windows until it does.  Once reduced, the bitrate stays
- * at the lower level for the rest of the session. */
+ * 10% step per two loaded 3 s windows until it does.  Once reduced, the
+ * bitrate stays at the lower level for the rest of the session. */
 static void *dual_rec_thread_fn(void *arg)
 {
 	Star6eDualVenc *d = arg;
 	uint32_t min_kbps = d->bitrate / 4;
 	if (min_kbps < 1000) min_kbps = 1000;  /* floor at 25%, min 1 Mbps */
-	PipelineSinkPressure pressure = { wb_monotonic_us() };
+	PipelineSinkPressure pressure = {
+		.window_start_us = wb_monotonic_us() };
 	uint64_t sink_start_us = 0, sink_us;
 
 	/* Block on MI_VENC_GetFd(chn) via poll() instead of spinning on
@@ -795,9 +796,11 @@ static void *dual_rec_thread_fn(void *arg)
 			}
 			if (!(pfd.revents & POLLIN)) {
 				/* Idle (ch1 asleep): no pressure from
-				 * before it reaches the next frames. */
+				 * before it reaches the next frames.  So a
+				 * ch1 at 5 fps or less (200 ms apart) is
+				 * never cut. */
 				pressure = (PipelineSinkPressure){
-					wb_monotonic_us() };
+					.window_start_us = wb_monotonic_us() };
 				continue;
 			}
 		}
