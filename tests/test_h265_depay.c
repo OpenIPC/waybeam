@@ -233,6 +233,68 @@ int test_h265_depay(void)
 	CHECK("a late packet is still dropped", got.frames == 17 &&
 		d.restarts == 3);
 
+	/* Nobody watched while venc restarted: a reset, then another SSRC.
+	 * Its bare keyframe must not get the old stream's sets. */
+	h265_depay_reset(&d);
+	ssrc_low = 6;
+	rtp(&d, PT, 9000, 300000, 1, idr, sizeof(idr));
+	CHECK("after a reset, another stream's sets are not used",
+		got.frames == 17 && d.need_key);
+	seq = send_key(&d, 9001, 303000);
+	CHECK("its own keyframe starts it", got.frames == 18 && got.last_key);
+
+	{
+		/* Padding bit with a count of 0: malformed, not counted. */
+		uint8_t pkt[32] = { 0xA0, PT | 0x80, (uint8_t)(seq >> 8),
+			(uint8_t)seq, 0, 4, 0x9d, 0x08, 1, 2, 3, 6 };
+		unsigned long before = d.packets;
+
+		memcpy(pkt + 12, p_slice, sizeof(p_slice));
+		pkt[12 + sizeof(p_slice)] = 0;
+		h265_depay_push(&d, pkt, 13 + sizeof(p_slice), on_frame, NULL);
+		CHECK("a padding count of 0 is refused", d.packets == before &&
+			got.frames == 18);
+	}
+	{
+		/* An aggregation packet with one byte left over. */
+		static const uint8_t ap[] = { 0x60, 0x01, 0x00, 0x05,
+			0x02, 0x01, 0xC0, 0xC1, 0xC2, 0x00 };
+		unsigned long spoiled = d.spoiled;
+
+		rtp(&d, PT, seq++, 306000, 1, ap, sizeof(ap));
+		CHECK("a length cut short spoils the frame",
+			got.frames == 18 && d.spoiled == spoiled + 1);
+	}
+	seq = send_key(&d, seq, 309000);
+	{
+		/* An SPS in two pieces is used in its frame, not kept. */
+		static const uint8_t fu1[] = { 0x62, 0x01, 0x80 | 33, 0xA1 };
+		static const uint8_t fu2[] = { 0x62, 0x01, 0x40 | 33, 0xA9 };
+
+		rtp(&d, PT, seq++, 312000, 0, vps, sizeof(vps));
+		rtp(&d, PT, seq++, 312000, 0, fu1, sizeof(fu1));
+		rtp(&d, PT, seq++, 312000, 0, fu2, sizeof(fu2));
+		rtp(&d, PT, seq++, 312000, 0, pps, sizeof(pps));
+		rtp(&d, PT, seq++, 312000, 1, idr, sizeof(idr));
+		CHECK("a set in pieces is used in its own keyframe",
+			got.frames == 20 && got.last_key);
+		CHECK("but not kept for a later one", d.sets_len[1] == 0);
+	}
 	h265_depay_free(&d);
+
+	{
+		/* Kept sets in front must not take a frame over the limit. */
+		H265Depay e;
+		unsigned long spoiled;
+
+		h265_depay_init(&e, PT, 20);
+		ssrc_low = 7;
+		(void)send_key(&e, 100, 1000);   /* too large, sets kept */
+		spoiled = e.spoiled;
+		rtp(&e, PT, 104, 4000, 1, idr, sizeof(idr));
+		CHECK("a bare keyframe that the sets take over the limit is not given",
+			e.spoiled == spoiled + 1 && e.need_key);
+		h265_depay_free(&e);
+	}
 	return failures;
 }

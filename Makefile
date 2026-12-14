@@ -328,10 +328,12 @@ LIVEVIEW_FLAGS = -Wall -Wextra -Werror -std=c99 -D_GNU_SOURCE -Iinclude \
 	-Itools/liveview -DLIVEVIEW_VERSION=\"$(VENC_VERSION)\"
 
 # The viewer needs only the compiler, not the CV610 SDK.
-liveview: $(if $(filter cv610-sdk,$(TOOLCHAIN_TARGET)),toolchain-cv610,$(TOOLCHAIN_TARGET)) | $(OUT_DIR)
+LIVEVIEW_TOOLCHAIN := $(if $(filter cv610-sdk,$(TOOLCHAIN_TARGET)),toolchain-cv610,$(TOOLCHAIN_TARGET))
 liveview: $(LIVEVIEW_TARGET)
 
-$(LIVEVIEW_TARGET): $(LIVEVIEW_DEPS)
+# Order-only: the compiler is in place before the binary is built, also
+# under make -j, without rebuilding it when the toolchain's mtime changes.
+$(LIVEVIEW_TARGET): $(LIVEVIEW_DEPS) | $(LIVEVIEW_TOOLCHAIN) $(OUT_DIR)
 	@mkdir -p $(@D)
 	$(CC) -Os -s $(LIVEVIEW_FLAGS) -o $@ $(LIVEVIEW_SRC) -lpthread
 

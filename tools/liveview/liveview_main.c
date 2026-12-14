@@ -217,29 +217,36 @@ static void *ch1_thread(void *arg)
 			continue;
 		last_check = now;
 		known = ch1_read();
+		if (!g_running)
+			break;
 		if (known < 0) {
 			ch1_note(known == -1 ? "off" : "unknown", NULL, 0);
 			continue;
 		}
 		if (known != want) {
-			int ok = venc_get(want ? "/api/v1/dual/set?awake=1" :
-				"/api/v1/dual/set?awake=0", NULL, NULL) == 200;
+			int st = venc_get(want ? "/api/v1/dual/set?awake=1" :
+				"/api/v1/dual/set?awake=0", NULL, NULL);
 
-			if (ok) {
+			if (st == 200) {
 				known = want;
 				ch1_note(known ? "awake" : "asleep", want ?
 					&g_stat.ch1_wakes : &g_stat.ch1_sleeps, 0);
-			} else {
-				known = -3;
+			} else if (st == 409 || st == 501) {
+				known = -3;     /* venc will not: ask again later */
 				refused_until = now + CH1_REFUSED_MS;
 				ch1_note("refused", NULL, 1);
+			} else {
+				known = -3;     /* no answer or a failure: ask again */
+				ch1_note("unknown", NULL, 1);
 			}
 		} else {
 			ch1_note(known ? "awake" : "asleep", NULL, 0);
 		}
 	}
-	/* Leaving: nobody will watch, so ch1 need not run. */
-	if (known == 1)
+	/* Leaving: nobody will watch, so ch1 need not run.  Asked unless it
+	 * is known to be asleep or off: a failed answer may hide an awake ch1
+	 * (in "dual" mode venc refuses, harmlessly). */
+	if (known != 0 && known != -1)
 		(void)venc_get("/api/v1/dual/set?awake=0", NULL, NULL);
 	return NULL;
 }

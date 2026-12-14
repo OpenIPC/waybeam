@@ -181,20 +181,31 @@ static void live_serve(int fd, unsigned gen)
 
 	for (;;) {
 		LiveFrame f;
-		int rc;
+		int rc, gone = 0;
 
 		pthread_mutex_lock(&g.mu);
-		while (g.q_count == 0 && !live_over(gen)) {
+		while (g.q_count == 0 && !live_over(gen) && !gone) {
 			struct timespec until;
 
-			/* Woken by a frame, a new viewer or the stop; the
-			 * timeout only bounds a missed wake-up. */
+			/* Woken by a frame, a new viewer or the stop.  Each
+			 * quiet second: has the viewer left?  Without frames
+			 * no send would tell, and ch1 would stay awake. */
 			clock_gettime(CLOCK_REALTIME, &until);
 			until.tv_sec += 1;
-			pthread_cond_timedwait(&g.cv, &g.mu, &until);
+			if (pthread_cond_timedwait(&g.cv, &g.mu, &until) ==
+			    ETIMEDOUT) {
+				char c;
+				ssize_t n = recv(fd, &c, 1,
+					MSG_PEEK | MSG_DONTWAIT);
+
+				gone = n == 0 || (n < 0 && errno != EAGAIN &&
+					errno != EWOULDBLOCK && errno != EINTR);
+			}
 		}
-		if (live_over(gen)) {
+		if (live_over(gen) || gone) {
 			pthread_mutex_unlock(&g.mu);
+			if (gone)
+				fprintf(stderr, "[liveview] viewer gone: closed\n");
 			break;
 		}
 		f = g.q[g.q_head];

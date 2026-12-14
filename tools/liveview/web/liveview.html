@@ -61,10 +61,10 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sa
  */
 function LiveView(box, jpegFps, report) {
   'use strict';
-  const START_MS = 4000, STUCK_MS = 5000, QUIET_MS = 4000, RETRY_MS = 1500, TAKEN_N = 3, TAKEN_MS = 20000;
+  const START_MS = 4000, STUCK_MS = 5000, QUIET_MS = 4000, RETRY_MS = 1500;
   const streams = typeof ReadableStream === 'function' && 'body' in Response.prototype;
   let gen = 0, mode = '', why = '', el = null, mux = null, ctl = null, ticker = null, again = null, blobUrl = '';
-  let st = {}, ends = [];
+  let st = {}, mine = -1;   /* the viewer count when this page's stream began */
 
   const tell = more => { Object.assign(st, more); report(Object.assign({}, st)); };
   const put = node => { if (el) el.remove(); el = node; box.insertBefore(node, box.firstChild); };
@@ -78,17 +78,20 @@ function LiveView(box, jpegFps, report) {
 
   /* One endless response, read as it comes.  `eat` takes the bytes so far and
    * returns how many it used; `redo` asks for the response once more when it
-   * ends, unless another viewer keeps taking it. */
+   * ends, unless another viewer took it: the server counts every viewer it
+   * takes, so one more than when this stream began is someone else. */
   function pull(url, my, eat, redo) {
     let buf = new Uint8Array(0), any = false;
+    const again = state => { if (my === gen) { tell({ state: state, fps: 0, kbps: 0 }); retry(redo); } };
     const lost = state => {
-      const now = Date.now();
-      if (any) ends.push(now);
-      ends = ends.filter(t => now - t < TAKEN_MS);
-      if (ends.length >= TAKEN_N) { close(); return tell({ state: 'taken', fps: 0, kbps: 0 }); }
-      tell({ state: state, fps: 0, kbps: 0 });
-      retry(redo);
+      if (!any) return again(state);
+      status().then(d => {
+        if (my !== gen) return;
+        if (mine >= 0 && d.viewer && d.viewers > mine) { close(); return tell({ state: 'taken', fps: 0, kbps: 0 }); }
+        again(state);
+      }, () => again(state));
     };
+    mine = -1;
     ctl = new AbortController();
     fetch(url, { signal: ctl.signal, cache: 'no-store' }).then(r => {
       if (!r.ok || !r.body) throw new Error('refused');
@@ -96,6 +99,7 @@ function LiveView(box, jpegFps, report) {
       const next = () => rd.read().then(({ done, value }) => {
         if (my !== gen) return rd.cancel().catch(() => {});
         if (done) throw new Error('ended');
+        if (!any) status().then(d => { if (my === gen) mine = d.viewers; }, () => {});
         any = true;
         buf = buf.length ? join(buf, value) : value;
         const used = eat(buf);
@@ -105,6 +109,8 @@ function LiveView(box, jpegFps, report) {
       return next();
     }).catch(() => { if (my === gen) lost('waiting'); });
   }
+
+  const status = () => fetch('/status', { cache: 'no-store' }).then(r => r.json()).then(j => j.data);
 
   /* Frames and bytes of the last two seconds, for the callback once a second. */
   function meter() {
@@ -135,7 +141,7 @@ function LiveView(box, jpegFps, report) {
   function h265() {
     close();
     const my = gen, v = document.createElement('video'), count = meter();
-    let lastTs = null, lastD = 33, first = 0, got = Date.now(), shown = false, pos = -1, moved = Date.now(), nudged = false;
+    let lastTs = null, lastD = 33, lastGap = 0, asking = false, first = 0, got = Date.now(), shown = false, pos = -1, moved = Date.now(), nudged = false;
     const leave = reason => { if (my === gen) { why = reason; jpeg(); } };
     v.muted = true; v.autoplay = true; v.playsInline = true; v.className = 'livepic';
     put(v);
@@ -163,7 +169,11 @@ function LiveView(box, jpegFps, report) {
           /* After a gap (a restart, a lost run, the clock's wrap) the
            * frame gets the last frame's time, not the gap's. */
           const gap = lastTs === null ? 0 : (ts - lastTs) >>> 0;
-          const d = gap >= 1 && gap <= 200 ? gap : lastD;
+          /* A gap of the frame rate, even a slow one (two alike in a
+           * row), is the frame's length; another is a pause. */
+          const d = (gap >= 1 && gap <= 200) ||
+            (gap <= 1000 && Math.abs(gap - lastGap) * 4 <= gap) ? gap : lastD;
+          lastGap = gap;
           lastD = d;
           lastTs = ts;
           if (!first) first = Date.now();
@@ -199,7 +209,12 @@ function LiveView(box, jpegFps, report) {
       /* Frames arrive but the picture stands still. */
       if (shown && now - got < 1000 && now - moved > STUCK_MS) return leave('the video stopped in this browser');
       /* Nothing arrives: the camera is busy or gone.  Ask again. */
-      if (now - got > QUIET_MS) { tell({ state: 'waiting', fps: 0, kbps: 0 }); h265(); }
+      if (now - got > QUIET_MS && !asking) {
+        /* With no second channel at all, snapshots are all there is. */
+        const anew = () => { if (my === gen) { tell({ state: 'waiting', fps: 0, kbps: 0 }); h265(); } };
+        asking = true;
+        status().then(d => d.ch1 === 'off' ? leave('venc sends no second channel (record.mode is not dual-stream)') : anew(), anew);
+      }
     }, 250);
   }
 
@@ -243,16 +258,16 @@ function LiveView(box, jpegFps, report) {
     if (mode === 'auto' && !why && !canH265()) why = 'this browser does not play H.265 video';
     if (mode === 'jpeg' || why) jpeg(); else h265();
   }
-  box.addEventListener('click', () => { if (mode && st.state === 'taken') { ends = []; run(); } });
+  box.addEventListener('click', () => { if (mode && st.state === 'taken') run(); });
   /* A page nobody looks at takes nothing from the camera. */
   document.addEventListener('visibilitychange', () => {
     if (!mode) return;
-    if (document.hidden) { close(); st.state = 'waiting'; } else { ends = []; run(); }
+    if (document.hidden) { close(); st.state = 'waiting'; } else run();
   });
 
   return {
     /* 'auto' tries H.265 again, even when it was left before. */
-    start(m) { mode = m === 'jpeg' ? 'jpeg' : 'auto'; why = ''; ends = []; run(); },
+    start(m) { mode = m === 'jpeg' ? 'jpeg' : 'auto'; why = ''; run(); },
   };
 }
 

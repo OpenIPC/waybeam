@@ -73,9 +73,10 @@ static void depay_append(H265Depay *d, const uint8_t *a, size_t a_len,
 	d->len = need;
 }
 
-/* A NAL begins: its two header bytes, then what of its body is at hand. */
+/* A NAL begins: its two header bytes, then what of its body is at hand
+ * (all of it unless `whole` is 0: the first piece of a fragmented NAL). */
 static void depay_nal(H265Depay *d, const uint8_t hdr[2], const uint8_t *body,
-	size_t body_len)
+	size_t body_len, int whole)
 {
 	static const uint8_t start[4] = { 0, 0, 0, 1 };
 	unsigned type = (hdr[0] >> 1) & 0x3f;
@@ -86,11 +87,14 @@ static void depay_nal(H265Depay *d, const uint8_t hdr[2], const uint8_t *body,
 		unsigned i = type - NAL_VPS;
 
 		d->sets_seen |= 1u << i;
-		/* A set always fits one packet, so the body is whole here. */
-		if (2 + body_len <= H265_DEPAY_SET_MAX) {
+		/* Kept for a keyframe that comes without them; one that is
+		 * cut in pieces or too long is not kept (nor an older one). */
+		if (whole && 2 + body_len <= H265_DEPAY_SET_MAX) {
 			memcpy(d->sets[i], hdr, 2);
 			memcpy(d->sets[i] + 2, body, body_len);
 			d->sets_len[i] = 2 + body_len;
+		} else {
+			d->sets_len[i] = 0;
 		}
 	}
 	depay_append(d, start, 4, hdr, 2);
@@ -119,6 +123,11 @@ static void depay_end(H265Depay *d, H265DepayFrameFn fn, void *ctx)
 			return;
 		}
 		extra = 12 + d->sets_len[0] + d->sets_len[1] + d->sets_len[2];
+		if (d->len + extra > d->max_frame) {
+			d->spoiled++;
+			d->need_key = 1;
+			return;
+		}
 	}
 	au = malloc(d->len + extra);
 	if (!au) {
@@ -157,7 +166,7 @@ static void depay_payload(H265Depay *d, const uint8_t *p, size_t len)
 		if (p[2] & 0x80) {          /* first piece */
 			hdr[0] = (uint8_t)((p[0] & 0x81) | ((p[2] & 0x3f) << 1));
 			hdr[1] = p[1];
-			depay_nal(d, hdr, p + 3, len - 3);
+			depay_nal(d, hdr, p + 3, len - 3, 0);
 			d->fu_open = 1;
 		} else if (!d->fu_open) {
 			d->broken = 1;          /* its first piece was lost */
@@ -183,12 +192,14 @@ static void depay_payload(H265Depay *d, const uint8_t *p, size_t len)
 				d->broken = 1;
 				return;
 			}
-			depay_nal(d, p + i, p + i + 2, n - 2);
+			depay_nal(d, p + i, p + i + 2, n - 2, 1);
 			i += n;
 		}
+		if (i != len)
+			d->broken = 1;          /* a length cut short */
 		return;
 	}
-	depay_nal(d, p, p + 2, len - 2);
+	depay_nal(d, p, p + 2, len - 2, 1);
 }
 
 void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
@@ -219,7 +230,8 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 		head += 4 + 4u * (((size_t)pkt[head + 2] << 8) | pkt[head + 3]);
 	}
 	if (pkt[0] & 0x20) {                /* padding */
-		if (len <= head || pkt[len - 1] > len - head)
+		if (len <= head || pkt[len - 1] == 0 ||
+		    pkt[len - 1] > len - head)
 			return;
 		len -= pkt[len - 1];
 	}
@@ -227,6 +239,10 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 		return;
 	d->packets++;
 
+	/* Another stream's sets are not this one's: also after a reset,
+	 * when nobody watched while venc restarted. */
+	if (ssrc != d->ssrc)
+		memset(d->sets_len, 0, sizeof(d->sets_len));
 	if (d->have_seq) {
 		uint16_t gap = (uint16_t)(seq - d->seq - 1);
 		uint16_t back = (uint16_t)(d->seq - seq);

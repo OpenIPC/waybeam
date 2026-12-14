@@ -1785,7 +1785,7 @@ viewer:
 
 ```sh
 for kv in record.mode=dual-stream record.server=udp://127.0.0.1:5603 \
-          record.fps=30 record.bitrate=4000 record.gopSize=1; do
+          record.fps=25 record.bitrate=4000 record.gopSize=1; do
     curl "http://<camera>/api/v1/set?$kv"; sleep 5
 done
 waybeam_liveview &
