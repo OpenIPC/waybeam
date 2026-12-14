@@ -69,12 +69,12 @@ static uint64_t live_now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-static int live_send(int fd, const void *data, size_t len)
+static int live_send(int fd, const void *data, size_t len, int more)
 {
 	const uint8_t *p = data;
 
 	while (len > 0) {
-		ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+		ssize_t n = send(fd, p, len, MSG_NOSIGNAL | (more ? MSG_MORE : 0));
 
 		if (n < 0 && errno == EINTR)
 			continue;
@@ -176,7 +176,7 @@ static void live_serve(int fd, unsigned gen)
 	pthread_mutex_unlock(&g.mu);
 	live_free_all(old, n_old);
 
-	if (live_send(fd, head, sizeof(head) - 1) != 0)
+	if (live_send(fd, head, sizeof(head) - 1, 0) != 0)
 		goto out;
 
 	for (;;) {
@@ -205,8 +205,10 @@ static void live_serve(int fd, unsigned gen)
 
 		live_put_header(hdr, f.len, f.ts_ms,
 			f.key ? LIVE_STREAM_FLAG_KEY : 0, LIVE_STREAM_REC_VIDEO);
-		rc = live_send(fd, hdr, sizeof(hdr)) != 0 ||
-			live_send(fd, f.data, f.len) != 0;
+		/* MSG_MORE: the header goes out with its frame, not as a
+		 * segment of its own. */
+		rc = live_send(fd, hdr, sizeof(hdr), 1) != 0 ||
+			live_send(fd, f.data, f.len, 0) != 0;
 		free(f.data);
 		if (rc)
 			break;

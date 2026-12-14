@@ -42,6 +42,9 @@
 #define RECEIVE_BUFFER       (1024 * 1024)
 #define CH1_SLEEP_AFTER_MS   10000u
 #define CH1_CHECK_MS         2000u
+/* After venc refused a wake or a sleep (409 in record.mode "dual", where
+ * ch1 is the recorder): ask again this much later, or for a new viewer. */
+#define CH1_REFUSED_MS       30000u
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -53,7 +56,7 @@ static char g_venc_port[8] = "80";
 static pthread_mutex_t g_stat_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
 	uint64_t packets, lost, other, frames, spoiled, restarts;
-	const char *ch1;            /* "awake", "asleep", "off", "unknown" */
+	const char *ch1;            /* "awake", "asleep", "off", "refused", "unknown" */
 	unsigned ch1_wakes, ch1_sleeps, ch1_failed;
 } g_stat = { .ch1 = "unknown" };
 
@@ -149,17 +152,16 @@ out:
 
 /* ── ch1: awake while watched ────────────────────────────────────────── */
 
-/* venc's view of ch1: 1 awake, 0 asleep, -1 off (not dual-stream) or no
- * answer. */
+/* venc's view of ch1: 1 awake, 0 asleep, -1 off (no ch1), -2 no answer. */
 static int ch1_read(void)
 {
 	uint8_t *body = NULL;
 	size_t len = 0;
-	int st = -1;
+	int st = -2;
 
-	if (venc_get("/api/v1/dual/status", &body, &len) == 200 && body &&
-	    strstr((const char *)body, "\"active\":true"))
-		st = strstr((const char *)body, "\"awake\":false") ? 0 : 1;
+	if (venc_get("/api/v1/dual/status", &body, &len) == 200 && body)
+		st = !strstr((const char *)body, "\"active\":true") ? -1 :
+			strstr((const char *)body, "\"awake\":false") ? 0 : 1;
 	free(body);
 	return st;
 }
@@ -177,8 +179,8 @@ static void ch1_note(const char *state, unsigned *counter, int failed)
 
 static void *ch1_thread(void *arg)
 {
-	uint64_t last_watched = 0, last_check = 0;
-	int known = -2;             /* what venc said last; -2 not asked */
+	uint64_t last_watched = 0, last_check = 0, refused_until = 0;
+	int known = -3;             /* what venc said last; -3 not asked */
 
 	(void)arg;
 	while (g_running) {
@@ -206,29 +208,39 @@ static void *ch1_thread(void *arg)
 			last_watched = now;
 		want = last_watched && now - last_watched < CH1_SLEEP_AFTER_MS;
 		/* Otherwise venc is asked once every CH1_CHECK_MS, also while
-		 * ch1 is off or venc does not answer. */
+		 * ch1 is off or venc does not answer; after a refusal, once
+		 * every CH1_REFUSED_MS. */
+		if (!kicked && now < refused_until)
+			continue;
 		if ((want == known || (known < 0 && !kicked)) &&
 		    now - last_check < CH1_CHECK_MS)
 			continue;
 		last_check = now;
 		known = ch1_read();
 		if (known < 0) {
-			ch1_note("off", NULL, 0);
+			ch1_note(known == -1 ? "off" : "unknown", NULL, 0);
 			continue;
 		}
 		if (known != want) {
 			int ok = venc_get(want ? "/api/v1/dual/set?awake=1" :
 				"/api/v1/dual/set?awake=0", NULL, NULL) == 200;
 
-			if (ok)
+			if (ok) {
 				known = want;
-			ch1_note(known ? "awake" : "asleep",
-				ok ? (want ? &g_stat.ch1_wakes : &g_stat.ch1_sleeps)
-				   : NULL, !ok);
+				ch1_note(known ? "awake" : "asleep", want ?
+					&g_stat.ch1_wakes : &g_stat.ch1_sleeps, 0);
+			} else {
+				known = -3;
+				refused_until = now + CH1_REFUSED_MS;
+				ch1_note("refused", NULL, 1);
+			}
 		} else {
 			ch1_note(known ? "awake" : "asleep", NULL, 0);
 		}
 	}
+	/* Leaving: nobody will watch, so ch1 need not run. */
+	if (known == 1)
+		(void)venc_get("/api/v1/dual/set?awake=0", NULL, NULL);
 	return NULL;
 }
 
@@ -423,7 +435,8 @@ static int parse_venc(const char *url)
 	if (colon) {
 		size_t pn = n - (size_t)(colon + 1 - host);
 
-		if (pn == 0 || pn >= sizeof(g_venc_port))
+		if (pn == 0 || pn >= sizeof(g_venc_port) ||
+		    strspn(colon + 1, "0123456789") < pn)
 			return -1;
 		memcpy(g_venc_port, colon + 1, pn);
 		g_venc_port[pn] = 0;

@@ -135,7 +135,7 @@ function LiveView(box, jpegFps, report) {
   function h265() {
     close();
     const my = gen, v = document.createElement('video'), count = meter();
-    let lastTs = null, first = 0, got = Date.now(), shown = false, pos = -1, moved = Date.now(), nudged = false;
+    let lastTs = null, lastD = 33, first = 0, got = Date.now(), shown = false, pos = -1, moved = Date.now(), nudged = false;
     const leave = reason => { if (my === gen) { why = reason; jpeg(); } };
     v.muted = true; v.autoplay = true; v.playsInline = true; v.className = 'livepic';
     put(v);
@@ -160,7 +160,11 @@ function LiveView(box, jpegFps, report) {
         if (dv.getUint8(9) === 0 && mux) {
           /* A frame lasts as long as the camera took to make it: the
            * player's clock then runs with the camera's, with no gaps. */
-          const d = lastTs === null ? 33 : Math.min(1000, Math.max(1, (ts - lastTs) >>> 0));
+          /* After a gap (a restart, a lost run, the clock's wrap) the
+           * frame gets the last frame's time, not the gap's. */
+          const gap = lastTs === null ? 0 : (ts - lastTs) >>> 0;
+          const d = gap >= 1 && gap <= 200 ? gap : lastD;
+          lastD = d;
           lastTs = ts;
           if (!first) first = Date.now();
           got = Date.now();

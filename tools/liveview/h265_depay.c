@@ -234,6 +234,7 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 		if (ssrc != d->ssrc || (gap >= 0x8000 ?
 		    back > H265_DEPAY_RESTART_GAP : gap > H265_DEPAY_RESTART_GAP)) {
 			h265_depay_reset(d);        /* a new stream */
+			memset(d->sets_len, 0, sizeof(d->sets_len));
 			d->restarts++;
 			gap = 0;
 		} else if (gap >= 0x8000) {
