@@ -3838,18 +3838,48 @@ static int dual_apply_gop(uint32_t gop_frames)
  * bound last (star6e_runtime_start_dual). */
 static int dual_apply_awake(int awake)
 {
-	int ret;
-
-	if (awake == g_dual.awake)
-		return 0;
-	ret = awake ? MI_VENC_StartRecvPic(g_dual.channel)
-		: MI_VENC_StopRecvPic(g_dual.channel);
-	if (ret != 0)
-		return -1;
-	g_dual.awake = awake;
-	return 0;
+	return (awake ? MI_VENC_StartRecvPic(g_dual.channel)
+		: MI_VENC_StopRecvPic(g_dual.channel)) == 0 ? 0 : -1;
 }
 #endif /* HAVE_BACKEND_STAR6E */
+
+#if HAVE_BACKEND_STAR6E
+/* dual/set?awake=0|1, value at v.  Called with g_dual_mutex held;
+ * releases it and answers. */
+static int dual_set_awake(int fd, const char *v)
+{
+	char buf[96];
+	int awake = v[0] - '0';
+	int ret = 0;
+
+	if ((awake != 0 && awake != 1) || (v[1] != '\0' && v[1] != '&')) {
+		pthread_mutex_unlock(&g_dual_mutex);
+		return httpd_send_error(fd, 400, "invalid_value",
+			"awake must be 0 or 1");
+	}
+	/* In dual mode ch1 is the recorder: sleeping it would stop the SD
+	 * file with nothing in the record status saying so. */
+	if (!g_dual.is_stream) {
+		pthread_mutex_unlock(&g_dual_mutex);
+		return httpd_send_error(fd, 409, "not_dual_stream",
+			"awake needs record.mode=dual-stream");
+	}
+	if (awake != g_dual.awake) {
+		ret = dual_apply_awake(awake);
+		if (ret == 0)
+			g_dual.awake = awake;
+	}
+	pthread_mutex_unlock(&g_dual_mutex);
+	if (ret != 0)
+		return httpd_send_error(fd, 500, "apply_failed", awake ?
+			"encoder refused to wake ch1" :
+			"encoder refused to put ch1 to sleep");
+	snprintf(buf, sizeof(buf),
+		"{\"ok\":true,\"data\":{\"field\":\"awake\",\"value\":%s}}",
+		awake ? "true" : "false");
+	return httpd_send_json(fd, 200, buf);
+}
+#endif
 
 static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 {
@@ -3884,32 +3914,8 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 
 	q = req->query;
 
-	if (strncmp(q, "awake=", 6) == 0) {
-		int awake = q[6] - '0';
-		if ((awake != 0 && awake != 1) ||
-		    (q[7] != '\0' && q[7] != '&')) {
-			pthread_mutex_unlock(&g_dual_mutex);
-			return httpd_send_error(fd, 400, "invalid_value",
-				"awake must be 0 or 1");
-		}
-		/* In dual mode ch1 is the recorder: sleeping it would stop
-		 * the SD file with nothing in the record status saying so. */
-		if (!g_dual.is_stream) {
-			pthread_mutex_unlock(&g_dual_mutex);
-			return httpd_send_error(fd, 409, "not_dual_stream",
-				"awake needs record.mode=dual-stream");
-		}
-		ret = dual_apply_awake(awake);
-		pthread_mutex_unlock(&g_dual_mutex);
-		if (ret != 0)
-			return httpd_send_error(fd, 500, "apply_failed",
-				awake ? "MI_VENC_StartRecvPic failed"
-				      : "MI_VENC_StopRecvPic failed");
-		snprintf(buf, sizeof(buf),
-			"{\"ok\":true,\"data\":{\"field\":\"awake\",\"value\":%s}}",
-			awake ? "true" : "false");
-		return httpd_send_json(fd, 200, buf);
-	}
+	if (strncmp(q, "awake=", 6) == 0)
+		return dual_set_awake(fd, q + 6);
 
 	if (strncmp(q, "bitrate=", 8) == 0) {
 		char *end;

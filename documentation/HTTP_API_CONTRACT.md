@@ -1581,7 +1581,7 @@ Live-change secondary VENC channel parameters. Supported parameters:
 |-----------|------|-------------|
 | `bitrate` | uint | Bitrate in kbps, applied immediately via `MI_VENC_SetChnAttr`. No IDR is *requested*; `dual_apply_bitrate()` only updates the channel attribute. Note that on Star6E `MI_VENC_SetChnAttr` emits an IDR of its own (measured 2026-08-23), so a rate change still produces a keyframe — it is simply not one venc asked for and it is not counted in `/api/v1/idr/stats`. For an explicit ch1 resync point use `/api/v1/dual/idr`. |
 | `gop` | double | GOP interval in seconds (converted to frames using ch1 fps) |
-| `awake` | 0 or 1 | From contract 0.49.0, `dual-stream` only. `0` puts ch1 to sleep: it stops taking pictures (`MI_VENC_StopRecvPic`) but keeps its VPE bind, the soft pause the JPEG channel idles in, so it costs no encoder time and sends nothing. `1` wakes it (`MI_VENC_StartRecvPic`), and the SDK emits an IDR on that resume, so a receiver joining ch1 gets a keyframe without asking for one. Repeating the current state is a no-op. Runtime state only: never written to the config, and every pipeline start (boot, SIGHUP rebuild, respawn) brings ch1 back awake, as before 0.49.0. In `dual` mode ch1 is the recorder, so `awake` is refused with `409`. |
+| `awake` | 0 or 1 | From contract 0.49.0, `dual-stream` only. `0` puts ch1 to sleep: it stops taking pictures (`MI_VENC_StopRecvPic`) but keeps its VPE bind, so it costs no encoder time and sends nothing. `1` wakes it (`MI_VENC_StartRecvPic`), and the SDK emits an IDR on that resume, so a receiver joining ch1 gets a keyframe without asking for one. Repeating the current state is a no-op. Runtime state only: never written to the config, and every pipeline start (boot, SIGHUP rebuild, respawn) brings ch1 back awake. In `dual` mode ch1 is the recorder, so `awake` is refused with `409`. |
 
 ```bash
 # Change ch1 bitrate to 10 Mbps
@@ -2008,8 +2008,9 @@ in Notes. As of `contract_version: 0.29.0`:
 ## Change Log (Contract)
 - `0.49.0` (additive; from venc 0.96.32): `GET /api/v1/dual/set?awake=0|1`
   puts the `dual-stream` ch1 to sleep and wakes it (Star6E; Maruko keeps
-  `dual/set` at 501), and `GET /api/v1/dual/status` gains `awake`, and `/dual/idr` answers
-  `409` while ch1 is asleep. Runtime state only; ch1 starts awake as before.
+  `dual/set` at 501). `GET /api/v1/dual/status` gains `awake`;
+  `/dual/idr` answers `409` while ch1 is asleep. Runtime state only; ch1
+  starts awake as before.
 - `0.48.0` (additive, with a narrower counter; from venc 0.96.24):
   new live `outgoing.fecPercent` (5..60, default 25) on every backend: RS
   parity as a percentage of the video, at least one parity datagram per

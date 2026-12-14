@@ -2481,7 +2481,8 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	 *
 	 * The thread checks rec_running at the top of each loop and
 	 * uses non-blocking GetStream (timeout=0) when g_running==0,
-	 * so it exits within one iteration (~1ms). */
+	 * so it exits within one iteration: one frame interval, or its
+	 * 200 ms poll timeout while ch1 is asleep. */
 	if (state->dual && state->dual->rec_started) {
 		state->dual->rec_running = 0;
 		pthread_join(state->dual->rec_thread, NULL);

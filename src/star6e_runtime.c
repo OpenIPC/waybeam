@@ -831,13 +831,12 @@ static void *dual_rec_thread_fn(void *arg)
 		}
 
 		if (venc_fd >= 0) {
-			/* POLL_TIMEOUT_MS = 1000 is large on purpose — it
-			 * caps the rec_running cancellation latency
-			 * without wasting cycles on short periodic wakes.
-			 * Encoder frames arrive every 8-9 ms at 120 fps,
-			 * long before this timeout expires. */
+			/* The timeout caps the rec_running cancellation
+			 * latency: while ch1 sleeps (dual/set?awake=0) no
+			 * frame ever wakes this poll, and the teardown join
+			 * waits it out under the watchdog's budget. */
 			struct pollfd pfd = { .fd = venc_fd, .events = POLLIN };
-			(void)poll(&pfd, 1, 1000);
+			(void)poll(&pfd, 1, 200);
 			/* POLLERR/POLLHUP/POLLNVAL: the SDK closed the fd
 			 * under us (BSP quirk, pipeline reinit, VPE unbind).
 			 * Fall back to the Query+usleep path for the rest
