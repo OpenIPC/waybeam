@@ -165,39 +165,52 @@ static int test_sink_pressure(void)
 	uint64_t now;
 
 	/* Normal: 25 fps, 160 us a send (the 0.4 % measured on .119). */
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	now = 1000000; sp = (PipelineSinkPressure){ now };
 	CHECK("sink pressure normal never cuts",
 		feed_sink(&sp, &now, 25 * 30, 40000, 160) == 0);
 
-	/* No verdict before the window closes, whatever the sink took. */
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
-	CHECK("sink pressure waits for the window",
-		feed_sink(&sp, &now, 74, 40000, 40000) == 0);
-	CHECK("sink pressure verdict at the window's close",
-		feed_sink(&sp, &now, 1, 40000, 40000) == 1);
-	CHECK("sink pressure window reset after a verdict",
-		sp.sink_us == 0 && sp.window_start_us == now);
-	CHECK("sink pressure next clean window does not cut",
-		feed_sink(&sp, &now, 75, 40000, 160) == 0);
+	/* One loaded window does not cut, a second in a row does, at its
+	 * close and not before. */
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure one loaded window does not cut",
+		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
+	CHECK("sink pressure waits for the second window's close",
+		feed_sink(&sp, &now, 74, 40000, 20000) == 0);
+	CHECK("sink pressure second loaded window cuts",
+		feed_sink(&sp, &now, 1, 40000, 20000) == 1);
+	CHECK("sink pressure state reset after a cut",
+		sp.sink_us == 0 && sp.over_windows == 0 &&
+		sp.window_start_us == now);
 
-	/* A quarter is the line: 10000 of every 40000 us is not over it,
-	 * 10100 is. */
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
-	CHECK("sink pressure exactly a quarter does not cut",
-		feed_sink(&sp, &now, 75, 40000, 10000) == 0);
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
-	CHECK("sink pressure over a quarter cuts once a window",
-		feed_sink(&sp, &now, 75 * 4, 40000, 10100) == 4);
+	/* A clean window between two loaded ones: no cut. */
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure loaded windows must be in a row",
+		feed_sink(&sp, &now, 75, 40000, 20000) +
+		feed_sink(&sp, &now, 75, 40000, 160) +
+		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
 
-	/* One SD-card pause of 700 ms in a window: no cut. */
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
-	CHECK("sink pressure single 700 ms stall does not cut",
-		feed_sink(&sp, &now, 1, 700000, 700000) +
-		feed_sink(&sp, &now, 75, 40000, 160) == 0);
+	/* An eighth is the line: 5000 of every 40000 us is not over it,
+	 * 5100 is; a cut starts the count again (two cuts in 4 windows). */
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure exactly an eighth does not cut",
+		feed_sink(&sp, &now, 75 * 4, 40000, 5000) == 0);
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure over an eighth cuts every second window",
+		feed_sink(&sp, &now, 75 * 4, 40000, 5100) == 2);
+
+	/* One stall, however long, loads one window only. */
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure single 1 s stall does not cut",
+		feed_sink(&sp, &now, 1, 1000000, 1000000) +
+		feed_sink(&sp, &now, 75 * 3, 40000, 160) == 0);
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure stall longer than a window does not cut",
+		feed_sink(&sp, &now, 1, 4000000, 4000000) +
+		feed_sink(&sp, &now, 75 * 3, 40000, 160) == 0);
 
 	/* Bursts as measured with a reader at 73 % of ch1's rate: about
 	 * 580 ms blocked in each of two seconds out of three. */
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
+	now = 1000000; sp = (PipelineSinkPressure){ now };
 	{
 		int cuts = 0;
 
@@ -206,15 +219,16 @@ static int test_sink_pressure(void)
 			cuts += feed_sink(&sp, &now, 1, 580000, 580000);
 			cuts += feed_sink(&sp, &now, 46, 40000, 160);
 		}
-		CHECK("sink pressure bursty overload cuts", cuts >= 3);
+		CHECK("sink pressure bursty overload cuts", cuts == 2);
 	}
 
-	/* ch1 asleep 10 s: the first frame after it closes a 10 s window
-	 * with nothing in the sink, so a wake does not cut. */
-	now = 1000000; sp = (PipelineSinkPressure){ now, 0 };
-	CHECK("sink pressure wake after a sleep does not cut",
-		feed_sink(&sp, &now, 10, 40000, 40000) +
-		feed_sink(&sp, &now, 1, 10000000, 160) == 0);
+	/* ch1 idle (asleep): the call site restarts the window, which
+	 * forgets a loaded one. */
+	now = 1000000; sp = (PipelineSinkPressure){ now };
+	feed_sink(&sp, &now, 75, 40000, 20000);
+	now += 5000000; sp = (PipelineSinkPressure){ now };
+	CHECK("sink pressure restart forgets a loaded window",
+		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
 
 	return failures;
 }

@@ -359,11 +359,12 @@ automatically reduces ch1 bitrate (Star6E and Maruko):
 
 - Times each frame's write or send; the encoder drops input frames rather
   than queueing them, so a queue depth does not show it
-- If the write or send held the thread for over a quarter of a 3 s window,
-  reduces bitrate by 10%
+- If the write or send held the thread for over an eighth of two 3 s
+  windows in a row, reduces bitrate by 10%
 - Floor at 25% of original bitrate (minimum 1 Mbps)
 - Bitrate stays reduced for the rest of the session (no recovery)
-- Avoids reacting to transient SD write stalls (single slow write)
+- One stall, however long (a card's pause, a segment's `fdatasync`),
+  loads one window only and does not cut
 
 ## Dual Channel HTTP API
 

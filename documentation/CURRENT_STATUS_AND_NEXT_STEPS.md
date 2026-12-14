@@ -79,7 +79,7 @@
   - Dual mode: stream at 30fps via ch0, record at 120fps via ch1 simultaneously.
   - Dual-stream: two independent RTP outputs at different quality settings.
   - Dedicated recording thread for ch1 — prevents VPE backpressure at 120fps.
-  - Adaptive bitrate: auto-reduces ch1 bitrate (10%/s) if SD card can't keep up.
+  - Adaptive bitrate: auto-reduces ch1 bitrate (10% per 6 s) if SD card can't keep up.
   - HTTP API: `/api/v1/dual/status`, `set?bitrate=N`, `set?gop=N`, `idr`.
   - VPE SCL clock preset safety net in signal handlers for forced exit paths.
   - HW verified: 3 consecutive start/stop cycles, all modes, audio + dual coexistence.

@@ -9,9 +9,11 @@
   on every frame and `leftFrames` 1-2 even with ch1 far behind, because the
   encoder drops input frames rather than queueing them. So it never cut.
   - It now times the sink, the TS write or the RTP send, and cuts a 10 %
-    step when the sink held the thread for over a quarter of a 3 s window
-    (`pipeline_common_sink_pressure()`), down to the floor as before
-    (a quarter of the start rate, at least 1000 kbit/s).
+    step when the sink held the thread for over an eighth of two 3 s
+    windows in a row (`pipeline_common_sink_pressure()`), down to the floor
+    as before (a quarter of the start rate, at least 1000 kbit/s). One
+    stall, however long (a card's pause, a segment's `fdatasync`), loads one
+    window and does not cut; a window restarts when ch1 goes idle (asleep).
   - Measured on .119 (ch1 2000 kbit/s, 25 fps, to `unix://` with
     `allowUnixEncoderStall`, read on the camera at a set rate): with a reader
     at full speed, 0.4 % of the time in the sink and no cut in 30 s; at
