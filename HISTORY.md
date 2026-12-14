@@ -1,5 +1,28 @@
 # History
 
+## [0.96.35] - 2026-12-14
+
+- **`waybeam_liveview`: venc's second channel in a browser** (tools/liveview,
+  started by TipoMan in #191). A program beside venc: it receives ch1
+  (`record.mode=dual-stream`, `record.server=udp://127.0.0.1:5603`), puts the
+  H.265 frames together and serves them to one browser (jMuxer), or venc's
+  JPEG snapshots. The radio stream is never touched. Not built by default:
+  `make liveview SOC_BUILD=...` (compiler only), `make liveview-host`.
+  - ch1 sleeps while nobody watches: the viewer sleeps it at start, wakes it
+    for the first viewer (`/api/v1/dual/set?awake=`) and sleeps it 10 s after
+    the last, checking every 2 s. It never asks for a keyframe: the wake
+    gives one, ch1's 1 s GOP the next.
+  - A new SSRC, or a sequence jump over 1024, is a new stream (venc
+    restarted), taken up at its next keyframe; before, a restart that landed
+    behind the old sequence left the picture black.
+  - A keyframe that overflows the viewer's queue is kept as the new start;
+    one frame limit for the queue and the depacketizer (3 MB); smaller send
+    buffer (64 KB) to keep the picture near live; a send timeout on the
+    snapshot proxy; `--bind`; `/status` reports ch1's state and restarts.
+  - No `unix://` input, no `--takeover`, no keyframe requests (from #191's
+    review). `venc_httpd_start_on()` binds the page to one address;
+    `venc_httpd_start()` is unchanged.
+
 ## [0.96.34] - 2026-12-14
 
 - **Star6E, Maruko: ch1's bitrate reducer works.** It counted a frame as

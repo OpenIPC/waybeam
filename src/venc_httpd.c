@@ -498,6 +498,11 @@ static void *httpd_thread(void *arg)
 
 int venc_httpd_start(uint16_t port)
 {
+	return venc_httpd_start_on(htonl(INADDR_ANY), port);
+}
+
+int venc_httpd_start_on(uint32_t bind_addr, uint16_t port)
+{
 	if (g_running) {
 		fprintf(stderr, "[httpd] already running\n");
 		return -1;
@@ -515,7 +520,7 @@ int venc_httpd_start(uint16_t port)
 	struct sockaddr_in addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_ANY);
+	addr.sin_addr.s_addr = bind_addr;
 	addr.sin_port = htons(port);
 
 	if (bind(g_listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {

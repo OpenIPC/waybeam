@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.34","backend":"star6e","contract_version":"0.50.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.35","backend":"star6e","contract_version":"0.50.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1764,6 +1764,68 @@ compatibility.
 The top telemetry bar shows version, backend type, live FPS
 (auto-refreshes every 2 s), recording status indicator, and an Export
 Config button to download the full configuration as JSON.
+
+## Live View in a Browser (`waybeam_liveview`)
+
+A small program of its own, beside venc, for watching the picture on a
+bench: it receives venc's second channel (ch1), puts the H.265 frames
+together again and shows them in a browser. The stream that goes over the
+radio is never touched, and ch1 sleeps while nobody watches. Video only:
+audio is not played. One viewer at a time; a new one takes the stream from
+the old.
+
+```sh
+make liveview SOC_BUILD=star6e    # out/star6e/waybeam_liveview, for a camera (compiler only, no SDK)
+make liveview-host                # out/host/waybeam_liveview, for a PC
+```
+
+On the camera, give venc a ch1 for it (`record.mode` `dual-stream`, Star6E
+and CV610; one restart each, and `/api/v1/set` saves them), then start the
+viewer:
+
+```sh
+for kv in record.mode=dual-stream record.server=udp://127.0.0.1:5603 \
+          record.fps=25 record.bitrate=4000 record.gopSize=1; do
+    curl "http://<camera>/api/v1/set?$kv"; sleep 5
+done
+waybeam_liveview &
+```
+
+and open `http://<camera>:8081/`. `record.fps` must divide the sensor's
+rate (25 or 50 on a 100 fps mode, 30 on 60, 90 or 120). `dual-stream`
+excludes SD recording and stabilization. To undo:
+`curl "http://<camera>/api/v1/set?record.mode=mirror"`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--in URI` | `udp://127.0.0.1:5603` | Where venc sends ch1 (`record.server`) |
+| `--venc URL` | `http://127.0.0.1:80` | venc's HTTP API, to wake and sleep ch1 and for snapshots; `none` to leave ch1 alone |
+| `--port N` | `8081` | The port of the page |
+| `--bind ADDR` | all | The address of the page |
+
+- **ch1 sleeps while nobody watches.** The viewer puts it to sleep at start,
+  wakes it for the first viewer (`/api/v1/dual/set?awake=1`) and puts it to
+  sleep 10 s after the last. It checks every 2 s, since a venc restart
+  brings ch1 back awake. A viewer that was killed leaves ch1 awake: it costs
+  encoder time, nothing else.
+- **Keyframes:** waking ch1 starts it on one, and ch1's GOP
+  (`record.gopSize=1`, a second) gives the next. The viewer never asks venc
+  for one. A lost packet, a viewer that fell behind, or a venc restart (a
+  new SSRC or sequence number) waits for the next keyframe.
+- **H.265** (`/`): fed to the browser's own decoder by
+  [jMuxer](https://github.com/samirkumardas/jmuxer) (MIT, built in), about
+  a quarter of a second behind. Where the browser cannot decode H.265 the
+  page changes to JPEG by itself and says why. A hidden tab stops pulling.
+- **JPEG** (`/?mode=jpeg`, `&fps=N`): venc's `/api/v1/snapshot.jpg`,
+  fetched again and again through the viewer; ch1 stays asleep.
+- **No access control:** anyone who reaches the page can watch, and take
+  the viewer slot. Use `--bind 127.0.0.1` with an SSH tunnel where that
+  matters.
+- `GET /status` gives the counters: packets, lost, frames, `restarts` (new
+  streams), `ch1` (`awake`, `asleep`, `off`, `recording` in `record.mode=dual`), wakes and sleeps, the viewer's
+  rate.
+
+Started by TipoMan in OpenIPC/waybeam#191.
 
 ## Inspiration & Credits
 
