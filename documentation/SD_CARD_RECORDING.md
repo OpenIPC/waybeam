@@ -353,11 +353,13 @@ Key properties:
 
 ### Adaptive Bitrate
 
-If the SD card can't keep up with the configured recording bitrate, the
-recording thread automatically reduces ch1 bitrate:
+If the consumer can't keep up with ch1 (the SD card, or in dual-stream a
+`unix://` reader with `outgoing.allowUnixEncoderStall`), the thread
+automatically reduces ch1 bitrate (Star6E and Maruko):
 
-- After each frame write, peeks at queue depth to detect backpressure
-- If >80% of frames have another queued for 3 consecutive seconds,
+- Times each frame's write or send; the encoder drops input frames rather
+  than queueing them, so a queue depth does not show it
+- If the write or send held the thread for over a quarter of a 3 s window,
   reduces bitrate by 10%
 - Floor at 25% of original bitrate (minimum 1 Mbps)
 - Bitrate stays reduced for the rest of the session (no recovery)
