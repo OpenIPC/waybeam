@@ -796,12 +796,18 @@ static void *dual_rec_thread_fn(void *arg)
 				usleep(1000);
 				continue;
 			}
-			if (!(pfd.revents & POLLIN))
-				continue;  /* timeout / spurious wake */
+			if (!(pfd.revents & POLLIN)) {
+				/* A timeout: the queue ran empty (and does
+				 * all along while ch1 sleeps), so no pressure
+				 * streak survives it into the next frames. */
+				pressure_seconds = 0;
+				continue;
+			}
 		}
 
 		ret = MI_VENC_Query(d->channel, &stat);
 		if (ret != 0 || stat.curPacks == 0) {
+			pressure_seconds = 0;  /* empty: as a poll timeout */
 			/* Always sleep before retry: even with venc_fd >= 0,
 			 * a spurious POLLIN that's not matched by an actual
 			 * Query packet (rare BSP edge case) would otherwise
