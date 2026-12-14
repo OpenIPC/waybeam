@@ -3883,7 +3883,7 @@ static int dual_apply_awake(int awake)
 }
 #endif /* HAVE_BACKEND_STAR6E / HAVE_BACKEND_CV610 */
 
-#if HAVE_BACKEND_STAR6E || HAVE_BACKEND_CV610
+#if HAVE_BACKEND_STAR6E
 int venc_api_dual_reduce_bitrate(uint32_t min_kbps, uint32_t *from,
 	uint32_t *to)
 {
@@ -3904,7 +3904,9 @@ int venc_api_dual_reduce_bitrate(uint32_t min_kbps, uint32_t *from,
 	pthread_mutex_unlock(&g_dual_mutex);
 	return ret;
 }
+#endif /* HAVE_BACKEND_STAR6E */
 
+#if HAVE_BACKEND_STAR6E || HAVE_BACKEND_CV610
 /* dual/set?awake=0|1, value at v.  Called with g_dual_mutex held;
  * releases it and answers. */
 static int dual_set_awake(int fd, const char *v)
@@ -3940,7 +3942,7 @@ static int dual_set_awake(int fd, const char *v)
 		awake ? "true" : "false");
 	return httpd_send_json(fd, 200, buf);
 }
-#endif
+#endif /* HAVE_BACKEND_STAR6E || HAVE_BACKEND_CV610 */
 
 static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 {

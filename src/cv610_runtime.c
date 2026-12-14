@@ -2468,6 +2468,7 @@ static void cv610_start_dual(Cv610RunnerContext *ctx, const ot_mpp_chn *source)
 			rec->fps : ctx->pipeline.fps,
 		.bitrate_kbps = rec->bitrate ? rec->bitrate : 8000,
 		.max_payload = ctx->config.outgoing.max_payload_size,
+		.connected = ctx->config.outgoing.connected_udp,
 		.server = rec->server,
 	};
 

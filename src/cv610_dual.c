@@ -156,7 +156,7 @@ static void *dual_thread(void *arg)
 	return NULL;
 }
 
-static int dual_open_socket(const char *server)
+static int dual_open_socket(const char *server, int connected)
 {
 	VencOutputUri uri;
 	VencOutputUriType transport;
@@ -167,9 +167,10 @@ static int dual_open_socket(const char *server)
 			"udp://host:port (got \"%s\")\n", server ? server : "");
 		return -1;
 	}
-	/* Connected: ch1's destination never changes while it runs. */
+	/* outgoing.connectedUdp, as the main stream; a failed connect() falls
+	 * back to sendto (g_d.connected stays 0). */
 	return output_socket_configure(&g_d.sock, &g_d.dst, &g_d.dst_len,
-		&transport, &uri, 1, 0, &g_d.connected);
+		&transport, &uri, connected, 0, &g_d.connected);
 }
 
 static int dual_create(const Cv610DualConfig *cfg)
@@ -228,7 +229,7 @@ int cv610_dual_start(const void *src_chn_opaque, const Cv610DualConfig *cfg)
 		return -1;
 	g_d.src = *(const ot_mpp_chn *)src_chn_opaque;
 	cv610_dual_set_max_payload(cfg->max_payload);
-	if (dual_open_socket(cfg->server) != 0 || dual_create(cfg) != 0) {
+	if (dual_open_socket(cfg->server, cfg->connected) != 0 || dual_create(cfg) != 0) {
 		cv610_dual_stop();
 		return -1;
 	}

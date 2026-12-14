@@ -16,6 +16,7 @@ typedef struct {
 	uint32_t bitrate_kbps;
 	uint32_t gop_frames;
 	uint16_t max_payload;
+	int connected;           /* outgoing.connectedUdp, as the main stream */
 	const char *server;
 } Cv610DualConfig;
 
