@@ -2,30 +2,20 @@
 
 ## [0.96.34] - 2026-12-14
 
-- **Star6E, Maruko: ch1's bitrate reducer works.** It cut ch1's bitrate
-  when 80 % of a second's frames found `MI_VENC_Query`'s `curPacks` at 2 or
-  more, read as "another frame waiting". `curPacks` counts the current
-  frame's packs, and a frame is one pack: measured on .119, `curPacks` was 1
-  on every frame and `leftFrames` 1-2 even with ch1 far behind, because the
-  encoder drops input frames rather than queueing them. So it never cut.
-  - It now times the sink, the TS write or the RTP send, and cuts a 10 %
-    step when the sink held the thread for over an eighth of two 3 s
-    windows in a row (`pipeline_common_sink_pressure()`), down to the floor
-    as before (a quarter of the start rate, at least 1000 kbit/s). One
-    stall, however long (a card's pause, a segment's `fdatasync`), loads one
-    window and does not cut; a window restarts when ch1 goes idle (asleep).
-  - Measured on .119 (ch1 2000 kbit/s, 25 fps, to `unix://` with
-    `allowUnixEncoderStall`, read on the camera at a set rate): with a reader
-    at full speed, 0.4 % of the time in the sink and no cut in 30 s; at
-    1500 kbit/s it cut 2000 → 1800 → 1620 → 1458 and held; at 600 kbit/s it
-    stepped to the 1000 floor and held, 6-7 s a step. The main stream ran
-    49.99 fps with no gaps throughout. Before the fix, 90 s with readers at
-    1500 and 600 kbit/s cut nothing.
-  - SD (`record.mode=dual`), ch1 20000 kbit/s at 100 fps, segments of 20 s:
-    97 s, 5 segments, 0 dropped frames, no cut; main stream 50.0 fps.
-  - A ch1 at 5 fps or less is never cut on Star6E (its idle poll, 200 ms,
-    restarts the window).
-  - Maruko gets the same rule; built, not run on hardware.
+- **Star6E, Maruko: ch1's bitrate reducer works.** It counted a frame as
+  behind when `MI_VENC_Query`'s `curPacks` was 2 or more; a SigmaStar frame
+  is one pack, so it never cut. The encoder drops input frames rather than
+  queueing them, so `leftFrames` stays 1-2 too (measured on .119).
+  - It now times ch1's sink (the TS write or the RTP send) and cuts a 10 %
+    step when that held the thread for over an eighth of two 3 s windows in
+    a row, down to the floor as before (`pipeline_common_sink_pressure()`).
+    One stall, however long, loads one window and does not cut. `udp://`
+    never blocks; a `unix://` send blocks with `allowUnixEncoderStall`, and
+    without it up to 4 ms a frame (enough to cut above about 31 fps).
+  - .119, ch1 2000 kbit/s 25 fps to `unix://` with stall mode: a reader at
+    1500 kbit/s cut it to 1458, at 600 to the 1000 floor; none at full
+    speed, nor to an SD card at 20 Mbit/s with 20 s segments. Main stream
+    50 fps, no gaps. Maruko: built, not run on hardware.
 
 ## [0.96.33] - 2026-12-14
 

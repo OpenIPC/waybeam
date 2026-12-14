@@ -354,8 +354,9 @@ Key properties:
 ### Adaptive Bitrate
 
 If the consumer can't keep up with ch1 (the SD card, or in dual-stream a
-`unix://` reader with `outgoing.allowUnixEncoderStall`), the thread
-automatically reduces ch1 bitrate (Star6E and Maruko):
+`unix://` reader: with `outgoing.allowUnixEncoderStall`, or above about
+31 fps without it), the thread automatically reduces ch1 bitrate (Star6E and
+Maruko; `udp://` never blocks, so it is never cut):
 
 - Times each frame's write or send; the encoder drops input frames rather
   than queueing them, so a queue depth does not show it

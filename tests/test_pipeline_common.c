@@ -222,13 +222,14 @@ static int test_sink_pressure(void)
 		CHECK("sink pressure bursty overload cuts", cuts == 2);
 	}
 
-	/* ch1 idle (asleep): the call site restarts the window, which
-	 * forgets a loaded one. */
+	/* ch1 asleep 10 s after a loaded window: the frame after the sleep
+	 * closes a 10 s window with nothing in the sink, so a wake does not
+	 * cut. */
 	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
-	feed_sink(&sp, &now, 75, 40000, 20000);
-	now += 5000000; sp = (PipelineSinkPressure){ .window_start_us = now };
-	CHECK("sink pressure restart forgets a loaded window",
-		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
+	CHECK("sink pressure wake after a sleep does not cut",
+		feed_sink(&sp, &now, 75, 40000, 20000) +
+		feed_sink(&sp, &now, 1, 10000000, 160) +
+		feed_sink(&sp, &now, 75, 40000, 160) == 0);
 
 	return failures;
 }

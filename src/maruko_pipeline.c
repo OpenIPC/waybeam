@@ -2984,7 +2984,7 @@ static void *maruko_dual_stream_thread(void *arg)
 	uint32_t min_kbps = d->bitrate / 4;
 	PipelineSinkPressure pressure = {
 		.window_start_us = wb_monotonic_us() };
-	uint64_t sink_start_us = 0, sink_us;
+	uint64_t sink_start_us, sink_end_us;
 
 	if (min_kbps < 1000)
 		min_kbps = 1000;
@@ -3008,13 +3008,8 @@ static void *maruko_dual_stream_thread(void *arg)
 				usleep(1000);
 				continue;
 			}
-			if (!(pfd.revents & POLLIN)) {
-				/* Idle (ch1 asleep): no pressure from
-				 * before it reaches the next frames. */
-				pressure = (PipelineSinkPressure){
-					.window_start_us = wb_monotonic_us() };
+			if (!(pfd.revents & POLLIN))
 				continue;
-			}
 		}
 
 		ret = maruko_mi_venc_query(ctx->venc_device, d->channel, &stat);
@@ -3069,12 +3064,12 @@ static void *maruko_dual_stream_thread(void *arg)
 			}
 		}
 
-		sink_us = wb_monotonic_us() - sink_start_us;
+		sink_end_us = wb_monotonic_us();
 		(void)maruko_mi_venc_release_stream(ctx->venc_device,
 			d->channel, &stream);
 
-		if (pipeline_common_sink_pressure(&pressure, sink_us,
-		    wb_monotonic_us()))
+		if (pipeline_common_sink_pressure(&pressure,
+		    sink_end_us - sink_start_us, sink_end_us))
 			dual_reduce_bitrate(ctx->venc_device, d->channel,
 				&current_kbps, min_kbps);
 	}
