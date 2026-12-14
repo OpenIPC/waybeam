@@ -51,6 +51,7 @@ static struct {
 	int want_video;         /* atomic: read by the receiving thread */
 
 	unsigned viewers;
+	int cv_monotonic;       /* cv set to time out on CLOCK_MONOTONIC */
 	uint64_t sent_frames, sent_bytes, dropped;
 	uint64_t win_ms, win_frames, win_bytes;
 	double rate_fps, rate_kbps;
@@ -108,7 +109,7 @@ static unsigned live_take_queue(uint8_t **out)
 	return n;
 }
 
-static void live_free_all(uint8_t **p, unsigned n)
+static void live_free_all(uint8_t *const *p, unsigned n)
 {
 	while (n > 0)
 		free(p[--n]);
@@ -157,14 +158,18 @@ static void live_put_header(uint8_t *h, size_t len, uint32_t ts_ms,
 	h[11] = 0;
 }
 
-static void live_serve(int fd, unsigned gen)
+/* nth: this viewer's number (/status "viewers"), sent as X-Viewer so the
+ * page can tell, when the stream ends, whether another viewer took it. */
+static void live_serve(int fd, unsigned gen, unsigned nth)
 {
-	static const char head[] =
+	char head[160];
+	int head_len = snprintf(head, sizeof(head),
 		"HTTP/1.0 200 OK\r\n"
 		"Content-Type: application/octet-stream\r\n"
 		"Cache-Control: no-store\r\n"
+		"X-Viewer: %u\r\n"
 		"Connection: close\r\n"
-		"\r\n";
+		"\r\n", nth);
 	uint8_t hdr[LIVE_STREAM_HEADER_LEN];
 	uint8_t *old[LIVE_Q_FRAMES];
 	unsigned n_old;
@@ -176,7 +181,7 @@ static void live_serve(int fd, unsigned gen)
 	pthread_mutex_unlock(&g.mu);
 	live_free_all(old, n_old);
 
-	if (live_send(fd, head, sizeof(head) - 1, 0) != 0)
+	if (live_send(fd, head, (size_t)head_len, 0) != 0)
 		goto out;
 
 	for (;;) {
@@ -190,7 +195,7 @@ static void live_serve(int fd, unsigned gen)
 			/* Woken by a frame, a new viewer or the stop.  Each
 			 * quiet second: has the viewer left?  Without frames
 			 * no send would tell, and ch1 would stay awake. */
-			clock_gettime(CLOCK_REALTIME, &until);
+			clock_gettime(CLOCK_MONOTONIC, &until);
 			until.tv_sec += 1;
 			if (pthread_cond_timedwait(&g.cv, &g.mu, &until) ==
 			    ETIMEDOUT) {
@@ -240,7 +245,7 @@ static void *live_thread(void *arg)
 	(void)arg;
 	pthread_mutex_lock(&g.mu);
 	for (;;) {
-		unsigned gen;
+		unsigned gen, nth;
 		int fd;
 
 		while (g.next_fd < 0 && !g.stop)
@@ -250,7 +255,7 @@ static void *live_thread(void *arg)
 		fd = g.cur_fd = g.next_fd;
 		g.next_fd = -1;
 		gen = g.gen;
-		g.viewers++;
+		nth = ++g.viewers;
 		g.win_ms = live_now_ms();
 		g.win_frames = 0;
 		g.win_bytes = 0;
@@ -258,7 +263,7 @@ static void *live_thread(void *arg)
 		g.rate_kbps = 0.0;
 		pthread_mutex_unlock(&g.mu);
 
-		live_serve(fd, gen);
+		live_serve(fd, gen, nth);
 
 		pthread_mutex_lock(&g.mu);
 		close(fd);
@@ -276,6 +281,18 @@ int live_stream_start(void)
 	if (g.started) {
 		pthread_mutex_unlock(&g.mu);
 		return 0;
+	}
+	if (!g.cv_monotonic) {
+		/* Waits time out on the monotonic clock: a camera without an
+		 * RTC steps its wall clock at the first NTP sync. */
+		pthread_condattr_t a;
+
+		pthread_condattr_init(&a);
+		pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+		pthread_cond_destroy(&g.cv);
+		pthread_cond_init(&g.cv, &a);
+		pthread_condattr_destroy(&a);
+		g.cv_monotonic = 1;
 	}
 	g.stop = 0;
 	rc = pthread_create(&g.thread, NULL, live_thread, NULL);

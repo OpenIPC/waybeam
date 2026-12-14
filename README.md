@@ -1822,7 +1822,7 @@ excludes SD recording and stabilization. To undo:
   the viewer slot. Use `--bind 127.0.0.1` with an SSH tunnel where that
   matters.
 - `GET /status` gives the counters: packets, lost, frames, `restarts` (new
-  streams), `ch1` (`awake`, `asleep`, `off`), wakes and sleeps, the viewer's
+  streams), `ch1` (`awake`, `asleep`, `off`, `recording` in `record.mode=dual`), wakes and sleeps, the viewer's
   rate.
 
 Started by TipoMan in OpenIPC/waybeam#191.

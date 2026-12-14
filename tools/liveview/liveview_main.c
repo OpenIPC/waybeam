@@ -56,7 +56,7 @@ static char g_venc_port[8] = "80";
 static pthread_mutex_t g_stat_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
 	uint64_t packets, lost, other, frames, spoiled, restarts;
-	const char *ch1;            /* "awake", "asleep", "off", "refused", "unknown" */
+	const char *ch1;    /* "awake", "asleep", "off", "recording", "refused", "unknown" */
 	unsigned ch1_wakes, ch1_sleeps, ch1_failed;
 } g_stat = { .ch1 = "unknown" };
 
@@ -181,6 +181,7 @@ static void *ch1_thread(void *arg)
 {
 	uint64_t last_watched = 0, last_check = 0, refused_until = 0;
 	int known = -3;             /* what venc said last; -3 not asked */
+	int recorder = 0;           /* venc said 409: ch1 records (mode "dual") */
 
 	(void)arg;
 	while (g_running) {
@@ -191,7 +192,7 @@ static void *ch1_thread(void *arg)
 		if (!g_ch1_kick) {
 			struct timespec until;
 
-			clock_gettime(CLOCK_REALTIME, &until);
+			clock_gettime(CLOCK_MONOTONIC, &until);
 			until.tv_nsec += 500000000L;
 			if (until.tv_nsec >= 1000000000L) {
 				until.tv_sec++;
@@ -209,8 +210,9 @@ static void *ch1_thread(void *arg)
 		want = last_watched && now - last_watched < CH1_SLEEP_AFTER_MS;
 		/* Otherwise venc is asked once every CH1_CHECK_MS, also while
 		 * ch1 is off or venc does not answer; after a refusal, once
-		 * every CH1_REFUSED_MS. */
-		if (!kicked && now < refused_until)
+		 * every CH1_REFUSED_MS, viewers or not (a page that gets
+		 * nothing reconnects every few seconds). */
+		if (now < refused_until)
 			continue;
 		if ((want == known || (known < 0 && !kicked)) &&
 		    now - last_check < CH1_CHECK_MS)
@@ -220,6 +222,8 @@ static void *ch1_thread(void *arg)
 		if (!g_running)
 			break;
 		if (known < 0) {
+			if (known == -1)
+				recorder = 0;
 			ch1_note(known == -1 ? "off" : "unknown", NULL, 0);
 			continue;
 		}
@@ -229,18 +233,24 @@ static void *ch1_thread(void *arg)
 
 			if (st == 200) {
 				known = want;
+				recorder = 0;
+				refused_until = 0;
 				ch1_note(known ? "awake" : "asleep", want ?
 					&g_stat.ch1_wakes : &g_stat.ch1_sleeps, 0);
 			} else if (st == 409 || st == 501) {
+				/* 409: ch1 is the recorder (mode "dual") and sends
+				 * nothing here; 501: venc cannot sleep it. */
 				known = -3;     /* venc will not: ask again later */
+				recorder = st == 409;
 				refused_until = now + CH1_REFUSED_MS;
-				ch1_note("refused", NULL, 1);
+				ch1_note(recorder ? "recording" : "refused", NULL, 1);
 			} else {
 				known = -3;     /* no answer or a failure: ask again */
 				ch1_note("unknown", NULL, 1);
 			}
 		} else {
-			ch1_note(known ? "awake" : "asleep", NULL, 0);
+			ch1_note(recorder ? "recording" : known ? "awake" :
+				"asleep", NULL, 0);
 		}
 	}
 	/* Leaving: nobody will watch, so ch1 need not run.  Asked unless it
@@ -442,7 +452,7 @@ static int parse_venc(const char *url)
 	if (colon) {
 		size_t pn = n - (size_t)(colon + 1 - host);
 
-		if (pn == 0 || pn >= sizeof(g_venc_port) ||
+		if (pn == 0 || pn >= sizeof(g_venc_port) || colon[1] == '0' ||
 		    strspn(colon + 1, "0123456789") < pn)
 			return -1;
 		memcpy(g_venc_port, colon + 1, pn);
@@ -500,6 +510,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	if (g_venc_host[0]) {
+		pthread_condattr_t a;
+
+		/* Timeouts on the monotonic clock: a camera without an RTC
+		 * steps its wall clock at the first NTP sync. */
+		pthread_condattr_init(&a);
+		pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+		pthread_cond_destroy(&g_ch1_cv);
+		pthread_cond_init(&g_ch1_cv, &a);
+		pthread_condattr_destroy(&a);
 		if (pthread_create(&ch1, NULL, ch1_thread, NULL) != 0) {
 			fprintf(stderr, "[liveview] cannot start a thread\n");
 			return 1;

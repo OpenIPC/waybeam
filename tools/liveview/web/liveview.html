@@ -81,10 +81,10 @@ function LiveView(box, jpegFps, report) {
    * ends, unless another viewer took it: the server counts every viewer it
    * takes, so one more than when this stream began is someone else. */
   function pull(url, my, eat, redo) {
-    let buf = new Uint8Array(0), any = false;
+    let buf = new Uint8Array(0);
     const again = state => { if (my === gen) { tell({ state: state, fps: 0, kbps: 0 }); retry(redo); } };
     const lost = state => {
-      if (!any) return again(state);
+      if (mine < 0) return again(state);   /* never got in */
       status().then(d => {
         if (my !== gen) return;
         if (mine >= 0 && d.viewer && d.viewers > mine) { close(); return tell({ state: 'taken', fps: 0, kbps: 0 }); }
@@ -95,18 +95,19 @@ function LiveView(box, jpegFps, report) {
     ctl = new AbortController();
     fetch(url, { signal: ctl.signal, cache: 'no-store' }).then(r => {
       if (!r.ok || !r.body) throw new Error('refused');
+      mine = +(r.headers.get('X-Viewer') || -1);
       const rd = r.body.getReader();
-      const next = () => rd.read().then(({ done, value }) => {
-        if (my !== gen) return rd.cancel().catch(() => {});
-        if (done) throw new Error('ended');
-        if (!any) status().then(d => { if (my === gen) mine = d.viewers; }, () => {});
-        any = true;
-        buf = buf.length ? join(buf, value) : value;
-        const used = eat(buf);
-        if (used) buf = buf.subarray(used);
-        return next();
-      });
-      return next();
+      /* A loop, not a chain of promises that grows with every read. */
+      return (async () => {
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (my !== gen) return rd.cancel().catch(() => {});
+          if (done) throw new Error('ended');
+          buf = buf.length ? join(buf, value) : value;
+          const used = eat(buf);
+          if (used) buf = buf.subarray(used);
+        }
+      })();
     }).catch(() => { if (my === gen) lost('waiting'); });
   }
 
@@ -213,7 +214,9 @@ function LiveView(box, jpegFps, report) {
         /* With no second channel at all, snapshots are all there is. */
         const anew = () => { if (my === gen) { tell({ state: 'waiting', fps: 0, kbps: 0 }); h265(); } };
         asking = true;
-        status().then(d => d.ch1 === 'off' ? leave('venc sends no second channel (record.mode is not dual-stream)') : anew(), anew);
+        status().then(d => d.ch1 === 'off' || d.ch1 === 'recording' ?
+          leave(d.ch1 === 'off' ? 'venc sends no second channel (record.mode is not dual-stream)'
+                                : 'the second channel records to the card here (record.mode dual)') : anew(), anew);
       }
     }, 250);
   }

@@ -164,6 +164,8 @@ static void depay_payload(H265Depay *d, const uint8_t *p, size_t len)
 			return;
 		}
 		if (p[2] & 0x80) {          /* first piece */
+			if (d->fu_open)
+				d->broken = 1;  /* the one before never ended */
 			hdr[0] = (uint8_t)((p[0] & 0x81) | ((p[2] & 0x3f) << 1));
 			hdr[1] = p[1];
 			depay_nal(d, hdr, p + 3, len - 3, 0);

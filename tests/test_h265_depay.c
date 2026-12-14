@@ -280,6 +280,18 @@ int test_h265_depay(void)
 			got.frames == 20 && got.last_key);
 		CHECK("but not kept for a later one", d.sets_len[1] == 0);
 	}
+	{
+		/* A second first piece while one NAL is still open. */
+		static const uint8_t fs[] = { 0x62, 0x01, 0x80 | 1, 0xD0 };
+		static const uint8_t fe[] = { 0x62, 0x01, 0x40 | 1, 0xD1 };
+		unsigned long spoiled = d.spoiled;
+
+		rtp(&d, PT, seq++, 315000, 0, fs, sizeof(fs));
+		rtp(&d, PT, seq++, 315000, 0, fs, sizeof(fs));
+		rtp(&d, PT, seq++, 315000, 1, fe, sizeof(fe));
+		CHECK("a piece that starts again inside an open NAL spoils the frame",
+			got.frames == 20 && d.spoiled == spoiled + 1);
+	}
 	h265_depay_free(&d);
 
 	{
