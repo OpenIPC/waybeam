@@ -4232,6 +4232,13 @@ static int handle_dual_idr(int fd, const HttpRequest *req, void *ctx)
 		return httpd_send_error(fd, 404, "not_active",
 			"Dual VENC channel is not active");
 	}
+	/* The SDK refuses an IDR on a stopped channel; say why instead of
+	 * a bare 500.  Waking ch1 emits one anyway. */
+	if (!g_dual.awake) {
+		pthread_mutex_unlock(&g_dual_mutex);
+		return httpd_send_error(fd, 409, "asleep",
+			"ch1 is asleep; dual/set?awake=1 wakes it with an IDR");
+	}
 	ch = g_dual.channel;
 	pthread_mutex_unlock(&g_dual_mutex);
 

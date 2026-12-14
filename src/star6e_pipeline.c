@@ -2280,7 +2280,8 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 			"set outgoing.server over the API to recover\n");
 	}
 
-	star6e_video_init(&state->video, vcfg, pconf->sensor_framerate);
+	star6e_video_init(&state->video, vcfg, pconf->sensor_framerate,
+		vcfg->outgoing.sidecar_port);
 
 	/* Resolve isp.sensorBin: configured path takes precedence; if empty
 	 * or unreadable, fall back to /etc/sensors/<sensor>.bin keyed off

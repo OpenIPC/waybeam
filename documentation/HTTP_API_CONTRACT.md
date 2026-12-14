@@ -1630,6 +1630,9 @@ Response `200`:
 
 Error `404` — dual VENC not active.
 
+Error `409` — ch1 is asleep (`asleep`, from contract 0.49.0). The SDK
+refuses an IDR on a stopped channel; `dual/set?awake=1` wakes ch1 with one.
+
 ### `GET /api/v1/idr/stats`
 
 Return per-channel IDR-rate-limit counters.  The encoder enforces a minimum
@@ -1985,7 +1988,7 @@ in Notes. As of `contract_version: 0.29.0`:
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
 | `/api/v1/audio/play`, `/stop`, `/playback` | **404** | **404** | **CV610-only from 0.96.18**, and only with `audio.speaker=true`. Speaker playback of WAV and Ogg Opus clips, tones and an RTP Opus stream. |
-| `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,channel,bitrate,fps,gop` when on).  `/dual/idr` returns 200 when active, 404 when not. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
+| `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,awake,channel,bitrate,fps,gop` when on; `awake` from contract 0.49.0).  `/dual/idr` returns 200 when active, 404 when not, 409 while ch1 is asleep. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
 | `/api/v1/dual/set` | yes | **501** | Star6E-only: the underlying `MI_VENC_*ChnAttr` write path binds to `i6_venc_chn`, but Maruko's venc library expects `i6c_venc_chn` (different layout). Maruko returns 501 until the call path is ported. |
 | `/api/v1/iq` and `/api/v1/iq/set` | full (≈45 params) | full (parity in `maruko_iq.c`) | Star6E/Maruko share one IQ table schema. **CV610 also serves these from 0.18.4, in a DIFFERENT shape** — see "CV610 IQ response shape" below. `/api/v1/iq/import` stays Star6E/Maruko-only and 501s on CV610 (advertised as `routes.iq_import:false`). |
 | `/api/v1/iq/export_bin` | **501** | **501** | **CV610-only from 0.81.0** (advertised as `routes.iq_export_bin`). Serializes the live ISP to a PQTools `.bin` through the vendor `libbin.so`, at the fixed path `/tmp/isp_export.bin`. The SigmaStar backends round-trip IQ as JSON instead, so they register no `export_isp_bin` callback. |
@@ -2005,8 +2008,8 @@ in Notes. As of `contract_version: 0.29.0`:
 ## Change Log (Contract)
 - `0.49.0` (additive; from venc 0.96.32): `GET /api/v1/dual/set?awake=0|1`
   puts the `dual-stream` ch1 to sleep and wakes it (Star6E; Maruko keeps
-  `dual/set` at 501), and `GET /api/v1/dual/status` gains `awake`. Runtime
-  state only; ch1 starts awake as before.
+  `dual/set` at 501), and `GET /api/v1/dual/status` gains `awake`, and `/dual/idr` answers
+  `409` while ch1 is asleep. Runtime state only; ch1 starts awake as before.
 - `0.48.0` (additive, with a narrower counter; from venc 0.96.24):
   new live `outgoing.fecPercent` (5..60, default 25) on every backend: RS
   parity as a percentage of the video, at least one parity datagram per

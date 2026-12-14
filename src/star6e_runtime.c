@@ -1162,8 +1162,13 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 					vcfg->outgoing.allow_unix_encoder_stall ? 1 : 0;
 				if (star6e_output_init(&ps->dual->output,
 				    &ds_setup) == 0) {
+					/* No sidecar for ch1: a second socket
+					 * on outgoing.sidecarPort (SO_REUSEADDR)
+					 * is bound last, so Linux hands it
+					 * every SUBSCRIBE and the main stream's
+					 * consumers got ch1's frames. */
 					star6e_video_init(&ps->dual->video, vcfg,
-						ps->dual->fps);
+						ps->dual->fps, 0);
 					printf("> Dual-stream: ch1 → %s\n",
 						ps->dual->server);
 				}
