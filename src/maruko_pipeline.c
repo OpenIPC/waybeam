@@ -2936,8 +2936,8 @@ static int dual_reduce_bitrate(MI_VENC_DEV venc_dev, MI_VENC_CHN chn,
 	new_kbps = *current_kbps * 9 / 10;
 	if (new_kbps < min_kbps)
 		new_kbps = min_kbps;
-	if (new_kbps == *current_kbps)
-		return 0;
+	if (new_kbps >= *current_kbps)
+		return 0;  /* at the floor already: a cut never raises it */
 
 	bits = new_kbps * 1024;
 	switch (attr.rate.mode) {

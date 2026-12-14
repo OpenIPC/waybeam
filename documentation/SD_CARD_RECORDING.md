@@ -86,7 +86,7 @@ Status response:
 | `format` | string | `"ts"` | `"ts"` (MPEG-TS with audio) or `"hevc"` (raw NAL stream) |
 | `maxSeconds` | uint | `300` | Rotate to new file after this many seconds (0 = keep the built-in 300) |
 | `maxMB` | uint | `500` | Rotate to new file after this many MB (0 = keep the built-in 500) |
-| `bitrate` | uint | `0` | Dual mode: ch1 bitrate in kbps (0 = same as video0) |
+| `bitrate` | uint | `0` | Dual mode: ch1 bitrate in kbps (0 = 8000; Maruko: video0's bitrate, else 8000) |
 | `fps` | uint | `0` | Dual mode: ch1 fps, at most the sensor's programmed rate (0 = that rate) |
 | `gopSize` | double | `0` | Dual mode: ch1 GOP in seconds, 0-20 (0 = one second) |
 | `server` | string | `""` | Dual-stream mode: second RTP destination URI |
