@@ -34,9 +34,12 @@ typedef int (*httpd_handler_fn)(int client_fd, const HttpRequest *req, void *ctx
 int venc_httpd_route(const char *method, const char *path_prefix,
 	httpd_handler_fn handler, void *ctx);
 
-/* Start the HTTP server on the given port.  Spawns a listener thread.
- * Returns 0 on success, -1 on error. */
+/* Start the HTTP server on the given port, on every interface.  Spawns a
+ * listener thread.  Returns 0 on success, -1 on error. */
 int venc_httpd_start(uint16_t port);
+
+/* The same, on one IPv4 address (network byte order). */
+int venc_httpd_start_on(uint32_t addr, uint16_t port);
 
 /* Stop the HTTP server.  Closes socket and detaches the listener thread. */
 void venc_httpd_stop(void);

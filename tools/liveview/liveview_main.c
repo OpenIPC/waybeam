@@ -1,10 +1,10 @@
 /* waybeam_liveview — the camera's video in a browser, for one viewer.
  *
- * A program of its own beside venc: it receives the RTP stream venc sends
- * anyway (outgoing.server = udp://<this host>:5600 or unix://<name>), puts
- * the H.265 frames together again and hands them to a browser, where
- * jMuxer feeds them to the browser's own decoder.  Nothing of it runs in
- * the encoder.
+ * A program of its own beside venc.  It receives venc's second channel
+ * (ch1, record.mode "dual-stream", record.server = udp://127.0.0.1:5603),
+ * puts the H.265 frames together again and hands them to a browser, where
+ * jMuxer feeds them to the browser's own decoder.  The stream that goes
+ * over the radio is never touched.
  *
  *   GET /               the player page (also /liveview)
  *   GET /jmuxer.min.js  jMuxer (MIT)
@@ -12,51 +12,56 @@
  *   GET /snapshot.jpg   venc's /api/v1/snapshot.jpg, passed on
  *   GET /status         counters
  *
- * The only thing it asks of venc is a keyframe for a viewer that needs one,
- * through GET /request/idr (venc's own rate limit applies), and no
- * more often than live_idr_due() allows. */
+ * ch1 sleeps while nobody watches: this program wakes it for the first
+ * viewer and puts it to sleep CH1_SLEEP_AFTER_MS after the last, through
+ * venc's /api/v1/dual/set?awake=.  Waking gives the viewer its keyframe (the
+ * encoder emits one on resume); no keyframe is ever asked for.  It checks
+ * ch1's state every CH1_CHECK_MS, since every venc pipeline start brings
+ * ch1 back awake. */
 
 #include "h265_depay.h"
 #include "live_stream.h"
 #include "liveview_page.h"
 #include "venc_httpd.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <pthread.h>
 #include <signal.h>
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
-#define RTP_PT_H265        97
-#define MAX_FRAME_BYTES    (4u * 1024u * 1024u)
-#define MAX_REPLY_BYTES    (4u * 1024u * 1024u)
-#define RECEIVE_BUFFER     (1024 * 1024)
-#define UNIX_QLEN_WANTED   64
+#define RTP_PT_H265          97
+#define MAX_REPLY_BYTES      (4u * 1024u * 1024u)
+#define RECEIVE_BUFFER       (1024 * 1024)
+#define CH1_SLEEP_AFTER_MS   10000u
+#define CH1_CHECK_MS         2000u
 
 static volatile sig_atomic_t g_running = 1;
 
-static char g_in[128] = "udp://0.0.0.0:5600";
+static char g_in[64] = "udp://127.0.0.1:5603";
 static char g_venc_host[64] = "127.0.0.1";
 static char g_venc_port[8] = "80";
 
-/* What the receiving thread counted, copied once a frame for /status. */
+/* What the threads counted, for /status. */
 static pthread_mutex_t g_stat_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
-	uint64_t packets, lost, other, frames, spoiled;
-	unsigned idr_asked, idr_failed;
-} g_stat;
+	uint64_t packets, lost, other, frames, spoiled, restarts;
+	const char *ch1;            /* "awake", "asleep", "off", "unknown" */
+	unsigned ch1_wakes, ch1_sleeps, ch1_failed;
+} g_stat = { .ch1 = "unknown" };
 
-static pthread_mutex_t g_ask_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_ask_cv = PTHREAD_COND_INITIALIZER;
-static int g_ask_pending;
+/* A new viewer: the ch1 thread wakes ch1 at once rather than at its next
+ * look. */
+static pthread_mutex_t g_ch1_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_ch1_cv = PTHREAD_COND_INITIALIZER;
+static int g_ch1_kick;
 
 static uint64_t now_ms(void)
 {
@@ -75,7 +80,7 @@ static void on_signal(int signo)
 /* ── venc's HTTP API ─────────────────────────────────────────────────── */
 
 /* GET `path` from venc.  Returns the HTTP status, or -1.  With `body`, the
- * answer's body is malloc'd into it. */
+ * answer's body is malloc'd into it, NUL-terminated. */
 static int venc_get(const char *path, uint8_t **body, size_t *body_len)
 {
 	struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
@@ -85,7 +90,7 @@ static int venc_get(const char *path, uint8_t **body, size_t *body_len)
 	uint8_t *buf = NULL;
 	size_t len = 0, cap = 0;
 	int fd = -1, status = -1, n;
-	char *end;
+	const char *end;
 
 	if (!g_venc_host[0] || getaddrinfo(g_venc_host, g_venc_port, &hints, &ai) != 0)
 		return -1;
@@ -129,7 +134,7 @@ static int venc_get(const char *path, uint8_t **body, size_t *body_len)
 	if (body && end) {
 		size_t head = (size_t)(end + 4 - (const char *)buf);
 
-		memmove(buf, buf + head, len - head);
+		memmove(buf, buf + head, len - head + 1);
 		*body = buf;
 		*body_len = len - head;
 		buf = NULL;
@@ -142,34 +147,88 @@ out:
 	return status;
 }
 
-/* The request can take as long as the link to venc does, so it is not made
- * on the receiving thread: that one must keep emptying its socket. */
-static void *ask_thread(void *arg)
-{
-	(void)arg;
-	pthread_mutex_lock(&g_ask_mu);
-	while (g_running) {
-		int ok;
+/* ── ch1: awake while watched ────────────────────────────────────────── */
 
-		if (!g_ask_pending) {
+/* venc's view of ch1: 1 awake, 0 asleep, -1 off (not dual-stream) or no
+ * answer. */
+static int ch1_read(void)
+{
+	uint8_t *body = NULL;
+	size_t len = 0;
+	int st = -1;
+
+	if (venc_get("/api/v1/dual/status", &body, &len) == 200 && body &&
+	    strstr((const char *)body, "\"active\":true"))
+		st = strstr((const char *)body, "\"awake\":false") ? 0 : 1;
+	free(body);
+	return st;
+}
+
+static void ch1_note(const char *state, unsigned *counter, int failed)
+{
+	pthread_mutex_lock(&g_stat_mu);
+	g_stat.ch1 = state;
+	if (counter)
+		(*counter)++;
+	if (failed)
+		g_stat.ch1_failed++;
+	pthread_mutex_unlock(&g_stat_mu);
+}
+
+static void *ch1_thread(void *arg)
+{
+	uint64_t last_watched = 0, last_check = 0;
+	int known = -2;             /* what venc said last; -2 not asked */
+
+	(void)arg;
+	while (g_running) {
+		uint64_t now;
+		int kicked, want;
+
+		pthread_mutex_lock(&g_ch1_mu);
+		if (!g_ch1_kick) {
 			struct timespec until;
 
 			clock_gettime(CLOCK_REALTIME, &until);
-			until.tv_sec += 1;
-			pthread_cond_timedwait(&g_ask_cv, &g_ask_mu, &until);
+			until.tv_nsec += 500000000L;
+			if (until.tv_nsec >= 1000000000L) {
+				until.tv_sec++;
+				until.tv_nsec -= 1000000000L;
+			}
+			pthread_cond_timedwait(&g_ch1_cv, &g_ch1_mu, &until);
+		}
+		kicked = g_ch1_kick;
+		g_ch1_kick = 0;
+		pthread_mutex_unlock(&g_ch1_mu);
+
+		now = now_ms();
+		if (kicked || live_stream_wants_video())
+			last_watched = now;
+		want = last_watched && now - last_watched < CH1_SLEEP_AFTER_MS;
+		/* Otherwise venc is asked once every CH1_CHECK_MS, also while
+		 * ch1 is off or venc does not answer. */
+		if ((want == known || (known < 0 && !kicked)) &&
+		    now - last_check < CH1_CHECK_MS)
+			continue;
+		last_check = now;
+		known = ch1_read();
+		if (known < 0) {
+			ch1_note("off", NULL, 0);
 			continue;
 		}
-		g_ask_pending = 0;
-		pthread_mutex_unlock(&g_ask_mu);
-		ok = venc_get("/request/idr", NULL, NULL) == 200;
-		pthread_mutex_lock(&g_stat_mu);
-		g_stat.idr_asked++;
-		if (!ok)
-			g_stat.idr_failed++;
-		pthread_mutex_unlock(&g_stat_mu);
-		pthread_mutex_lock(&g_ask_mu);
+		if (known != want) {
+			int ok = venc_get(want ? "/api/v1/dual/set?awake=1" :
+				"/api/v1/dual/set?awake=0", NULL, NULL) == 200;
+
+			if (ok)
+				known = want;
+			ch1_note(known ? "awake" : "asleep",
+				ok ? (want ? &g_stat.ch1_wakes : &g_stat.ch1_sleeps)
+				   : NULL, !ok);
+		} else {
+			ch1_note(known ? "awake" : "asleep", NULL, 0);
+		}
 	}
-	pthread_mutex_unlock(&g_ask_mu);
 	return NULL;
 }
 
@@ -182,12 +241,17 @@ static int handle_stream(int fd, const HttpRequest *req, void *ctx)
 	if (live_stream_adopt(fd) != 0)
 		return httpd_send_error(fd, 500, "live_failed",
 			"could not take the connection over");
+	pthread_mutex_lock(&g_ch1_mu);
+	g_ch1_kick = 1;
+	pthread_cond_signal(&g_ch1_cv);
+	pthread_mutex_unlock(&g_ch1_mu);
 	/* The stream's own thread answers on its copy of the connection. */
 	return 0;
 }
 
 static int handle_snapshot(int fd, const HttpRequest *req, void *ctx)
 {
+	struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
 	uint8_t *jpeg = NULL;
 	size_t len = 0;
 	int status, rc;
@@ -200,6 +264,9 @@ static int handle_snapshot(int fd, const HttpRequest *req, void *ctx)
 		return httpd_send_error(fd, 502, "venc_unreachable",
 			"venc gave no snapshot");
 	}
+	/* The page has one worker: a client that stops reading must not
+	 * hold it. */
+	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 	rc = httpd_send_binary(fd, 200, "image/jpeg", jpeg, (int)len);
 	free(jpeg);
 	return rc;
@@ -207,7 +274,7 @@ static int handle_snapshot(int fd, const HttpRequest *req, void *ctx)
 
 static int handle_status(int fd, const HttpRequest *req, void *ctx)
 {
-	char json[768];
+	char json[1024];
 	size_t n = 0;
 
 	(void)req;
@@ -215,15 +282,21 @@ static int handle_status(int fd, const HttpRequest *req, void *ctx)
 	json[n++] = '{';
 	n += live_stream_status(json + n, sizeof(json) - n);
 	pthread_mutex_lock(&g_stat_mu);
+	/* g_in and the venc host were checked to hold no quote or
+	 * backslash when they were read. */
 	(void)snprintf(json + n, sizeof(json) - n,
-		",\"input\":\"%s\",\"packets\":%llu,\"lost\":%llu,\"other\":%llu,"
-		"\"frames\":%llu,\"spoiled\":%llu,\"idr_asked\":%u,"
-		"\"idr_failed\":%u,\"venc_host\":\"%s\",\"venc_port\":%s}",
-		g_in, (unsigned long long)g_stat.packets,
-		(unsigned long long)g_stat.lost, (unsigned long long)g_stat.other,
-		(unsigned long long)g_stat.frames,
-		(unsigned long long)g_stat.spoiled, g_stat.idr_asked,
-		g_stat.idr_failed, g_venc_host, g_venc_host[0] ? g_venc_port : "0");
+		",\"waiting_key\":%s,\"input\":\"%s\",\"packets\":%llu,"
+		"\"lost\":%llu,\"other\":%llu,\"frames\":%llu,\"spoiled\":%llu,"
+		"\"restarts\":%llu,\"ch1\":\"%s\",\"ch1_wakes\":%u,"
+		"\"ch1_sleeps\":%u,\"ch1_failed\":%u,\"venc_host\":\"%s\","
+		"\"venc_port\":%s}",
+		live_stream_needs_key() ? "true" : "false", g_in,
+		(unsigned long long)g_stat.packets, (unsigned long long)g_stat.lost,
+		(unsigned long long)g_stat.other, (unsigned long long)g_stat.frames,
+		(unsigned long long)g_stat.spoiled,
+		(unsigned long long)g_stat.restarts, g_stat.ch1, g_stat.ch1_wakes,
+		g_stat.ch1_sleeps, g_stat.ch1_failed, g_venc_host,
+		g_venc_host[0] ? g_venc_port : "0");
 	pthread_mutex_unlock(&g_stat_mu);
 	return httpd_send_ok(fd, json);
 }
@@ -233,67 +306,33 @@ static int handle_status(int fd, const HttpRequest *req, void *ctx)
 static int open_input(void)
 {
 	struct timeval tv = { .tv_sec = 0, .tv_usec = 500000 };
-	int buf = RECEIVE_BUFFER, fd = -1;
+	struct addrinfo hints = { .ai_family = AF_INET,
+		.ai_socktype = SOCK_DGRAM, .ai_flags = AI_PASSIVE };
+	struct addrinfo *ai = NULL;
+	const char *colon = strrchr(g_in + 6, ':');
+	int buf = RECEIVE_BUFFER, fd, rc;
+	char host[64];
 
-	if (strncmp(g_in, "unix://", 7) == 0) {
-		const char *name = g_in + 7;
-		struct sockaddr_un addr;
-		size_t n = strlen(name);
-		FILE *f;
-		int qlen = 0;
-
-		if (n == 0 || n >= sizeof(addr.sun_path) - 1)
-			return -1;
-		/* venc waits on this queue: a short one makes it drop packets
-		 * (README, "unix:// requires a deep datagram queue"). */
-		f = fopen("/proc/sys/net/unix/max_dgram_qlen", "r");
-		if (f) {
-			if (fscanf(f, "%d", &qlen) == 1 && qlen < UNIX_QLEN_WANTED)
-				fprintf(stderr, "[liveview] WARN: net.unix.max_dgram_qlen "
-					"is %d; venc will drop packets.  Before starting: "
-					"echo 256 > /proc/sys/net/unix/max_dgram_qlen\n", qlen);
-			fclose(f);
-		}
-		fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-		if (fd < 0)
-			return -1;
-		memset(&addr, 0, sizeof(addr));
-		addr.sun_family = AF_UNIX;
-		memcpy(addr.sun_path + 1, name, n);   /* abstract: leading NUL */
-		if (bind(fd, (const struct sockaddr *)&addr,
-		    (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n)) != 0)
-			goto fail;
-	} else if (strncmp(g_in, "udp://", 6) == 0) {
-		struct addrinfo hints = { .ai_family = AF_INET,
-			.ai_socktype = SOCK_DGRAM, .ai_flags = AI_PASSIVE };
-		struct addrinfo *ai = NULL;
-		char host[64];
-		const char *colon = strrchr(g_in + 6, ':');
-		int rc;
-
-		if (!colon || (size_t)(colon - (g_in + 6)) >= sizeof(host))
-			return -1;
-		memcpy(host, g_in + 6, (size_t)(colon - (g_in + 6)));
-		host[colon - (g_in + 6)] = 0;
-		if (getaddrinfo(host[0] ? host : NULL, colon + 1, &hints, &ai) != 0)
-			return -1;
-		/* No SO_REUSEADDR: on a port another receiver holds, the
-		 * packets would come here and no longer reach it. */
-		fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-		rc = fd >= 0 ? bind(fd, ai->ai_addr, ai->ai_addrlen) : -1;
-		freeaddrinfo(ai);
-		if (rc != 0)
-			goto fail;
-	} else {
+	if (strncmp(g_in, "udp://", 6) != 0 || !colon ||
+	    (size_t)(colon - (g_in + 6)) >= sizeof(host))
+		return -1;
+	memcpy(host, g_in + 6, (size_t)(colon - (g_in + 6)));
+	host[colon - (g_in + 6)] = 0;
+	if (getaddrinfo(host[0] ? host : NULL, colon + 1, &hints, &ai) != 0)
+		return -1;
+	/* No SO_REUSEADDR: on a port another receiver holds, the packets
+	 * would come here and no longer reach it. */
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	rc = fd >= 0 ? bind(fd, ai->ai_addr, ai->ai_addrlen) : -1;
+	freeaddrinfo(ai);
+	if (rc != 0) {
+		if (fd >= 0)
+			close(fd);
 		return -1;
 	}
 	(void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
 	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	return fd;
-fail:
-	if (fd >= 0)
-		close(fd);
-	return -1;
 }
 
 static void on_frame(void *ctx, uint8_t *au, size_t len, int key, uint32_t rtp_ts)
@@ -306,11 +345,10 @@ static void receive_loop(int fd)
 {
 	static uint8_t pkt[65536];
 	H265Depay depay;
-	LiveIdrPace pace = { 0 };
 	unsigned unchecked = 0;
 	int idle = 1;
 
-	h265_depay_init(&depay, RTP_PT_H265, MAX_FRAME_BYTES);
+	h265_depay_init(&depay, RTP_PT_H265, LIVE_STREAM_MAX_FRAME);
 	while (g_running) {
 		ssize_t n = recv(fd, pkt, sizeof(pkt), 0);
 
@@ -338,14 +376,8 @@ static void receive_loop(int fd)
 		g_stat.other = depay.other;
 		g_stat.frames = depay.frames;
 		g_stat.spoiled = depay.spoiled;
+		g_stat.restarts = depay.restarts;
 		pthread_mutex_unlock(&g_stat_mu);
-		if (g_venc_host[0] && (depay.need_key || live_stream_needs_key()) &&
-		    live_idr_due(&pace, now_ms())) {
-			pthread_mutex_lock(&g_ask_mu);
-			g_ask_pending = 1;
-			pthread_cond_signal(&g_ask_cv);
-			pthread_mutex_unlock(&g_ask_mu);
-		}
 	}
 	h265_depay_free(&depay);
 }
@@ -356,12 +388,20 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"waybeam_liveview %s — the camera's video in a browser\n\n"
-		"  --in URI     where venc sends its RTP: udp://[ADDR]:PORT or\n"
-		"               unix://NAME (default udp://0.0.0.0:5600)\n"
-		"  --venc URL   venc's HTTP API, for keyframes and snapshots:\n"
-		"               http://HOST[:PORT], or none (default http://127.0.0.1:80)\n"
-		"  --port N     the port of the page (default 8081)\n",
+		"  --in URI     where venc sends ch1: udp://[ADDR]:PORT\n"
+		"               (default udp://127.0.0.1:5603)\n"
+		"  --venc URL   venc's HTTP API, to wake and sleep ch1 and for\n"
+		"               snapshots: http://HOST[:PORT], or none\n"
+		"               (default http://127.0.0.1:80)\n"
+		"  --port N     the port of the page (default 8081)\n"
+		"  --bind ADDR  the address of the page (default all)\n",
 		LIVEVIEW_VERSION);
+}
+
+/* No quote or backslash: the string goes into /status as it is. */
+static int plain(const char *s)
+{
+	return strpbrk(s, "\"\\") == NULL;
 }
 
 /* http://HOST[:PORT][/] or "none" into g_venc_host and g_venc_port. */
@@ -374,6 +414,8 @@ static int parse_venc(const char *url)
 		g_venc_host[0] = 0;
 		return 0;
 	}
+	if (!plain(url))
+		return -1;
 	if (strncmp(url, "http://", 7) == 0)
 		host += 7;
 	n = strcspn(host, "/");
@@ -397,19 +439,24 @@ static int parse_venc(const char *url)
 int main(int argc, char **argv)
 {
 	struct sigaction sa = { .sa_handler = on_signal };
-	pthread_t asker;
+	struct in_addr bind_addr = { .s_addr = htonl(INADDR_ANY) };
+	pthread_t ch1;
 	unsigned port = 8081;
-	int fd, r = 0;
+	int fd, r = 0, ch1_started = 0;
 
 	for (int i = 1; i < argc; i++) {
 		const char *val = i + 1 < argc ? argv[i + 1] : NULL;
 
-		if (val && strcmp(argv[i], "--in") == 0 && strlen(val) < sizeof(g_in)) {
+		if (val && strcmp(argv[i], "--in") == 0 &&
+		    strlen(val) < sizeof(g_in) && plain(val)) {
 			strcpy(g_in, val);
 		} else if (val && strcmp(argv[i], "--venc") == 0 && parse_venc(val) == 0) {
 			;
 		} else if (val && strcmp(argv[i], "--port") == 0 &&
 		           (port = (unsigned)atoi(val)) > 0 && port < 65536) {
+			;
+		} else if (val && strcmp(argv[i], "--bind") == 0 &&
+		           inet_pton(AF_INET, val, &bind_addr) == 1) {
 			;
 		} else {
 			usage();
@@ -428,29 +475,38 @@ int main(int argc, char **argv)
 			errno ? strerror(errno) : "bad address");
 		return 1;
 	}
-	if (live_stream_start() != 0 ||
-	    pthread_create(&asker, NULL, ask_thread, NULL) != 0) {
+	if (live_stream_start() != 0) {
 		fprintf(stderr, "[liveview] cannot start a thread\n");
 		return 1;
+	}
+	if (g_venc_host[0]) {
+		if (pthread_create(&ch1, NULL, ch1_thread, NULL) != 0) {
+			fprintf(stderr, "[liveview] cannot start a thread\n");
+			return 1;
+		}
+		ch1_started = 1;
 	}
 	r |= venc_httpd_route("GET", "/stream.h265", handle_stream, NULL);
 	r |= venc_httpd_route("GET", "/snapshot.jpg", handle_snapshot, NULL);
 	r |= venc_httpd_route("GET", "/status", handle_status, NULL);
 	r |= liveview_page_register();
-	if (r != 0 || venc_httpd_start((uint16_t)port) != 0)
+	if (r != 0 || venc_httpd_start_on(bind_addr.s_addr, (uint16_t)port) != 0)
 		return 1;
-	fprintf(stderr, "[liveview] %s: RTP from %s, venc at %s%s%s, page on port %u\n",
+	fprintf(stderr, "[liveview] %s: ch1 from %s, venc at %s%s%s, page on %s:%u\n",
 		LIVEVIEW_VERSION, g_in, g_venc_host[0] ? g_venc_host : "none",
-		g_venc_host[0] ? ":" : "", g_venc_host[0] ? g_venc_port : "", port);
+		g_venc_host[0] ? ":" : "", g_venc_host[0] ? g_venc_port : "",
+		inet_ntoa(bind_addr), port);
 
 	receive_loop(fd);
 
 	venc_httpd_stop();
 	live_stream_stop();
-	pthread_mutex_lock(&g_ask_mu);
-	pthread_cond_signal(&g_ask_cv);
-	pthread_mutex_unlock(&g_ask_mu);
-	pthread_join(asker, NULL);
+	if (ch1_started) {
+		pthread_mutex_lock(&g_ch1_mu);
+		pthread_cond_signal(&g_ch1_cv);
+		pthread_mutex_unlock(&g_ch1_mu);
+		pthread_join(ch1, NULL);
+	}
 	close(fd);
 	return 0;
 }

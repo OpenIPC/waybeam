@@ -195,7 +195,7 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 	H265DepayFrameFn fn, void *ctx)
 {
 	size_t head;
-	uint32_t ts;
+	uint32_t ts, ssrc;
 	uint16_t seq;
 	int marker, gapped = 0;
 
@@ -209,6 +209,8 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 	seq = (uint16_t)((pkt[2] << 8) | pkt[3]);
 	ts = ((uint32_t)pkt[4] << 24) | ((uint32_t)pkt[5] << 16) |
 		((uint32_t)pkt[6] << 8) | pkt[7];
+	ssrc = ((uint32_t)pkt[8] << 24) | ((uint32_t)pkt[9] << 16) |
+		((uint32_t)pkt[10] << 8) | pkt[11];
 
 	head = 12 + 4u * (pkt[0] & 0x0f);
 	if (pkt[0] & 0x10) {                /* header extension */
@@ -227,9 +229,16 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 
 	if (d->have_seq) {
 		uint16_t gap = (uint16_t)(seq - d->seq - 1);
+		uint16_t back = (uint16_t)(d->seq - seq);
 
-		if (gap >= 0x8000)
+		if (ssrc != d->ssrc || (gap >= 0x8000 ?
+		    back > H265_DEPAY_RESTART_GAP : gap > H265_DEPAY_RESTART_GAP)) {
+			h265_depay_reset(d);        /* a new stream */
+			d->restarts++;
+			gap = 0;
+		} else if (gap >= 0x8000) {
 			return;                     /* late or twice: not used */
+		}
 		if (gap) {
 			d->lost += gap;
 			d->broken = 1;              /* the frame that is open */
@@ -237,6 +246,7 @@ void h265_depay_push(H265Depay *d, const uint8_t *pkt, size_t len,
 		}
 	}
 	d->seq = seq;
+	d->ssrc = ssrc;
 	d->have_seq = 1;
 
 	/* A new timestamp ends the frame whose marker never came. */

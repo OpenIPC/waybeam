@@ -15,7 +15,8 @@
  * One viewer at a time: a new one takes the stream from the old.  Its
  * connection is served by this module's own thread, so the HTTP server
  * stays free.  The queue to that thread is bounded; a viewer that falls
- * behind loses all of it and starts again at the next keyframe. */
+ * behind loses all of it and starts again at the next keyframe (the frame
+ * that overflowed it, when that is one). */
 
 #ifndef LIVE_STREAM_H
 #define LIVE_STREAM_H
@@ -26,6 +27,8 @@
 #define LIVE_STREAM_HEADER_LEN 12
 #define LIVE_STREAM_FLAG_KEY   0x01
 #define LIVE_STREAM_REC_VIDEO  0
+/* The queue's size, and so the largest frame worth putting together. */
+#define LIVE_STREAM_MAX_FRAME  (3u * 1024u * 1024u)
 
 int live_stream_start(void);
 void live_stream_stop(void);
@@ -45,21 +48,5 @@ void live_stream_push(uint8_t *au, size_t len, int key, uint32_t ts_ms);
 
 /* The fields of a JSON object, without the braces. */
 size_t live_stream_status(char *buf, size_t cap);
-
-/* How often a keyframe may be asked of the encoder: at once after a calm
- * time, then with a gap that doubles from LIVE_IDR_GAP_MIN_MS to
- * LIVE_IDR_GAP_MAX_MS while the asking goes on, whoever the viewer is. */
-#define LIVE_IDR_GAP_MIN_MS  1000u
-#define LIVE_IDR_GAP_MAX_MS  8000u
-#define LIVE_IDR_CALM_MS     10000u
-
-typedef struct {
-	uint64_t last_ms;
-	uint32_t gap_ms;
-	int asked;
-} LiveIdrPace;
-
-/* Returns 1, and counts the asking, when a keyframe may be asked now. */
-int live_idr_due(LiveIdrPace *p, uint64_t now_ms);
 
 #endif /* LIVE_STREAM_H */

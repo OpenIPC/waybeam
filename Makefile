@@ -327,7 +327,8 @@ $(UNIX_CONSUMER_TARGET): $(UNIX_CONSUMER_SRC)
 LIVEVIEW_FLAGS = -Wall -Wextra -Werror -std=c99 -D_GNU_SOURCE -Iinclude \
 	-Itools/liveview -DLIVEVIEW_VERSION=\"$(VENC_VERSION)\"
 
-liveview: $(TOOLCHAIN_TARGET) | $(OUT_DIR)
+# The viewer needs only the compiler, not the CV610 SDK.
+liveview: $(if $(filter cv610-sdk,$(TOOLCHAIN_TARGET)),toolchain-cv610,$(TOOLCHAIN_TARGET)) | $(OUT_DIR)
 liveview: $(LIVEVIEW_TARGET)
 
 $(LIVEVIEW_TARGET): $(LIVEVIEW_DEPS)

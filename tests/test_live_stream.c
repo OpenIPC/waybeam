@@ -96,40 +96,12 @@ static void push(const uint8_t *au, size_t len, int key, uint32_t ts_ms)
 	live_stream_push(copy, len, key, ts_ms);
 }
 
-static int test_idr_pace(void)
-{
-	LiveIdrPace p = { 0 };
-	int failures = 0, asked = 0;
-
-	CHECK("first asking is at once", live_idr_due(&p, 5000) == 1);
-	CHECK("not again within a second", live_idr_due(&p, 5999) == 0);
-	CHECK("again after a second", live_idr_due(&p, 6000) == 1);
-	CHECK("then the gap is two seconds", live_idr_due(&p, 7999) == 0 &&
-		live_idr_due(&p, 8000) == 1);
-	CHECK("then four", live_idr_due(&p, 11999) == 0 &&
-		live_idr_due(&p, 12000) == 1);
-	CHECK("then eight, and no more than that",
-		live_idr_due(&p, 19999) == 0 && live_idr_due(&p, 20000) == 1 &&
-		live_idr_due(&p, 27999) == 0 && live_idr_due(&p, 28000) == 1);
-
-	/* Asked for on every frame for a minute: a handful get through. */
-	for (uint64_t t = 28000; t < 88000; t += 16)
-		asked += live_idr_due(&p, t);
-	CHECK("a minute of asking is eight askings at most", asked <= 8);
-
-	/* After a calm time the first one is at once again, a second apart. */
-	CHECK("at once after a calm time", live_idr_due(&p, 200000) == 1);
-	CHECK("and a second apart again", live_idr_due(&p, 200999) == 0 &&
-		live_idr_due(&p, 201000) == 1);
-	return failures;
-}
-
 int test_live_stream(void)
 {
 	static const uint8_t key_frame[] = { 0, 0, 0, 1, 0x40, 0x01, 0xAA,
 		0, 0, 0, 1, 0x26, 0x01, 0xBB };
 	static const uint8_t p_frame[] = { 0, 0, 0, 1, 0x02, 0x01, 0xDD };
-	int failures = test_idr_pace();
+	int failures = 0;
 	int sv[2], sv2[2];
 	char head[512];
 	uint8_t hdr[LIVE_STREAM_HEADER_LEN], body[256];
@@ -189,6 +161,22 @@ int test_live_stream(void)
 			live_stream_needs_key());
 		(void)live_stream_status(json, sizeof(json));
 		CHECK("overflow is counted", strstr(json, "\"dropped\":0,") == NULL);
+	}
+
+	/* Keyframes into a full queue: each that overflows it is kept as the
+	 * new start, so the viewer never waits for another. */
+	{
+		static uint8_t big[70000];
+		int waited = 0;
+
+		memcpy(big, key_frame, sizeof(key_frame));
+		push(big, sizeof(big), 1, 4100);
+		for (int i = 0; i < 200; i++) {
+			push(big, sizeof(big), 1, 4200);
+			waited |= live_stream_needs_key();
+		}
+		CHECK("a keyframe that overflows the queue is kept",
+			!waited);
 	}
 
 	/* The viewer goes away: the module notices at its next send. */

@@ -33,6 +33,8 @@ static void on_frame(void *ctx, uint8_t *au, size_t len, int key, uint32_t ts)
 	free(au);
 }
 
+static uint8_t ssrc_low = 4;   /* the SSRC's last byte */
+
 /* One RTP packet: 12-byte header, then the payload. */
 static void rtp(H265Depay *d, uint8_t pt, uint16_t seq, uint32_t ts, int marker,
 	const uint8_t *payload, size_t len)
@@ -40,7 +42,7 @@ static void rtp(H265Depay *d, uint8_t pt, uint16_t seq, uint32_t ts, int marker,
 	uint8_t pkt[256] = { 0x80, (uint8_t)(pt | (marker ? 0x80 : 0)),
 		(uint8_t)(seq >> 8), (uint8_t)seq,
 		(uint8_t)(ts >> 24), (uint8_t)(ts >> 16), (uint8_t)(ts >> 8),
-		(uint8_t)ts, 1, 2, 3, 4 };
+		(uint8_t)ts, 1, 2, 3, ssrc_low };
 
 	memcpy(pkt + 12, payload, len);
 	h265_depay_push(d, pkt, 12 + len, on_frame, NULL);
@@ -211,6 +213,25 @@ int test_h265_depay(void)
 	CHECK("and the jump in sequence numbers is no loss", d.lost == 0);
 	seq = send_key(&d, (uint16_t)(seq + 501), 93000);
 	CHECK("the keyframe is", got.frames == 13 && got.last_key);
+
+	/* ── venc restarts under a viewer: a new random sequence number ── */
+	seq = send_key(&d, (uint16_t)(seq - 5000), 200000);   /* behind */
+	CHECK("a restart behind the old sequence is taken up at its keyframe",
+		got.frames == 14 && got.last_key && d.restarts == 1);
+	rtp(&d, PT, seq++, 203000, 1, p_slice, sizeof(p_slice));
+	CHECK("and runs on", got.frames == 15 && d.lost == 0);
+	rtp(&d, PT, (uint16_t)(seq + 20000), 206000, 1, p_slice, sizeof(p_slice));
+	CHECK("a restart ahead is no loss, and waits for a keyframe",
+		got.frames == 15 && d.lost == 0 && d.restarts == 2 && d.need_key);
+	seq = send_key(&d, (uint16_t)(seq + 20001), 209000);
+	CHECK("its keyframe is given", got.frames == 16 && got.last_key);
+	ssrc_low = 5;
+	seq = send_key(&d, (uint16_t)(seq + 3), 212000);
+	CHECK("a new SSRC is a new stream", got.frames == 17 &&
+		d.restarts == 3 && d.lost == 0);
+	rtp(&d, PT, (uint16_t)(seq - 2), 212000, 0, p_slice, sizeof(p_slice));
+	CHECK("a late packet is still dropped", got.frames == 17 &&
+		d.restarts == 3);
 
 	h265_depay_free(&d);
 	return failures;

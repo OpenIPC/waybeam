@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
@@ -17,12 +18,13 @@
 /* About two seconds of frames.  A viewer that falls further behind loses
  * what is queued and resumes at the next keyframe. */
 #define LIVE_Q_FRAMES    64
-#define LIVE_Q_BYTES     (3u * 1024u * 1024u)
+#define LIVE_Q_BYTES     LIVE_STREAM_MAX_FRAME
 /* A viewer that takes nothing for this long is gone. */
-#define LIVE_SEND_TIMEOUT_S  4
-/* What the kernel may hold for a slow link.  The delay it adds is this over
- * the link's speed, so it is kept small: a quarter of a second at 1 MB/s. */
-#define LIVE_SNDBUF      (256 * 1024)
+#define LIVE_SEND_TIMEOUT_S  4   /* also in live_send()'s message */
+/* What the kernel may hold for a slow link (Linux doubles it).  The delay it
+ * adds is that over the link's speed, so it is kept small: about a quarter
+ * of a second of a 4 Mbit/s stream. */
+#define LIVE_SNDBUF      (64 * 1024)
 
 typedef struct {
 	uint8_t *data;
@@ -67,21 +69,6 @@ static uint64_t live_now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-int live_idr_due(LiveIdrPace *p, uint64_t now_ms)
-{
-	uint64_t since = now_ms - p->last_ms;
-
-	if (p->asked && since < p->gap_ms)
-		return 0;
-	if (p->asked && since < LIVE_IDR_CALM_MS && p->gap_ms < LIVE_IDR_GAP_MAX_MS)
-		p->gap_ms *= 2;
-	else if (!p->asked || since >= LIVE_IDR_CALM_MS)
-		p->gap_ms = LIVE_IDR_GAP_MIN_MS;
-	p->last_ms = now_ms;
-	p->asked = 1;
-	return 1;
-}
-
 static int live_send(int fd, const void *data, size_t len)
 {
 	const uint8_t *p = data;
@@ -91,8 +78,14 @@ static int live_send(int fd, const void *data, size_t len)
 
 		if (n < 0 && errno == EINTR)
 			continue;
-		if (n <= 0)
-			return -1;   /* closed, or nothing taken within the timeout */
+		if (n <= 0) {
+			/* Closed, or nothing taken within the timeout. */
+			fprintf(stderr, "[liveview] viewer gone: %s\n",
+				n == 0 ? "closed" : errno == EAGAIN ||
+				errno == EWOULDBLOCK ? "took nothing for 4 s" :
+				strerror(errno));
+			return -1;
+		}
 		p += n;
 		len -= (size_t)n;
 	}
@@ -367,10 +360,19 @@ void live_stream_push(uint8_t *au, size_t len, int key, uint32_t ts_ms)
 		/* Nobody watches, or the viewer waits for a keyframe. */
 	} else if (g.q_count == LIVE_Q_FRAMES || g.q_bytes + len > LIVE_Q_BYTES) {
 		/* The viewer is too far behind: what waits is of no use to a
-		 * live view.  Start again at the next keyframe. */
-		g.dropped += g.q_count + 1;
+		 * live view.  Start again at this frame if it is a keyframe,
+		 * else at the next one. */
+		g.dropped += g.q_count + (key ? 0 : 1);
 		n_old = live_take_queue(old);
-		g.need_key = 1;
+		g.need_key = !key || len > LIVE_Q_BYTES;
+		if (!g.need_key) {
+			g.q[0] = (LiveFrame){ .data = au, .len = len,
+				.ts_ms = ts_ms, .key = 1 };
+			g.q_count = 1;
+			g.q_bytes = len;
+			au = NULL;
+			pthread_cond_broadcast(&g.cv);
+		}
 	} else {
 		LiveFrame *f = &g.q[(g.q_head + g.q_count) % LIVE_Q_FRAMES];
 
