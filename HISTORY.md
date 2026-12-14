@@ -2,15 +2,16 @@
 
 ## [0.96.36] - 2026-12-14
 
-- **CV610: a live bitrate write keeps the bitrate.** A live `video0.bitrate`,
-  `outgoing.maxPayloadSize` or `outgoing.fecPercent` write re-programs the
-  channel (`set_chn_attr`), and by default the SDK then clears its rate
-  statistics: the rate controller went back to budgeting an I frame every
-  GOP (`/proc/umap/rc` `ip_ratio` 0 -> 7-9). Intra refresh sends none, so
-  the P frames got about 0.6 of the bitrate until venc restarted (.142,
-  720p50: 1909 kbit/s for a 3120 target). The channel now starts with
-  `rc_adv_param.clear_stats_after_set_attr` 0: `ip_ratio` stays 0, 3142 for
-  3120. Present since the live bitrate write; not a regression.
+- **CV610: a live bitrate write keeps the bitrate.** A live `video0.bitrate`
+  write, or an `outgoing.fec` / `outgoing.fecPercent` change that moves the
+  encoder's share while FEC is on, re-programs the channel
+  (`set_chn_attr`), and by default the SDK then clears its rate statistics:
+  the rate controller went back to budgeting an I frame every GOP
+  (`/proc/umap/rc` `ip_ratio` 0 -> 7-9). Intra refresh sends none, so the
+  P frames got about 0.6 of the bitrate until venc restarted (.142, 720p50:
+  1909 kbit/s for a 3120 target). The channel now starts with
+  `rc_adv_param.clear_stats_after_set_attr` 0: `ip_ratio` stays 0, 3089 for
+  3120. Present since the live bitrate write (0.96.24 shows it too).
 
 ## [0.96.34] - 2026-12-14
 
