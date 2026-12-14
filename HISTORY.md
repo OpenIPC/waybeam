@@ -1,5 +1,22 @@
 # History
 
+## [0.96.34] - 2026-12-14
+
+- **Star6E, Maruko: ch1's bitrate reducer works.** It counted a frame as
+  behind when `MI_VENC_Query`'s `curPacks` was 2 or more; a SigmaStar frame
+  is one pack, so it never cut. The encoder drops input frames rather than
+  queueing them, so `leftFrames` stays 1-2 too (measured on .119).
+  - It now times ch1's sink (the TS write or the RTP send) and cuts a 10 %
+    step when that held the thread for over an eighth of two 3 s windows in
+    a row, down to the floor as before (`pipeline_common_sink_pressure()`).
+    One stall, however long, loads one window and does not cut. `udp://`
+    never blocks; a `unix://` send blocks with `allowUnixEncoderStall`, and
+    without it up to 4 ms a frame (enough to cut above about 31 fps).
+  - .119, ch1 2000 kbit/s 25 fps to `unix://` with stall mode: a reader at
+    1500 kbit/s cut it to 1458, at 600 to the 1000 floor; none at full
+    speed, nor to an SD card at 20 Mbit/s with 20 s segments. Main stream
+    50 fps, no gaps. Maruko: built, not run on hardware.
+
 ## [0.96.33] - 2026-12-14
 
 - **CV610: `record.mode=dual-stream`.** ch1 is a second H.265 CBR channel

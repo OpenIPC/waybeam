@@ -144,6 +144,95 @@ static int test_rate_watch(void)
 	return failures;
 }
 
+/* Feed `frames` ch1 frames `interval_us` apart from *now, each `sink_us` in
+ * the sink; returns how many cuts the helper asked for. */
+static int feed_sink(PipelineSinkPressure *sp, uint64_t *now, int frames,
+	uint64_t interval_us, uint64_t sink_us)
+{
+	int cuts = 0;
+
+	for (int i = 0; i < frames; i++) {
+		*now += interval_us;
+		cuts += pipeline_common_sink_pressure(sp, sink_us, *now);
+	}
+	return cuts;
+}
+
+static int test_sink_pressure(void)
+{
+	int failures = 0;
+	PipelineSinkPressure sp;
+	uint64_t now;
+	int cuts;
+
+	/* Normal: 25 fps, 160 us a send (the 0.4 % measured on .119). */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	CHECK("sink pressure normal never cuts",
+		feed_sink(&sp, &now, 25 * 30, 40000, 160) == 0);
+
+	/* One loaded window does not cut, a second in a row does, at its
+	 * close and not before. */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	CHECK("sink pressure one loaded window does not cut",
+		feed_sink(&sp, &now, 75, 40000, 20000) == 0);
+	CHECK("sink pressure waits for the second window's close",
+		feed_sink(&sp, &now, 74, 40000, 20000) == 0);
+	CHECK("sink pressure second loaded window cuts",
+		feed_sink(&sp, &now, 1, 40000, 20000) == 1);
+	CHECK("sink pressure state reset after a cut",
+		sp.sink_us == 0 && sp.over_windows == 0 &&
+		sp.window_start_us == now);
+
+	/* A clean window between two loaded ones: no cut. */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	cuts = feed_sink(&sp, &now, 75, 40000, 20000);
+	cuts += feed_sink(&sp, &now, 75, 40000, 160);
+	cuts += feed_sink(&sp, &now, 75, 40000, 20000);
+	CHECK("sink pressure loaded windows must be in a row", cuts == 0);
+
+	/* An eighth is the line: 5000 of every 40000 us is not over it,
+	 * 5100 is; a cut starts the count again (two cuts in 4 windows). */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	CHECK("sink pressure exactly an eighth does not cut",
+		feed_sink(&sp, &now, 75 * 4, 40000, 5000) == 0);
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	CHECK("sink pressure over an eighth cuts every second window",
+		feed_sink(&sp, &now, 75 * 4, 40000, 5100) == 2);
+
+	/* One stall, however long, loads one window only. */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	cuts = feed_sink(&sp, &now, 1, 1000000, 1000000);
+	cuts += feed_sink(&sp, &now, 75 * 3, 40000, 160);
+	CHECK("sink pressure single 1 s stall does not cut", cuts == 0);
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	cuts = feed_sink(&sp, &now, 1, 4000000, 4000000);
+	cuts += feed_sink(&sp, &now, 75 * 3, 40000, 160);
+	CHECK("sink pressure stall longer than a window does not cut",
+		cuts == 0);
+
+	/* Bursts as measured with a reader at 73 % of ch1's rate: about
+	 * 580 ms blocked in each of two seconds out of three. */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	cuts = 0;
+	for (int w = 0; w < 4; w++) {
+		cuts += feed_sink(&sp, &now, 1, 580000, 580000);
+		cuts += feed_sink(&sp, &now, 1, 580000, 580000);
+		cuts += feed_sink(&sp, &now, 46, 40000, 160);
+	}
+	CHECK("sink pressure bursty overload cuts", cuts == 2);
+
+	/* ch1 asleep 10 s after a loaded window: the frame after the sleep
+	 * closes a 10 s window with nothing in the sink, so a wake does not
+	 * cut. */
+	now = 1000000; sp = (PipelineSinkPressure){ .window_start_us = now };
+	cuts = feed_sink(&sp, &now, 75, 40000, 20000);
+	cuts += feed_sink(&sp, &now, 1, 10000000, 160);
+	cuts += feed_sink(&sp, &now, 75, 40000, 160);
+	CHECK("sink pressure wake after a sleep does not cut", cuts == 0);
+
+	return failures;
+}
+
 int test_pipeline_common(void)
 {
 	int failures = 0;
@@ -159,6 +248,7 @@ int test_pipeline_common(void)
 	int rc;
 
 	failures += test_rate_watch();
+	failures += test_sink_pressure();
 
 	CHECK("pipeline common gop zero", pipeline_common_gop_frames(0.0, 120) == 1);
 	CHECK("pipeline common gop fps zero", pipeline_common_gop_frames(1.0, 0) == 30);

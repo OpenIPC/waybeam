@@ -353,15 +353,19 @@ Key properties:
 
 ### Adaptive Bitrate
 
-If the SD card can't keep up with the configured recording bitrate, the
-recording thread automatically reduces ch1 bitrate:
+If the consumer can't keep up with ch1 (the SD card, or in dual-stream a
+`unix://` reader: with `outgoing.allowUnixEncoderStall`, or above about
+31 fps without it), the thread automatically reduces ch1 bitrate (Star6E and
+Maruko; `udp://` never blocks, so it is never cut):
 
-- After each frame write, peeks at queue depth to detect backpressure
-- If >80% of frames have another queued for 3 consecutive seconds,
-  reduces bitrate by 10%
+- Times each frame's write or send; the encoder drops input frames rather
+  than queueing them, so a queue depth does not show it
+- If the write or send held the thread for over an eighth of two 3 s
+  windows in a row, reduces bitrate by 10%
 - Floor at 25% of original bitrate (minimum 1 Mbps)
 - Bitrate stays reduced for the rest of the session (no recovery)
-- Avoids reacting to transient SD write stalls (single slow write)
+- One stall, however long (a card's pause, a segment's `fdatasync`),
+  loads one window only and does not cut
 
 ## Dual Channel HTTP API
 

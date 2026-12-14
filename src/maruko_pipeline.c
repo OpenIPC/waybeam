@@ -2982,15 +2982,12 @@ static void *maruko_dual_stream_thread(void *arg)
 	MarukoBackendContext *ctx = d->ctx;
 	uint32_t current_kbps = d->bitrate;
 	uint32_t min_kbps = d->bitrate / 4;
-	struct timespec interval_start;
-	unsigned int behind_count = 0;
-	unsigned int total_count = 0;
-	unsigned int pressure_seconds = 0;
+	PipelineSinkPressure pressure = {
+		.window_start_us = wb_monotonic_us() };
+	uint64_t sink_start_us, sink_end_us;
 
 	if (min_kbps < 1000)
 		min_kbps = 1000;
-
-	clock_gettime(CLOCK_MONOTONIC, &interval_start);
 
 	int venc_fd = maruko_mi_venc_get_fd(ctx->venc_device, d->channel);
 	if (ctx->cfg.verbose)
@@ -3049,6 +3046,7 @@ static void *maruko_dual_stream_thread(void *arg)
 			continue;
 		}
 
+		sink_start_us = wb_monotonic_us();
 		if (g_maruko_running) {
 			if (d->is_dual_stream) {
 				(void)maruko_video_send_frame(&stream,
@@ -3066,43 +3064,16 @@ static void *maruko_dual_stream_thread(void *arg)
 			}
 		}
 
+		sink_end_us = wb_monotonic_us();
 		(void)maruko_mi_venc_release_stream(ctx->venc_device,
 			d->channel, &stream);
 
-		total_count++;
-		if (stat.curPacks >= 2)
-			behind_count++;
-
-		{
-			struct timespec now;
-			long long elapsed_ms;
-
-			clock_gettime(CLOCK_MONOTONIC, &now);
-			elapsed_ms = (long long)(now.tv_sec -
-				interval_start.tv_sec) * 1000LL +
-				(long long)(now.tv_nsec -
-				interval_start.tv_nsec) / 1000000LL;
-
-			if (elapsed_ms >= 1000) {
-				if (total_count > 0 &&
-				    behind_count > total_count * 4 / 5) {
-					pressure_seconds++;
-					if (pressure_seconds >= 3) {
-						dual_reduce_bitrate(
-							ctx->venc_device,
-							d->channel,
-							&current_kbps,
-							min_kbps);
-						pressure_seconds = 0;
-					}
-				} else {
-					pressure_seconds = 0;
-				}
-				behind_count = 0;
-				total_count = 0;
-				interval_start = now;
-			}
-		}
+		if (pipeline_common_sink_pressure(&pressure,
+		    sink_end_us - sink_start_us, sink_end_us) &&
+		    dual_reduce_bitrate(ctx->venc_device, d->channel,
+		    &current_kbps, min_kbps) != 0)
+			fprintf(stderr, "[maruko][dual] backpressure: bitrate "
+				"cut refused by the encoder\n");
 	}
 
 	if (venc_fd >= 0)

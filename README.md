@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.33","backend":"star6e","contract_version":"0.50.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.34","backend":"star6e","contract_version":"0.50.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1595,8 +1595,8 @@ Key properties:
   quality. Stream at 30 fps 4 Mbps over WiFi while recording at 120 fps
   20 Mbps to SD card. Four modes: off, mirror, dual, dual-stream.
 - **Recording thread** — dedicated pthread drains the secondary encoder
-  channel at full speed, with adaptive bitrate reduction (10 %/s) if
-  the SD card can't keep up.
+  channel at full speed, with adaptive bitrate reduction (10 % per 6 s)
+  if the SD card can't keep up.
 - **File rotation** — splits at IDR keyframe boundaries by time
   (default 5 minutes) or size (default 500 MB). Each segment is
   independently playable.
