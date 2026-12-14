@@ -38,7 +38,7 @@ void star6e_video_reset(Star6eVideoState *state)
 }
 
 void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
-	uint32_t sensor_framerate)
+	uint32_t sensor_framerate, uint16_t sidecar_port)
 {
 	RtpSessionState session;
 
@@ -71,7 +71,7 @@ void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
 		stream_metrics_start(&state->verbose_metrics, &now);
 	}
 
-	rtp_sidecar_sender_init(&state->sidecar, vcfg->outgoing.sidecar_port);
+	rtp_sidecar_sender_init(&state->sidecar, sidecar_port);
 }
 
 size_t star6e_video_send_frame(Star6eVideoState *state,

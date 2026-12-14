@@ -378,7 +378,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.31","backend":"star6e","contract_version":"0.48.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.96.32","backend":"star6e","contract_version":"0.49.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -1511,9 +1511,9 @@ gst-launch-1.0 \
 | `record.format` | string | restart | `"ts"` (MPEG-TS + audio) or `"hevc"` (raw); on Maruko only `"ts"` is implemented |
 | `record.max_seconds` | uint | restart | Rotate file after N seconds (0 = off) |
 | `record.max_mb` | uint | restart | Rotate file after N MB (0 = off) |
-| `record.bitrate` | uint | restart | Dual mode: ch1 bitrate in kbps (0 = same as video0) |
+| `record.bitrate` | uint | restart | Dual mode: ch1 bitrate in kbps (0 = 8000; Maruko: video0's bitrate, else 8000) |
 | `record.fps` | uint | restart | Dual mode: ch1 fps, at most the sensor's programmed rate (0 = that rate) |
-| `record.gop_size` | double | restart | Dual mode: ch1 GOP in seconds (0 = same as video0) |
+| `record.gop_size` | double | restart | Dual mode: ch1 GOP in seconds, 0-20 (0 = one second) |
 | `record.server` | string | restart | Dual-stream: second RTP destination URI |
 
 Backend support:

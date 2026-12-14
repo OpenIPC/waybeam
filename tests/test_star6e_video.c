@@ -66,7 +66,9 @@ static int test_star6e_video_init_rtp_state(void)
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e video rtp output init", ret == 0);
 
-	star6e_video_init(&state, &cfg, 60);
+	/* Port 0 is how the dual-stream ch1 opens no sidecar of its own. */
+	star6e_video_init(&state, &cfg, 60, 0);
+	CHECK("star6e video no sidecar on port 0", state.sidecar.fd < 0);
 	CHECK("star6e video rtp payload", state.rtp_payload_size == 1400);
 	CHECK("star6e video rtp sensor fps", state.sensor_framerate == 60);
 	CHECK("star6e video rtp frame ticks", state.rtp_frame_ticks == 1500);
@@ -106,7 +108,8 @@ static int test_star6e_video_send_frame_rtp(void)
 	CHECK("star6e video send prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e video send output init", ret == 0);
-	star6e_video_init(&state, &cfg, 30);
+	star6e_video_init(&state, &cfg, 30,
+		cfg.outgoing.sidecar_port);
 	seq_before = state.rtp_state.seq;
 	ts_before = state.rtp_state.timestamp;
 
@@ -193,7 +196,8 @@ static int test_star6e_video_fec_payload_derived(void)
 		sock >= 0 && star6e_output_prepare(&setup, uri, 0) == 0 &&
 		star6e_output_init(&output, &setup) == 0 &&
 		star6e_output_set_fec(&output, 1) == 0);
-	star6e_video_init(&state, &cfg, 60);
+	star6e_video_init(&state, &cfg, 60,
+		cfg.outgoing.sidecar_port);
 
 	(void)star6e_video_send_frame(&state, &output, &stream, 1, 0, NULL,
 		NULL, 0);
@@ -239,7 +243,8 @@ static int test_star6e_video_send_frame_disabled(void)
 	CHECK("star6e video disabled prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e video disabled output init", ret == 0);
-	star6e_video_init(&state, &cfg, 30);
+	star6e_video_init(&state, &cfg, 30,
+		cfg.outgoing.sidecar_port);
 	seq_before = state.rtp_state.seq;
 	ts_before = state.rtp_state.timestamp;
 
@@ -293,7 +298,8 @@ static int test_star6e_video_sidecar_ext(void)
 	CHECK("star6e sidecar prepare", ret == 0);
 	ret = star6e_output_init(&output, &setup);
 	CHECK("star6e sidecar output init", ret == 0);
-	star6e_video_init(&state, &cfg, 30);
+	star6e_video_init(&state, &cfg, 30,
+		cfg.outgoing.sidecar_port);
 
 	memset(&sidecar_addr, 0, sizeof(sidecar_addr));
 	sidecar_addr.sin_family = AF_INET;

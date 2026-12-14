@@ -1,5 +1,54 @@
 # History
 
+## [0.96.32] - 2026-12-13
+
+- **Star6E: the `dual-stream` ch1 can sleep.** `GET
+  /api/v1/dual/set?awake=0` stops ch1 taking pictures
+  (`MI_VENC_StopRecvPic`) and keeps its VPE bind, the soft pause the JPEG
+  channel already idles in between captures; `awake=1` resumes it, and the
+  SDK emits an IDR on that resume, so a receiver joining ch1 gets a keyframe
+  without asking for one. A sleeping ch1 costs no encoder time and sends
+  nothing. Meant for a ch1 that feeds an occasional viewer (a live view
+  program beside venc wakes it while someone watches).
+  - `GET /api/v1/dual/status` gains `awake`; `/api/v1/dual/idr` answers
+    `409` while ch1 sleeps (the SDK refuses an IDR on a stopped channel).
+  - Runtime state only: never saved, and every pipeline start brings ch1
+    back awake, so nothing changes for a setup that does not call it.
+  - Refused with `409` in `dual` mode, where ch1 is the recorder.
+  - Neither call rebinds, so the live channel stays the one bound last on
+    the VPE port (the lower encoder delay, 0.96.28).
+  - Maruko keeps `dual/set` at 501; its port follows hardware validation.
+  - Measured on IMX335 (.119, 720p60 main, ch1 30 fps 2 Mbit/s, 3 min
+    per run, the probe reading `frame_ready_us - capture_us` from the
+    sidecar): main-stream encode time p50/p99 4.56/5.30 and 4.30/5.05 ms
+    with no dual (two runs), 4.85/5.34 and 4.39/4.90 ms with ch1 asleep,
+    4.98/5.55 ms with ch1 awake; 60.09 fps and no frame gaps in every
+    run. Asleep, ch1 sent no packet in 3 min. 50 sleep/wake cycles: every
+    wake opened on VPS/SPS/PPS + IDR, the first packet arrived 58 ms
+    (median, 75 ms worst) after the HTTP call, and the main stream held
+    60.08 fps with no gaps throughout.
+- **`record.gopSize` is range-checked: 0-20 s** (0 = one second, on every
+  backend; the docs said "same as video0"). Config load and `/api/v1/set`
+  refuse anything else, and `/api/v1/dual/set?gop=` takes above 0 up to
+  20. A negative or huge value used to reach a float-to-int conversion
+  with undefined behaviour, and a huge one left ch1 silently unstarted.
+- **ch1's backpressure bitrate cut shows in `/api/v1/dual/status`.** The
+  ch1 drain thread lowers ch1's bitrate 10 % at a time when its consumer
+  falls behind; `/dual/status` kept reporting the configured rate. On
+  Star6E the cut now goes through the `dual/set` path, under its lock and
+  from the rate actually running (it used to start from the thread's own
+  copy, so a live `bitrate=` in between was undone), and its duplicate of
+  the attribute write is gone. Maruko reports what its reducer applied.
+- **Star6E dual-stream: the sidecar reports the main stream again.** ch1
+  opened its own sidecar socket on `outgoing.sidecarPort` (`SO_REUSEADDR`).
+  Bound last, it received every SUBSCRIBE, so a sidecar consumer (the
+  waybeam-now OSD's fps/Mbit/s line, the ground's pipeline stats) got
+  ch1's frames instead of the radio stream's. Measured on .119: a
+  subscriber saw only ch1's 25 fps with two sockets on 5602; with the fix,
+  one socket, and the main stream's 60 fps. ch1 opens no sidecar now;
+  Maruko's ch1 never did.
+- Contract 0.49.0 (additive). No config change.
+
 ## [0.96.31] - 2026-12-13
 
 - **Star6E: the cold-VIF respawn option is gone (no behaviour change).** A

@@ -30,9 +30,10 @@ typedef struct {
 /** Reset video state to uninitialized (safe to reuse). */
 void star6e_video_reset(Star6eVideoState *state);
 
-/** Initialize video RTP state and payload adaptation. */
+/** Initialize video RTP state and payload adaptation.  sidecar_port 0
+ *  opens no sidecar (the dual-stream ch1). */
 void star6e_video_init(Star6eVideoState *state, const VencConfig *vcfg,
-	uint32_t sensor_framerate);
+	uint32_t sensor_framerate, uint16_t sidecar_port);
 
 /** Send one encoded frame via configured output mode.
  *  detect_blob/detect_len (optional, NULL/0 = none) is a pre-serialised
