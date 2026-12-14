@@ -693,15 +693,19 @@ static int test_field_support_by_backend(void)
 	CHECK("record format supported cv610",
 		venc_api_field_supported_for_backend("cv610",
 			"record.format") == 1);
-	/* dual / dual-stream need a second VENC channel, which this backend
-	 * does not create — so the fields that only describe that channel stay
-	 * unsupported rather than being accepted and ignored. */
-	CHECK("record bitrate unsupported cv610",
+	/* dual-stream's ch1 (cv610_dual.c) is what these describe. */
+	CHECK("record bitrate supported cv610",
 		venc_api_field_supported_for_backend("cv610",
-			"record.bitrate") == 0);
-	CHECK("record server unsupported cv610",
+			"record.bitrate") == 1);
+	CHECK("record fps supported cv610",
 		venc_api_field_supported_for_backend("cv610",
-			"record.server") == 0);
+			"record.fps") == 1);
+	CHECK("record gopSize supported cv610",
+		venc_api_field_supported_for_backend("cv610",
+			"record.gopSize") == 1);
+	CHECK("record server supported cv610",
+		venc_api_field_supported_for_backend("cv610",
+			"record.server") == 1);
 	CHECK("snapshot enabled supported cv610",
 		venc_api_field_supported_for_backend("cv610",
 			"snapshot.enabled") == 1);

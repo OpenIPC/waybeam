@@ -116,7 +116,9 @@ simultaneously recording at 120fps 20 Mbps to SD card.
 
 In **dual-stream** mode, both channels stream via RTP to different
 destinations. Ch0 uses `outgoing.server`, ch1 uses `record.server`.
-No recording to SD card.
+No recording to SD card. Star6E, Maruko and (from 0.96.33) CV610; Maruko
+and CV610 send ch1 to a `udp://` server only. On CV610 ch1 has the main
+stream's size, since it shares its VPSS output.
 
 ### Dual mode config example
 
@@ -378,7 +380,7 @@ wget -q -O- "http://<device>:<port>/api/v1/dual/set?gop=1.0"
 # Request IDR on ch1
 wget -q -O- "http://<device>:<port>/api/v1/dual/idr"
 
-# Put ch1 to sleep / wake it (dual-stream only, Star6E)
+# Put ch1 to sleep / wake it (dual-stream only, Star6E and CV610)
 wget -q -O- "http://<device>:<port>/api/v1/dual/set?awake=0"
 wget -q -O- "http://<device>:<port>/api/v1/dual/set?awake=1"
 ```

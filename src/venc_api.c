@@ -1015,12 +1015,14 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 			 * prevent. */
 			"snapshot.enabled", "snapshot.quality",
 			"snapshot.channel",
-			/* Recording, mirror mode only.  record.bitrate/fps/
-			 * gop_size/server describe a second VENC channel that
-			 * dual and dual-stream would need; those modes are not
+			/* Recording: mirror mode, and dual-stream's ch1
+			 * (cv610_dual.c), which record.bitrate/fps/gop_size/
+			 * server describe.  "dual" (ch1 to the card) is not
 			 * implemented on this backend. */
 			"record.enabled", "record.dir", "record.format",
 			"record.mode", "record.max_seconds", "record.max_mb",
+			"record.bitrate", "record.fps", "record.gop_size",
+			"record.server",
 			"debug.show_osd",
 			"discovery.enabled", "discovery.service_type",
 			"discovery.name", "discovery.bare_alias",
@@ -3690,6 +3692,8 @@ static int handle_record_status(int fd, const HttpRequest *req, void *ctx)
 #else
 #include "star6e_controls.h"
 #endif
+#else
+#include "cv610_dual.h"
 #endif
 
 static struct {
@@ -3854,7 +3858,30 @@ static int dual_apply_awake(int awake)
 	return (awake ? MI_VENC_StartRecvPic(g_dual.channel)
 		: MI_VENC_StopRecvPic(g_dual.channel)) == 0 ? 0 : -1;
 }
-#endif /* HAVE_BACKEND_STAR6E */
+#elif HAVE_BACKEND_CV610
+/* CV610's ch1 lives in cv610_dual.c; a wake there resets the channel, so
+ * it too opens on an IDR. */
+static int dual_apply_bitrate(uint32_t kbps)
+{
+	if (cv610_dual_set_bitrate(kbps) != 0)
+		return -1;
+	g_dual.bitrate = kbps;
+	return 0;
+}
+
+static int dual_apply_gop(uint32_t gop_frames)
+{
+	if (cv610_dual_set_gop(gop_frames) != 0)
+		return -1;
+	g_dual.gop = gop_frames;
+	return 0;
+}
+
+static int dual_apply_awake(int awake)
+{
+	return cv610_dual_set_awake(awake);
+}
+#endif /* HAVE_BACKEND_STAR6E / HAVE_BACKEND_CV610 */
 
 #if HAVE_BACKEND_STAR6E
 int venc_api_dual_reduce_bitrate(uint32_t min_kbps, uint32_t *from,
@@ -3877,7 +3904,9 @@ int venc_api_dual_reduce_bitrate(uint32_t min_kbps, uint32_t *from,
 	pthread_mutex_unlock(&g_dual_mutex);
 	return ret;
 }
+#endif /* HAVE_BACKEND_STAR6E */
 
+#if HAVE_BACKEND_STAR6E || HAVE_BACKEND_CV610
 /* dual/set?awake=0|1, value at v.  Called with g_dual_mutex held;
  * releases it and answers. */
 static int dual_set_awake(int fd, const char *v)
@@ -3913,7 +3942,7 @@ static int dual_set_awake(int fd, const char *v)
 		awake ? "true" : "false");
 	return httpd_send_json(fd, 200, buf);
 }
-#endif
+#endif /* HAVE_BACKEND_STAR6E || HAVE_BACKEND_CV610 */
 
 static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 {
@@ -3923,13 +3952,13 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 
 	(void)ctx;
 
-	/* dual_apply_{bitrate,gop} below operate through MI_VENC_*ChnAttr
-	 * macros that bind to the Star6E i6_venc_chn struct layout.  On
-	 * Maruko the venc library expects i6c_venc_chn (different layout)
-	 * and the call path is wrong.  Until dual_apply_* is ported to the
-	 * Maruko binding, refuse the write rather than corrupt the channel
-	 * attr struct. */
-#if !HAVE_BACKEND_STAR6E
+	/* On Star6E dual_apply_* go through MI_VENC_*ChnAttr macros that bind
+	 * to the Star6E i6_venc_chn struct layout; on CV610 through
+	 * cv610_dual.c.  On Maruko the venc library expects i6c_venc_chn
+	 * (different layout) and the call path is wrong.  Until dual_apply_*
+	 * is ported to the Maruko binding, refuse the write rather than
+	 * corrupt the channel attr struct. */
+#if !HAVE_BACKEND_STAR6E && !HAVE_BACKEND_CV610
 	(void)req; (void)buf; (void)q; (void)ret;
 	return httpd_send_error(fd, 501, "not_implemented",
 		"dual/set not implemented on this backend");
@@ -3966,7 +3995,7 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 		pthread_mutex_unlock(&g_dual_mutex);
 		if (ret != 0)
 			return httpd_send_error(fd, 500, "apply_failed",
-				"MI_VENC_SetChnAttr failed");
+				"encoder refused the change");
 		snprintf(buf, sizeof(buf),
 			"{\"ok\":true,\"data\":{\"field\":\"bitrate\",\"value\":%u}}",
 			kbps);
@@ -3987,7 +4016,7 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 		pthread_mutex_unlock(&g_dual_mutex);
 		if (ret != 0)
 			return httpd_send_error(fd, 500, "apply_failed",
-				"MI_VENC_SetChnAttr failed");
+				"encoder refused the change");
 		snprintf(buf, sizeof(buf),
 			"{\"ok\":true,\"data\":{\"field\":\"gop\",\"value\":%.2f,\"frames\":%u}}",
 			gop_sec, frames);
@@ -3997,7 +4026,7 @@ static int handle_dual_set(int fd, const HttpRequest *req, void *ctx)
 	pthread_mutex_unlock(&g_dual_mutex);
 	return httpd_send_error(fd, 400, "unknown_param",
 		"Supported: bitrate, gop, awake");
-#endif /* HAVE_BACKEND_STAR6E */
+#endif /* HAVE_BACKEND_STAR6E || HAVE_BACKEND_CV610 */
 }
 
 static int handle_idr_stats(int fd, const HttpRequest *req, void *ctx)
@@ -4255,13 +4284,7 @@ static int handle_resilience_status(int fd, const HttpRequest *req, void *ctx)
 
 static int handle_dual_idr(int fd, const HttpRequest *req, void *ctx)
 {
-#if HAVE_BACKEND_CV610
-	(void)req;
-	(void)ctx;
-	return httpd_send_error(fd, 501, "not_implemented",
-		"dual VENC is not available on CV610");
-#else
-	MI_VENC_CHN ch;
+	int ch;
 	int ret;
 
 	(void)req; (void)ctx;
@@ -4282,17 +4305,20 @@ static int handle_dual_idr(int fd, const HttpRequest *req, void *ctx)
 	ch = g_dual.channel;
 	pthread_mutex_unlock(&g_dual_mutex);
 
-	if (!idr_rate_limit_allow((int)ch))
+	if (!idr_rate_limit_allow(ch))
 		return httpd_send_json(fd, 200,
 			"{\"ok\":true,\"data\":{\"idr\":true,\"coalesced\":true}}");
 
+#if HAVE_BACKEND_CV610
+	ret = cv610_dual_request_idr();
+#else
 	ret = MI_VENC_RequestIdr(ch, 1);
+#endif
 	if (ret != 0)
 		return httpd_send_error(fd, 500, "idr_failed",
-			"MI_VENC_RequestIdr failed");
+			"encoder refused the IDR request");
 
 	return httpd_send_json(fd, 200, "{\"ok\":true,\"data\":{\"idr\":true}}");
-#endif
 }
 
 /* ── Sensor modes ────────────────────────────────────────────────────── */

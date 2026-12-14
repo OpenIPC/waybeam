@@ -2,6 +2,7 @@
 
 #include "audio_out.h"
 #include "cv610_audio.h"
+#include "cv610_dual.h"
 #include "cv610_encoder_config.h"
 #include "pipeline_common.h"
 #include "cv610_iq.h"
@@ -560,6 +561,7 @@ static int cv610_apply_max_payload_size(uint16_t size)
 	if (!ctx)
 		return -1;
 	__atomic_store_n(&ctx->max_payload_size, size, __ATOMIC_RELEASE);
+	cv610_dual_set_max_payload(size);
 	return 0;
 }
 
@@ -2451,6 +2453,40 @@ static int cv610_apply_rc_tuning(uint32_t sweep)
 	return 0;
 }
 
+/* dual-stream ch1, another consumer of the main channel's source, with
+ * Star6E's defaults: record.fps 0 = the main rate (and never above it),
+ * bitrate 0 = 8000 kbit/s, gopSize 0 = one second.  Non-fatal: the main
+ * stream runs without it, and /api/v1/dual/status says active:false. */
+static void cv610_start_dual(Cv610RunnerContext *ctx, const ot_mpp_chn *source)
+{
+	const VencConfigRecord *rec = &ctx->config.record;
+	Cv610DualConfig dcfg = {
+		.width = ctx->pipeline.out_width,
+		.height = ctx->pipeline.out_height,
+		.src_fps = ctx->pipeline.fps,
+		.fps = rec->fps && rec->fps < ctx->pipeline.fps ?
+			rec->fps : ctx->pipeline.fps,
+		.bitrate_kbps = rec->bitrate ? rec->bitrate : 8000,
+		.max_payload = ctx->config.outgoing.max_payload_size,
+		.connected = ctx->config.outgoing.connected_udp,
+		.server = rec->server,
+	};
+
+	/* 0 = one second; any other interval at least one frame, as
+	 * dual/set?gop= rounds it. */
+	dcfg.gop_frames = (uint32_t)(rec->gop_size * dcfg.fps + 0.5);
+	if (rec->gop_size <= 0.0)
+		dcfg.gop_frames = dcfg.fps;
+	else if (dcfg.gop_frames < 1)
+		dcfg.gop_frames = 1;
+	if (cv610_dual_start(source, &dcfg) != 0) {
+		fprintf(stderr, "WARNING: dual-stream ch1 not started\n");
+		return;
+	}
+	venc_api_dual_register(CV610_DUAL_VENC_CHN, dcfg.bitrate_kbps,
+		dcfg.fps, dcfg.gop_frames, 1);
+}
+
 static int cv610_venc_start(Cv610RunnerContext *ctx)
 {
 	Cv610EncoderConfig enc;
@@ -2620,6 +2656,8 @@ static int cv610_venc_start(Cv610RunnerContext *ctx)
 		venc_jpeg_set_source(&source);
 		(void)venc_jpeg_init(&jcfg);
 	}
+	if (strcmp(ctx->config.record.mode, "dual-stream") == 0)
+		cv610_start_dual(ctx, &source);
 
 	printf("> CV610 H.265 %ux%u@%u CBR=%u kbit/s GOP=%.2fs/%uf\n",
 		ctx->pipeline.out_width, ctx->pipeline.out_height, ctx->pipeline.fps,
@@ -2632,8 +2670,10 @@ static void cv610_venc_stop(Cv610RunnerContext *ctx)
 	ot_mpp_chn source = { OT_ID_VPSS, CV610_VPSS_GRP, CV610_VPSS_CHN };
 	ot_mpp_chn destination = { OT_ID_VENC, 0, CV610_VENC_CHN };
 
-	/* Before the source it is bound to goes away — the snapshot channel is
-	 * the other consumer of `source`. */
+	/* Before the source they are bound to goes away — the dual-stream ch1
+	 * and the snapshot channel are the other consumers of `source`. */
+	venc_api_dual_unregister();
+	cv610_dual_stop();
 	venc_jpeg_shutdown();
 
 	if (ctx->venc_bound) {
@@ -3027,14 +3067,15 @@ static int cv610_init(void *opaque)
 				ctx->config.fpv.roi_center);
 	}
 
-	/* Auto-start.  Only "mirror" is implemented here: dual and dual-stream
-	 * need a second VENC channel, deliberately deferred (docs/CV610_BACKEND.md).
-	 * An unimplemented mode is refused loudly rather than silently recording
-	 * the wrong channel. */
+	/* Auto-start.  Only "mirror" records here: "dual" would record ch1 to
+	 * the card, which is not implemented, and is refused loudly rather than
+	 * silently recording the wrong channel.  "dual-stream" records nothing
+	 * (its ch1 streams, started in cv610_venc_start). */
 	if (ctx->config.record.enabled && ctx->config.record.dir[0]) {
 		if (strcmp(ctx->config.record.mode, "mirror") == 0)
 			cv610_record_start(ctx, ctx->config.record.dir);
-		else if (strcmp(ctx->config.record.mode, "off") != 0)
+		else if (strcmp(ctx->config.record.mode, "off") != 0 &&
+			 strcmp(ctx->config.record.mode, "dual-stream") != 0)
 			fprintf(stderr, "WARNING: record.mode=%s is not implemented "
 				"on CV610; recording not started (mirror only)\n",
 				ctx->config.record.mode);

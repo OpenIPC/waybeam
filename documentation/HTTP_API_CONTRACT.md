@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.49.0`
+- `contract_version`: `0.50.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -111,8 +111,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.32",
-    "contract_version": "0.49.0",
+    "app_version": "0.96.33",
+    "contract_version": "0.50.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -1581,7 +1581,7 @@ Live-change secondary VENC channel parameters. Supported parameters:
 |-----------|------|-------------|
 | `bitrate` | uint | Bitrate in kbps, applied immediately via `MI_VENC_SetChnAttr`. No IDR is *requested*; `dual_apply_bitrate()` only updates the channel attribute. Note that on Star6E `MI_VENC_SetChnAttr` emits an IDR of its own (measured 2026-08-23), so a rate change still produces a keyframe — it is simply not one venc asked for and it is not counted in `/api/v1/idr/stats`. For an explicit ch1 resync point use `/api/v1/dual/idr`. |
 | `gop` | double | GOP interval in seconds, above 0 and at most 20 (converted to frames using ch1 fps) |
-| `awake` | 0 or 1 | From contract 0.49.0, `dual-stream` only. `0` puts ch1 to sleep: it stops taking pictures (`MI_VENC_StopRecvPic`) but keeps its VPE bind, so it costs no encoder time and sends nothing. `1` wakes it (`MI_VENC_StartRecvPic`), and the SDK emits an IDR on that resume, so a receiver joining ch1 gets a keyframe without asking for one. Repeating the current state is a no-op. Runtime state only: never written to the config, and every pipeline start (boot, SIGHUP rebuild, respawn) brings ch1 back awake. In `dual` mode ch1 is the recorder, so `awake` is refused with `409`. |
+| `awake` | 0 or 1 | From contract 0.49.0 (Star6E; CV610 from 0.50.0), `dual-stream` only. `0` puts ch1 to sleep: it stops taking pictures (`MI_VENC_StopRecvPic`; on CV610 `ss_mpi_venc_stop_chn`) but keeps its bind (Star6E: VPE; CV610: VPSS), so it costs no encoder time and sends nothing. `1` wakes it. On Star6E that is `MI_VENC_StartRecvPic`, and the SDK emits an IDR on that resume, so a receiver joining ch1 gets a keyframe without asking for one. CV610's start does not emit one, so there the wake resets the channel first (`ss_mpi_venc_reset_chn`): the next picture is an IDR and nothing buffered before the sleep goes out. Repeating the current state is a no-op. Runtime state only: never written to the config, and every pipeline start (boot, SIGHUP rebuild, respawn) brings ch1 back awake. In `dual` mode ch1 is the recorder, so `awake` is refused with `409`. |
 
 ```bash
 # Change ch1 bitrate to 10 Mbps
@@ -1613,7 +1613,7 @@ Error `409` — `awake` in `dual` mode (`not_dual_stream`).
 
 Error `501` — backend does not support live dual/set (Maruko).  The Star6E
 binding owns the low-level `MI_VENC_*ChnAttr` write path; a Maruko port has
-not landed yet.
+not landed yet.  CV610 serves it from contract 0.50.0.
 
 ### `GET /api/v1/dual/idr`
 
@@ -1983,13 +1983,13 @@ in Notes. As of `contract_version: 0.29.0`:
 
 | Feature / Endpoint | Star6E | Maruko | Notes |
 |---|---|---|---|
-| `/api/v1/record/{start,stop}` | yes | yes | Maruko has polled the start/stop flags since it registered `venc_api_set_record_http_control_supported(true)`; the older **501** row was stale. Config-driven recording (`record.enabled=true` + `record.mode="mirror"\|"dual"`) works on both. **CV610 from 0.20.0**, `record.mode=mirror` only: the drain loop polls the same flags. `dual`/`dual-stream` need a second VENC channel and are refused with a warning rather than silently recording ch0. |
+| `/api/v1/record/{start,stop}` | yes | yes | Maruko has polled the start/stop flags since it registered `venc_api_set_record_http_control_supported(true)`; the older **501** row was stale. Config-driven recording (`record.enabled=true` + `record.mode="mirror"\|"dual"`) works on both. **CV610 from 0.20.0**, `record.mode=mirror` only: the drain loop polls the same flags. `dual` (ch1 to the card) is refused with a warning rather than silently recording ch0; `dual-stream` records nothing and runs on CV610 from contract 0.50.0 (see `/api/v1/dual/*`). |
 | `/api/v1/record/status` | live counters | live counters | Both backends register a status callback against the live `Star6eTsRecorderState`; Maruko reflects daemon-config-driven recording (mirror/dual). **CV610 from 0.20.0** registers the same callback. |
 | `/api/v1/recordings*` | yes | yes | File listing/download/delete works against `record.dir` regardless of which backend wrote the file. |
 | `/api/v1/audio/status` | yes | yes | Both backends register `query_audio_status`. |
 | `/api/v1/audio/play`, `/stop`, `/playback` | **404** | **404** | **CV610-only from 0.96.18**, and only with `audio.speaker=true`. Speaker playback of WAV and Ogg Opus clips, tones and an RTP Opus stream. |
-| `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,awake,channel,bitrate,fps,gop` when on; `awake` from contract 0.49.0).  `/dual/idr` returns 200 when active, 404 when not, 409 while ch1 is asleep. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. |
-| `/api/v1/dual/set` | yes | **501** | Star6E-only: the underlying `MI_VENC_*ChnAttr` write path binds to `i6_venc_chn`, but Maruko's venc library expects `i6c_venc_chn` (different layout). Maruko returns 501 until the call path is ported. |
+| `/api/v1/dual/status`, `/dual/idr` | yes | yes | `/dual/status` always 200 (`active:false` when off, `active:true,awake,channel,bitrate,fps,gop` when on; `awake` from contract 0.49.0).  `/dual/idr` returns 200 when active, 404 when not, 409 while ch1 is asleep. Maruko HTTP registration landed in 0.10.4 — earlier Maruko builds returned 404 from these even when `record.mode=dual` was running. **CV610 from contract 0.50.0**, `dual-stream` only (ch1 is a second H.265 channel on the main stream's VPSS output, `udp://` only); before that `/dual/idr` returned 501 there. |
+| `/api/v1/dual/set` | yes | **501** | The underlying `MI_VENC_*ChnAttr` write path binds to `i6_venc_chn`, but Maruko's venc library expects `i6c_venc_chn` (different layout). Maruko returns 501 until the call path is ported. **CV610 from contract 0.50.0**: `bitrate`, `gop` and `awake`, through `ss_mpi_venc_*_chn_attr` and stop/reset/start of ch1. |
 | `/api/v1/iq` and `/api/v1/iq/set` | full (≈45 params) | full (parity in `maruko_iq.c`) | Star6E/Maruko share one IQ table schema. **CV610 also serves these from 0.18.4, in a DIFFERENT shape** — see "CV610 IQ response shape" below. `/api/v1/iq/import` stays Star6E/Maruko-only and 501s on CV610 (advertised as `routes.iq_import:false`). |
 | `/api/v1/iq/export_bin` | **501** | **501** | **CV610-only from 0.81.0** (advertised as `routes.iq_export_bin`). Serializes the live ISP to a PQTools `.bin` through the vendor `libbin.so`, at the fixed path `/tmp/isp_export.bin`. The SigmaStar backends round-trip IQ as JSON instead, so they register no `export_isp_bin` callback. |
 | `isp.sensorBin` (`.bin` import) | live, `MI_ISP_*CmdLoadBinFile` | live, same | **CV610 from 0.81.0**, but a DIFFERENT format and library: HiSilicon PQ images via `OT_PQ_BIN_ImportBinData`. The two families are not interchangeable despite the shared field and extension. On CV610 an empty value is a no-op — there is no `/etc/sensors/<sensor>.bin` fallback. |
@@ -2006,6 +2006,11 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`), programmed through `pipeline_common_roi_region`. `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **A negative `roi_qp` only ever raises QP (from 0.96.12).** The whole map is lifted by `|roi_qp|`: the innermost band is programmed at delta 0, the outer bands at `|roi_qp|` minus their taper, and a full-frame region at index 0 puts everything outside the bands at `+|roi_qp|` (so `roi_steps + 1` regions, at most 5). The centre is still `|roi_qp|` sharper than the edges, but CBR now pays for it by *lowering* the frame QP instead of raising it. Before 0.96.12 the delta was subtracted from the frame QP, CBR raised the base QP roughly 1:1 to compensate and pinned at the RC ceiling once `base_qp + |roi_qp|` passed it, and the target was missed by multiples: on CV610 (OS02K10 1080p100, `roiQp -20`) **25x** a 1000 kbps target with every frame at QP 51, and 1.4x / 5.8x / 12.0x with `max_qp` 45/40/35. With the lift the same bench held 98-100% of target at 1000, 4000, 10000 and 20000 kbps while the frame QP fell by 2-3 (45.5 -> 42.7 at 1000 kbps). `video0.max_qp` no longer interacts with `roi_qp` that way: a frame QP already at the ceiling only leaves the edges no room to get coarser. Since 0.80.0 a sustained overrun from any cause is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.50.0` (additive; from venc 0.96.33): `record.mode=dual-stream` on
+  CV610. `record.bitrate`, `record.fps`, `record.gopSize` and
+  `record.server` are supported there now, and `/api/v1/dual/set`
+  (`bitrate`, `gop`, `awake`) and `/api/v1/dual/idr` serve ch1 instead of
+  answering 501. `record.server` must be `udp://`.
 - `0.49.0` (additive; from venc 0.96.32): `GET /api/v1/dual/set?awake=0|1`
   puts the `dual-stream` ch1 to sleep and wakes it (Star6E; Maruko keeps
   `dual/set` at 501). `GET /api/v1/dual/status` gains `awake`;
