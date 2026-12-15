@@ -1673,11 +1673,27 @@ static int star6e_pipeline_apply_intra_refresh(MI_VENC_CHN chn,
 int star6e_pipeline_reapply_intra_refresh(Star6ePipelineState *state,
 	const VencConfig *vcfg, uint32_t fps)
 {
+	Star6eIntraRefreshStatus ir;
+	int ret;
+
 	if (!state || !vcfg || fps == 0)
 		return -1;
 	/* The codec only reaches the derive step, which ignores it. */
-	return star6e_pipeline_apply_intra_refresh(state->venc_channel, vcfg,
+	ret = star6e_pipeline_apply_intra_refresh(state->venc_channel, vcfg,
 		state->image_height, fps, PT_H265);
+	/* The frame ring's GDR cycle follows the new stripe.  Only its length
+	 * is published here; the stream thread owns the position, and the
+	 * live write's bootstrap IDR restarts it. */
+	star6e_pipeline_intra_refresh_status(&ir);
+	if (ret == 0 && state->output.gdr_active && ir.active && ir.apply_ok &&
+	    ir.total_rows && ir.effective_lines_per_p) {
+		const uint32_t clen = (ir.total_rows + ir.effective_lines_per_p - 1) /
+			ir.effective_lines_per_p;
+
+		__atomic_store_n(&state->output.gdr_cycle_len,
+			clen > 255 ? 255 : (uint8_t)clen, __ATOMIC_RELAXED);
+	}
+	return ret;
 }
 
 static Star6eRefPredStatus g_ref_pred_status;

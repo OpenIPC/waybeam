@@ -9,8 +9,9 @@
   return) changed the rate but kept the old stripe: a 720p camera started
   at 100 fps and held at 50 live swept in 240 ms instead of 160 under
   `racing`/`sweep`. The stripe is now re-applied after every rate change, at
-  the rate control's fps, as at startup; on Maruko the sidecar's GDR
-  position follows it. The GOP was already re-derived on a live write.
+  the rate control's fps, as at startup, and the frame ring's GDR cycle
+  length (`gdr_len`) follows it; the stream thread alone moves the GDR
+  position and wraps it when the cycle shrinks. The GOP was already re-derived on a live write.
   CV610 has no live frame-rate path (a change restarts venc). Not yet
   verified on hardware.
 

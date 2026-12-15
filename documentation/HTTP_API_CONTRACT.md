@@ -1471,6 +1471,11 @@ Error `500 delete_failed` — filesystem error.
 Report the intra-refresh (GDR) state the encoder actually applied, as opposed
 to what was requested. Served by Star6E, Maruko and CV610.
 
+On Star6E and Maruko the stripe (`lines.effective`) is re-derived after every
+change of the encoder's rate (a live `video0.fps` write, the idle drop and its
+return), so the sweep keeps `target_ms`; this endpoint reports the stripe in
+force, not the startup one (0.96.37). The frame ring's `gdr_len` follows it.
+
 ```bash
 curl http://<device-ip>/api/v1/intra/status
 ```

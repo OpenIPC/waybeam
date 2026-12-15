@@ -2474,16 +2474,25 @@ static void maruko_update_output_resilience_flags(MarukoBackendContext *ctx)
 int maruko_pipeline_reapply_intra_refresh(MarukoBackendContext *ctx,
 	uint32_t fps)
 {
+	MarukoIntraRefreshStatus ir;
 	int ret;
 
 	if (!ctx || fps == 0)
 		return -1;
 	ret = maruko_apply_intra_refresh(ctx->venc_device, ctx->venc_channel,
 		&ctx->cfg, ctx->cfg.image_height, fps, ctx->cfg.rc_codec);
-	/* The sidecar's GDR position counts frames of the new sweep.  The
-	 * live fps write that got here also asks for an IDR, which restarts
-	 * the count on the stream thread. */
-	maruko_update_output_resilience_flags(ctx);
+	/* The frame ring's GDR cycle follows the new stripe.  Only its length
+	 * is published here; the stream thread owns the position, and the
+	 * live write's bootstrap IDR restarts it. */
+	maruko_pipeline_intra_refresh_status(&ir);
+	if (ret == 0 && ctx->output.gdr_active && ir.active && ir.apply_ok &&
+	    ir.total_rows && ir.effective_lines_per_p) {
+		const uint32_t clen = (ir.total_rows + ir.effective_lines_per_p - 1) /
+			ir.effective_lines_per_p;
+
+		__atomic_store_n(&ctx->output.gdr_cycle_len,
+			clen > 255 ? 255 : (uint8_t)clen, __ATOMIC_RELAXED);
+	}
 	return ret;
 }
 
