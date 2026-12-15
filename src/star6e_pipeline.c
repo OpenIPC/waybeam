@@ -1670,6 +1670,16 @@ static int star6e_pipeline_apply_intra_refresh(MI_VENC_CHN chn,
 	return 0;
 }
 
+int star6e_pipeline_reapply_intra_refresh(Star6ePipelineState *state,
+	const VencConfig *vcfg, uint32_t fps)
+{
+	if (!state || !vcfg || fps == 0)
+		return -1;
+	/* The codec only reaches the derive step, which ignores it. */
+	return star6e_pipeline_apply_intra_refresh(state->venc_channel, vcfg,
+		state->image_height, fps, PT_H265);
+}
+
 static Star6eRefPredStatus g_ref_pred_status;
 static pthread_mutex_t g_ref_pred_status_mutex = PTHREAD_MUTEX_INITIALIZER;
 

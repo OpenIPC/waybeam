@@ -200,6 +200,13 @@ int star6e_pipeline_set_sensor_fps(Star6ePipelineState *state, uint32_t fps);
  * every VPE->VENC bind. */
 uint32_t star6e_pipeline_running_fps(const Star6ePipelineState *state);
 
+/* Re-derive and re-apply ch0's intra refresh for the encoder rate `fps`.
+ * The stripe is sized in rows per frame for a sweep of fixed duration
+ * (150/500/1000 ms), so a live fps change must re-size it or the sweep
+ * stretches or shrinks with the rate.  Failure is logged, as at startup. */
+int star6e_pipeline_reapply_intra_refresh(Star6ePipelineState *state,
+	const VencConfig *vcfg, uint32_t fps);
+
 /** One-shot cold-boot fps re-kick.  Call once ~1.5s after pipeline start from
  *  the run loop; re-issues MI_SNR_SetFps to force the sensor timing register to
  *  the configured fps (the init-time kick fires before the ISP bin settles and

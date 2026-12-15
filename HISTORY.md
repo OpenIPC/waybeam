@@ -1,5 +1,19 @@
 # History
 
+## [0.96.37] - 2026-12-15
+
+- **Star6E and Maruko: a live frame-rate change keeps the intra-refresh
+  sweep's duration.** The stripe is sized in rows per frame for a sweep of
+  150, 500 or 1000 ms at the encoder's rate, and was sized only when the
+  pipeline started. A live `video0.fps` write (or the idle drop and its
+  return) changed the rate but kept the old stripe: a 720p camera started
+  at 100 fps and held at 50 live swept in 240 ms instead of 160 under
+  `racing`/`sweep`. The stripe is now re-applied after every rate change, at
+  the rate control's fps, as at startup; on Maruko the sidecar's GDR
+  position follows it. The GOP was already re-derived on a live write.
+  CV610 has no live frame-rate path (a change restarts venc). Not yet
+  verified on hardware.
+
 ## [0.96.36] - 2026-12-14
 
 - **CV610: a live bitrate write keeps the bitrate.** A live `video0.bitrate`

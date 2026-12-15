@@ -105,6 +105,30 @@ int test_intra_refresh(void)
 	intra_refresh_compute(INTRA_MODE_BALANCED, 1080, 0, 0, 0, 0.0, &ir);
 	CHECK("zero_fps_off", ir.mode == INTRA_MODE_OFF);
 
+	/* ── The sweep is a duration: its stripe must follow the rate ──
+	 * 720p (23 rows), fast, a racing/sweep GOP (explicit 2.0 s).  At 100 fps
+	 * a sweep is 12 frames of 2 rows (120 ms); at 50 fps 8 frames of 3 rows
+	 * (160 ms).  The 100 fps stripe left on a 50 fps encoder would take
+	 * 12 frames = 240 ms, which is why a live fps change re-applies it. */
+	{
+		IntraRefreshDerived at100, at50;
+
+		intra_refresh_compute(INTRA_MODE_FAST, 720, 100, 0, 0, 2.0, &at100);
+		intra_refresh_compute(INTRA_MODE_FAST, 720, 50, 0, 0, 2.0, &at50);
+		CHECK("720p_fast_rows", at100.total_rows == 23 && at50.total_rows == 23);
+		CHECK("720p100_fast_lines", at100.lines == 2);
+		CHECK("720p50_fast_lines", at50.lines == 3);
+		CHECK("720p_fast_explicit_gop_kept",
+			at100.gop_overridden && at50.gop_overridden);
+		/* frames a sweep takes, in ms, at the rate it runs at */
+		CHECK("720p100_sweep_ms_at_100",
+			(23 + at100.lines - 1) / at100.lines * 1000 / 100 == 120);
+		CHECK("720p50_sweep_ms_at_50",
+			(23 + at50.lines - 1) / at50.lines * 1000 / 50 == 160);
+		CHECK("720p100_stripe_stale_at_50",
+			(23 + at100.lines - 1) / at100.lines * 1000 / 50 == 240);
+	}
+
 	/* ── Null out is no-op (does not crash) ─────────────────────── */
 	intra_refresh_compute(INTRA_MODE_BALANCED, 1080, 60, 0, 0, 0.0, NULL);
 	CHECK("null_out_no_crash", 1);

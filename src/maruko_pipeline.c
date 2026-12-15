@@ -2471,6 +2471,22 @@ static void maruko_update_output_resilience_flags(MarukoBackendContext *ctx)
 	ctx->output.gdr_counter = 0;
 }
 
+int maruko_pipeline_reapply_intra_refresh(MarukoBackendContext *ctx,
+	uint32_t fps)
+{
+	int ret;
+
+	if (!ctx || fps == 0)
+		return -1;
+	ret = maruko_apply_intra_refresh(ctx->venc_device, ctx->venc_channel,
+		&ctx->cfg, ctx->cfg.image_height, fps, ctx->cfg.rc_codec);
+	/* The sidecar's GDR position counts frames of the new sweep.  The
+	 * live fps write that got here also asks for an IDR, which restarts
+	 * the count on the stream thread. */
+	maruko_update_output_resilience_flags(ctx);
+	return ret;
+}
+
 /* stab-fill: finish the manual-feed VENC bring-up.  The fill module pushes the
  * composed frames straight into the (NORMAL_FRMBASE, unbound) VENC input port
  * — device-proven at 50 fps.  Phase 5a's "the i6c VENC cannot be manually
