@@ -4251,8 +4251,7 @@ static int mk_mirror_record_open(MarukoBackendContext *ctx, const char *dir)
 	/* Dual: chn 1 feeds the file through its own drain thread, so the
 	 * mirror producer gate (!ctx->dual, see maruko_pipeline_process_stream)
 	 * never feeds this writer — starting one leaves an idle thread for the
-	 * whole session.  maruko_recorder_request_idr() names chn 1 here, not
-	 * the LIVE stream on chn 0.
+	 * whole session.
 	 *
 	 * Unlike Star6E, Maruko has no separate chn-1 start path to issue the
 	 * keyframe (star6e_runtime.c's dual_rec_thread_fn does it there), and
@@ -4411,11 +4410,8 @@ static void maruko_patch_stream_to_trail_n(i6c_venc_strm *s)
  * g_osd_enc_bytes in star6e_runtime.c. */
 static uint64_t g_osd_enc_bytes;
 
-/* Recorder start and split (RecorderRotation.request_idr) — Star6E parity,
- * see runtime_request_idr() in src/star6e_runtime.c.  These sites previously called the SDK directly,
- * so they were neither paced nor counted: the only IDR sources on any backend
- * outside /api/v1/idr/stats, which is precisely what made the contract's
- * "every source is paced and counted" claim false for Maruko. */
+/* Recorder start and split (RecorderRotation.request_idr).  Forced and counted:
+ * see idr_rate_limit_force(). */
 static void maruko_recorder_request_idr(void *opaque)
 {
 	MarukoBackendContext *ctx = opaque;

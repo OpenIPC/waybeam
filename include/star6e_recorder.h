@@ -58,8 +58,8 @@ typedef enum {
  *
  * A segment should open on an IRAP (h265 NAL 19 IDR_W_RADL / 20 IDR_N_LP):
  * mpv, and on Star6E ffmpeg too, show nothing from a file without one.  A
- * keyframing stream brings one at every parameter-set group (measured on
- * Star6E at resilience=off: 4 of 4), so there the cut just waits for it.
+ * keyframing stream brings one with every parameter-set group, so there the
+ * cut just waits for it.
  *
  * An intra-refresh stream (resilience=racing/range) never does: it emits bare
  * parameter sets (NAL 32/33/34) once per GOP, at the head of a refresh wave.
@@ -98,10 +98,10 @@ typedef struct {
 	time_t idr_requested_at;	/* 0: this segment has not asked */
 } RecorderRotation;
 
-/* How long a split waits for the keyframe it asked for.  In whole clock
- * seconds, so at least one.  The wave head alone is no deadline: some presets
- * send one every few frames, and the writer may be that far behind. */
-#define RECORDER_IDR_WAIT_SECONDS 2
+/* How long a split waits for the keyframe it asked for.  The next wave head is
+ * no deadline: some presets send one every few frames, and a writer on a slow
+ * card reads frames that are seconds old. */
+#define RECORDER_IDR_WAIT_SECONDS 5
 
 /** What an access unit offers a new segment, in order of preference. */
 typedef enum {

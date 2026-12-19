@@ -222,28 +222,32 @@ setting; to approximate one, set the thresholds high rather than to zero.
 A segment should open on a keyframe, because mpv shows nothing from a file
 without one. A crossed threshold makes rotation *due*, and then:
 
-- a **keyframing stream** (`resilience=off`) is cut at its next keyframe;
-- an **intra-refresh stream** (`resilience=racing`/`range`) has none of its
-  own. At the next parameter sets (VPS/SPS/PPS), which head a refresh wave once
-  per GOP, the recorder asks the encoder for **one** keyframe and cuts on it.
+- a **keyframing stream** (`resilience=off`, `rescue`, `quality`) is cut at its
+  next keyframe;
+- an **intra-refresh stream** (`racing`, `range`, `sweep` and the other presets)
+  has none of its own. At the next parameter sets (VPS/SPS/PPS), which head a
+  refresh wave once per GOP, the recorder asks the encoder for **one** keyframe
+  and cuts on it.
 
-If that keyframe has not come within about two seconds, the segment opens on
-the next wave head instead. Such a file plays in GStreamer, but not in mpv; joining a raw
-`.hevc` to the file before it makes it play everywhere.
+If that keyframe has not come within about five seconds, the segment opens on
+the next wave head instead. Such a file plays in GStreamer, but not in mpv;
+joining a raw `.hevc` to the file before it makes it play everywhere.
 
 In `record.mode=mirror` the recorder taps the live channel, so that keyframe
 goes out over the air too: one per split, which is every 5 minutes or 500 MB
-with the default limits.
+with the default limits. Higher limits make it rarer, and `record.mode=dual`
+records ch1 instead. Measured at 50 fps, with typical frames of 7.5 kB:
 
-A consequence worth planning around: on an intra-refresh craft the cut point
-arrives once per GOP, so **segment granularity is one GOP**. With
-`gopSize: 2.0` a `maxMB` far below one GOP of data still yields ~2 s segments;
-the threshold decides *whether* to rotate, the wave head decides *when*.
-Measured at 50 fps and 4 s splits on Star6E (`racing`, `range`) and CV610
-(`racing`, `sweep`): one request per split, every file opens on its keyframe,
-and mpv and ffmpeg decode every frame of it. The keyframe was 2-26 kB on Star6E
-and 13.5 kB on CV610, where a typical frame is 7.5 kB; the first ten frames of
-a file together were at most 21 kB above ten typical ones.
+- **Star6E**: after most splits the live picture is visibly blocky for five
+  frames (0.1 s), at about half its normal sharpness. One frame of up to 37 kB
+  follows.
+- **CV610**: the keyframe is up to 17 kB and slightly softer than its
+  neighbours.
+
+The cut point arrives once per GOP, so **segment granularity is one GOP**. With
+`gopSize: 2.0` a `maxMB` far below one GOP of data still yields segments of 2 s
+or more: the threshold decides *whether* to rotate, the wave head decides
+*when*.
 
 If a stream produces neither kind of point, rotation waits rather than forcing
 one, and logs that it is waiting so the situation is visible instead of silent.
@@ -329,8 +333,8 @@ Recording overhead is 0-4% CPU across all tested configurations.
   but the recorder does not write an index. Players seek by scanning PTS values,
   which is fast for files under ~1 GB.
 - **Segment rotation latency**: a segment may exceed `maxSeconds` by up to one
-  GOP plus the few frames the requested keyframe takes, or by about two GOPs if
-  none comes.
+  GOP plus the few frames the requested keyframe takes. If none comes, add about
+  five seconds and one more GOP.
 - **32-bit byte counters in status**: `bytes_written` is `uint64_t` internally
   but the JSON status endpoint formats it as an integer. Values above 2^53
   (~9 PB) lose precision in JSON. Not a practical concern.

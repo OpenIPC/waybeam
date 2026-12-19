@@ -578,8 +578,8 @@ int star6e_recorder_write_au(Star6eRecorderState *state,
  * separate change with its own verification. */
 
 #if !defined(PLATFORM_MARUKO) && !defined(PLATFORM_CV610)
-/* What this access unit offers a new segment -- see RecorderRotation.
- * Deliberately the same h265-only reading the TS recorder uses, so the two cannot disagree about
+/* What this access unit offers a new segment -- see RecorderRotation.  The same
+ * h265-only reading the TS recorder uses, so the two cannot disagree about
  * where a segment may start on one backend. */
 static RecorderCut stream_cut(const MI_VENC_Stream_t *stream)
 {

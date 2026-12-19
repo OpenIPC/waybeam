@@ -162,6 +162,11 @@ static int test_recorder_double_start(void)
 	return failures;
 }
 
+static void count_idr_request(void *ctx)
+{
+	(*(int *)ctx)++;
+}
+
 static int test_recorder_write_frame(void)
 {
 	Star6eRecorderState state;
@@ -216,6 +221,25 @@ static int test_recorder_write_frame(void)
 	} else {
 		CHECK("recorder file exists", 0);
 	}
+
+	/* A split sees the keyframe behind the parameter sets, so it cuts there
+	 * and asks for none. */
+	int asked = 0;
+
+	pack.packetInfo[0].packType.h265Nalu = 32;
+	pack.packetInfo[1].packType.h265Nalu = 19;
+	state.rot.request_idr = count_idr_request;
+	state.rot.request_idr_ctx = &asked;
+	CHECK("recorder split start ok",
+		star6e_recorder_start(&state, g_test_dir) == 0);
+	state.rot.max_seconds = 0;
+	state.rot.max_bytes = 1;
+	(void)star6e_recorder_write_frame(&state, &stream);
+	CHECK("recorder split primed", state.segments == 1);
+	(void)star6e_recorder_write_frame(&state, &stream);
+	CHECK("recorder split on the SDK keyframe",
+		state.segments == 2 && asked == 0);
+	star6e_recorder_stop(&state);
 
 	return failures;
 }
@@ -609,11 +633,6 @@ static int test_recorder_no_rotation_without_threshold(void)
 	return failures;
 }
 
-static void count_idr_request(void *ctx)
-{
-	(*(int *)ctx)++;
-}
-
 /* A split asks for a keyframe only where the stream will not bring one itself,
  * and only once: an intra-refresh wave head asks, the IRAP that answers is the
  * cut, and an unanswered request falls back to the next wave head. */
@@ -652,7 +671,11 @@ static int test_recorder_split_asks_for_one_keyframe(void)
 	(void)star6e_recorder_write_au(&state, slice, sizeof(slice), 0);
 	CHECK("split ask waits on a slice",
 		state.segments == 1 && asked == 1);
-	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 1);
+	/* The keyframe sits behind its parameter sets, and only the bytes say
+	 * so: is_idr is 0. */
+	memcpy(vps + 128, "\0\0\0\1\x26\1", 6);
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 0);
+	memcpy(vps + 128, slice + 128, 6);
 	CHECK("split ask cut on the keyframe",
 		state.segments == 2 && asked == 1);
 

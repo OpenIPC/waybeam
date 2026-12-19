@@ -3,20 +3,24 @@
 ## [0.97.7] - 2026-12-19
 
 - **Every file of a split recording opens on a keyframe.** With intra refresh
-  (`resilience=racing`, `range`, `sweep`) only the first file had one. mpv showed
-  nothing from the files after it, and ffmpeg nothing from Star6E's.
+  (`resilience=racing`, `range`, `sweep` and others) only the first file had one.
+  mpv showed nothing from the files after it, and ffmpeg nothing from Star6E's.
 - The recorder now asks the encoder for one keyframe per split, where it used to
-  cut without one, and cuts on it. If none comes in about two seconds it cuts at
+  cut without one, and cuts on it. If none comes in about five seconds it cuts at
   the next parameter sets, as before. A stream with its own keyframes gets no
-  extra request, and `record.mode=dual` never asks the live channel.
-- This takes back part of 0.84.0, which stopped asking because in
-  `record.mode=mirror` the keyframe also goes out on the live stream. It still
-  does, once per split: every 5 minutes or 500 MB by default.
+  extra request.
+- **This has a cost on the live stream.** It takes back part of 0.84.0, which
+  stopped asking because in `record.mode=mirror` the keyframe also goes out over
+  the air: once per split, every 5 minutes or 500 MB by default. On Star6E most
+  splits leave the live picture blocky for five frames (0.1 s), followed by one
+  frame of up to 37 kB against a typical 7.5 kB. On CV610 the keyframe is up to
+  17 kB and hardly visible.
 - **Measured at 50 fps with 4 s splits** on Star6E (SSC338Q, IMX335; `racing`,
-  `range`) and CV610 (`racing`, `sweep`): mpv and ffmpeg decode every frame of
-  every file after the first, for `.ts` and `.hevc`. The keyframe is 2-26 kB on
-  Star6E and 13.5 kB on CV610 against 7.5 kB for a typical frame. Maruko gets
-  the same change, built but not run.
+  `range`) and CV610 (`racing`, `sweep`), with no ground linked: one request per
+  split, and mpv and ffmpeg output every frame of every file after the first.
+  Maruko gets the same change, built but not run.
+- Star6E: a mirror recording is closed before the encoder is torn down, so its
+  writer cannot ask a channel that is gone.
 
 ## [0.97.6] - 2026-12-19
 
