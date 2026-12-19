@@ -41,6 +41,11 @@ int star6e_cus3a_start(const Star6eCus3aConfig *cfg);
  */
 void star6e_cus3a_stop(void);
 
+/** Restart with the current limits, if running.  For a live ISP bin load,
+ *  which resets the limits and brings its own defaults.
+ *  Returns 0 on success, -1 on failure. */
+int star6e_cus3a_restart(void);
+
 /** Signal the thread to stop (non-blocking).  Call join() later. */
 void star6e_cus3a_request_stop(void);
 

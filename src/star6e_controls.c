@@ -1864,6 +1864,7 @@ static int apply_isp_bin(const char *path)
 {
 	const char *sensor_name = NULL;
 	MI_SNR_PAD_ID_e pad_id = 0;
+	int ret;
 
 	if (!g_star6e_control_ctx.vcfg)
 		return -1;
@@ -1874,11 +1875,16 @@ static int apply_isp_bin(const char *path)
 	}
 
 	/* Re-kick the rate the sensor is running at, not the mode max. */
-	return star6e_pipeline_load_isp_bin_live(path, g_star6e_control_ctx.vcfg,
+	ret = star6e_pipeline_load_isp_bin_live(path, g_star6e_control_ctx.vcfg,
 		sensor_name, pad_id, g_star6e_control_ctx.pipeline &&
 		g_star6e_control_ctx.pipeline->sensor.fps ?
 		g_star6e_control_ctx.pipeline->sensor.fps :
 		g_star6e_control_ctx.sensor_fps);
+	/* A bin load puts the ISP back in auto. */
+	if (ret == 0 && strcmp(g_star6e_control_ctx.vcfg->isp.awb_mode,
+	    "ct_manual") == 0)
+		ret = apply_awb_mode(1, g_star6e_control_ctx.vcfg->isp.awb_ct);
+	return ret;
 }
 
 /* Detector live model swap.  The swap itself (VPE port1 recreate + plugin

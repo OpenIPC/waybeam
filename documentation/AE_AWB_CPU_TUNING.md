@@ -29,7 +29,8 @@ thread monitors HW statistics and enforces constraints via
 3. **Logging**: Every 5 seconds, logs avg_y, current shutter/gain, and
    ISP AE state (should always be "normal").
 
-The CUS3A handoff fires 1 s after ISP bin load: AE goes back to the ISP's
+The CUS3A handoff fires 1 s after the start-up ISP bin load, and at once after a
+live one (`isp.sensorBin`): AE goes back to the ISP's
 internal algorithm, which runs in firmware at near-zero ARM CPU cost, and AWB
 stays in the CUS3A engine (`star6e_pipeline_cus3a_tick()`). The supervisory
 thread adds only the overhead of reading stats and (rarely) writing limits.
@@ -106,7 +107,8 @@ NORMAL state is the only thing that actually drives the sensor.
 ## SDK AE handoff (Star6E)
 
 1. At ISP bin load, CUS3A is enabled for AE and AWB (`{1,1,0}`)
-2. After 1 second, the handoff: `{0, awb_userspace, 0}`, i.e. AE returns to
+2. After 1 second (at once on a live load), the handoff:
+   `{0, awb_userspace, 0}`, i.e. AE returns to
    the ISP's internal algorithm. `awb_userspace` is 1, and AWB stays in CUS3A,
    only in `auto` with `isp.awbFps` above 0 and the AWB loop started
 3. The ISP's internal AE runs autonomously within the supervisory limits
