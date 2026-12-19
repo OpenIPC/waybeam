@@ -39,8 +39,9 @@ AWB in `auto` mode is the userspace loop in `src/star6e_awb.c`, paced by
 AWB stays on the ISP-internal algorithm, after a start and after an in-process
 rebuild alike. The i6e ISP-internal AWB latches its first estimate and never
 tracks, which is why the loop exists (HISTORY 0.56.0; the old
-`[MI_ISP_CUS3A_Enable] AE = 1, AWB = 0` log line meant exactly that). `ct_manual` pins a colour temperature through the
-ISP AWB API and turns the loop off.
+`[MI_ISP_CUS3A_Enable] AE = 1, AWB = 0` log line meant exactly that).
+`ct_manual` pins a colour temperature through the ISP AWB API and pauses the
+loop, at startup and on a live write.
 
 ### Configuration
 
