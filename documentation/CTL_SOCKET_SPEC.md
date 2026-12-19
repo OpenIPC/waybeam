@@ -1,6 +1,6 @@
 # Control socket (`system.ctlSocket`): spec
 
-<!-- version: 0.1.0 (draft, awaiting approval) -->
+<!-- version: 0.2.0 (draft, reviewed, awaiting approval) -->
 
 Status: **Phase 1 spec, not implemented.** Target: `0.97.0`, opening the 0.97
 series. This file is a plan. When the feature merges, the contract part
@@ -19,9 +19,11 @@ camera.
 What it fixes in today's path, all read from `src/venc_httpd.c`:
 
 1. **Slow readers stall writers.** One thread accepts, reads and answers every
-   request in turn, and waits up to 2 s (`SO_RCVTIMEO`) for a client that
-   connects and sends nothing or sends slowly. A stalled browser tab holds
-   `wbn_venc`'s write behind it for up to 2 s.
+   request in turn. `parse_request()` reads until the end of the headers with
+   a 2 s timeout *per read* (`SO_RCVTIMEO`), so a client that connects and
+   sends nothing holds the thread for 2 s, and one that trickles a byte
+   every 2 s holds it until its ~10 KiB buffer fills. `wbn_venc`'s write
+   waits behind it.
 2. **Per-write cost.** Every write is a TCP connect, an HTTP request line and
    headers to parse, a response with headers, and a close.
 3. **Open to the network.** The HTTP server binds every interface, with no
@@ -43,12 +45,20 @@ part of this change.
 
 - Empty: no socket, nothing changes. The default configs keep it empty.
 - Suggested value: `/var/run/waybeam.ctl` (tmpfs on OpenIPC images).
-- The path must be absolute and shorter than `sun_path` (107 bytes). Config
-  load and `/api/v1/set` reject anything else with the existing
-  `validation_failed` (409 on set).
+- The path must be absolute and at most 107 bytes (`sun_path`). The field is
+  stored as `char[VENC_CONFIG_STRING_MAX]` (256), not 108: string fields are
+  stored with a truncating `snprintf`, so a 108-byte field would cut a long
+  path before the check could see it. `/api/v1/set` refuses a bad path with
+  `409 validation_failed`, through `validate_field_cfg()`. A bad value in the file is not refused at load (a failed load check stops
+  venc: `venc_config_load()` returns -1 and `main` exits), so the field is
+  not in the load-check list: venc starts, logs why the socket did not open,
+  and runs without it. A
+  craft must not lose video over a side channel (the 0.96.9 rule for audio).
 - Supported on all three backends (it lives in the shared httpd). CV610's
   supported-field list in `venc_api.c` gains the entry.
-- The WebUI's System section gains the field with a one-line help text.
+- No WebUI control and no default-config line: it is an integrator's
+  setting, written into the file by whoever installs the client, and an
+  absent key is off.
 
 ## 3. Design decisions
 
@@ -76,21 +86,25 @@ the pause gate and the response helpers are private to that file. The
 control listener needs all four. Exporting them for a second file would
 widen the httpd's interface for one caller. Expected size: about 200 lines.
 
-**D5. Capture by sentinel fd.** Handlers keep their signature
-`(int client_fd, const HttpRequest *, void *)` and are not touched. The
-control thread passes a sentinel fd (`HTTPD_CTL_FD`, -2) to `dispatch()`.
-`send_response()` sees the sentinel and stores status, content type and body
-in one static capture buffer instead of writing. The buffer needs no locking
-of its own: it is only used while the control thread holds `g_dispatch_mu`.
-The two helpers that write their own headers (`httpd_send_html_gz`,
-`httpd_send_file`) reach `write_socket_all()` instead; with the sentinel it
-marks the capture "not JSON" and returns -1, which stops the stream at once.
-No thread-local storage is needed, so the uClibc toolchain is not a concern.
+**D5. Capture by sentinel fd, in one helper.** Handlers keep their signature
+`(int client_fd, const HttpRequest *, void *)` and are not touched; every
+handler uses its fd only through the `httpd_send_*` helpers (checked), and
+every JSON reply goes through `httpd_send_json()` (`httpd_send_ok()` and
+`httpd_send_error()` call it). So:
+- the control thread passes a sentinel fd (`HTTPD_CTL_FD`, -2) to
+  `dispatch()`;
+- `httpd_send_json()` sees the sentinel and copies status and body into one
+  static capture buffer; the first capture wins, a second returns -1;
+- `write_socket_all()` returns -1 for any fd below 0, which stops every other
+  helper (text, HTML, gzip HTML, binary, file) at its first write.
 
-**D6. JSON routes only, decided after dispatch.** A reply is sent only if the
-handler answered through `send_response()` with `application/json`.
-Anything else (the dashboard, `snapshot.jpg`, recording downloads, the IQ
-`.bin` export, `/metrics` text) is answered `415 not_json`. This is one rule
+`send_response()` is not touched. The buffer needs no lock of its own: only
+the control thread passes the sentinel. No thread-local storage is needed,
+so the uClibc toolchain is not a concern.
+
+**D6. JSON routes only, decided after dispatch.** If nothing was captured
+when the handler returns, the reply is `415 not_json`. That covers (the dashboard, `snapshot.jpg`, recording downloads, the IQ
+`.bin` export, `/metrics` text). This is one rule
 in one place, with no route list to keep in step. The cost: a binary route
 asked over the socket still runs its handler once (a JPEG encode for
 `snapshot.jpg`), then gets 415.
@@ -99,20 +113,36 @@ asked over the socket still runs its handler once (a JPEG encode for
 to 8 KiB; it stays HTTP-only. A request names no method; the control thread
 fills `method = "GET"`.
 
-**D8. Respawn-safe socket file.** At start: `lstat` the path; if it is a
-socket, unlink it (a stale file from a crash or from the image that just
-respawned); if it is anything else, refuse to start the socket and log an
-error (venc itself still starts, like a failed `webPort` bind today). After
-`bind`, `chmod 0660` and record the path's `st_dev`/`st_ino`. At stop: unlink
-only if the path still has that `st_dev`/`st_ino`, so an old image exiting
-after a SIGHUP respawn never deletes the new image's socket. The fd is
-`SOCK_CLOEXEC`.
+**D8. Socket file: replace stale, never steal live.** At start, if something
+exists at the path:
+- not a socket: refuse to open the control socket and log why (venc itself
+  still starts, like a failed `webPort` bind today);
+- a socket: `connect()` to it. Refused (`ECONNREFUSED`) means stale, from a
+  crash: unlink it. Accepted means another live program owns it: refuse and
+  log, so a misconfigured path never deletes someone else's socket.
 
-**D9. Stop by timeout, then join.** The control thread waits in `poll()` with
-a 500 ms timeout and re-checks the running flag, so `venc_httpd_ctl_stop()`
-can join it. (The HTTP thread is detached at stop because `accept()` is not
+After `bind`, `chmod 0660`. At stop, unlink the path. No inode bookkeeping is
+needed: a SIGHUP respawn's child waits for the old process to exit before it
+execs (`venc_respawn.c`, the `kill(parent_pid, 0)` loop), so the old and new
+images never hold the path at once, and `main.c` refuses a second instance.
+The fd is `SOCK_CLOEXEC`.
+
+**D9. Stopped by `venc_httpd_stop()`, by timeout and join.** The control
+thread waits in `poll()` with a 200 ms timeout and re-checks the running
+flag; `venc_httpd_stop()` clears it, joins the thread, closes the socket and
+unlinks the path. There is no separate stop call, so the stop sites are not
+touched. `poll()` and `recvfrom()` retry on `EINTR` (a SIGHUP can land
+there). (The HTTP thread is detached at stop because `accept()` is not
 reliably woken by `close()` on these kernels; `poll()` with a timeout
-avoids that problem.)
+avoids that problem.) The join waits for a dispatch in flight, so stop is
+called after `venc_httpd_pause()`, as every teardown site already does for
+HTTP, and never from a handler.
+
+**D10. The reply goes out before the lock is released.** The control thread
+sends the captured reply (non-blocking, see §5) while it still holds
+`g_dispatch_mu`. A `/api/v1/set` that restarts venc only requests the restart
+(`venc_api_request_reinit()`); the runner's `venc_httpd_pause()` waits for
+the lock, so the reply is already sent and is never lost.
 
 ## 4. Wire format
 
@@ -128,9 +158,14 @@ All text, ASCII, no terminator. One datagram per request and per reply.
   the same way, e.g. `/api/v1/live/set?video0.bitrate=4000`.
 - `<id>` is optional: 1 to 16 characters from `[A-Za-z0-9_-]`, then a single
   space. A request that starts with `/` has no id. The reply echoes the id,
-  so a client can match replies when it has more than one request out.
-- At most 1024 bytes (the HTTP path and query buffers are 256 + 512).
-  Longer, empty or malformed: `400 invalid_request`.
+  so a client can match replies when it has more than one request out, and
+  can drop a late reply to a request it already gave up on. A malformed id
+  gets `400` with no id.
+- The path must fit `HttpRequest.path` (255 bytes) and the query
+  `HttpRequest.query` (511 bytes). HTTP truncates longer ones silently; the
+  socket refuses them. Too long, empty or malformed: `400 invalid_request`.
+  The datagram is read into a buffer one byte larger than the largest valid
+  request, so an oversize datagram is seen as such (`MSG_TRUNC`), not cut.
 
 ### Reply
 
@@ -138,12 +173,13 @@ All text, ASCII, no terminator. One datagram per request and per reply.
 [<id> SP] <status> SP <json>
 ```
 
-- `<status>`: the three-digit HTTP status the route returned (200, 400, 404,
-  409, 500, 501, 503), or one of the socket's own: 413, 415.
+- `<status>`: the three-digit HTTP status the handler returned, or one of the
+  socket's own: 413, 415.
 - `<json>`: the body HTTP would have returned, unchanged, including the
   standard `{"ok":...}` envelope.
 - At most 64 KiB in total. A larger body is replaced by
   `413 {"ok":false,"error":{"code":"too_large","message":"reply exceeds 64 KiB; use HTTP"}}`.
+  A client's receive buffer must hold 64 KiB plus the id prefix.
 
 ### Example
 
@@ -174,22 +210,20 @@ All text, ASCII, no terminator. One datagram per request and per reply.
   requests through the dispatch lock. No request is retried.
 - **Same rules.** `/api/v1/set` persists and may restart venc,
   `/api/v1/live/set` does not; the 409 and 501 cases are those of HTTP.
-  A request that restarts venc may lose its reply, exactly as on HTTP.
+  A request that restarts venc gets its reply first (D10).
 
 ## 6. Changes by file
 
 | File | Change |
 |---|---|
-| `include/venc_httpd.h` | `venc_httpd_ctl_start(const char *path)`, `venc_httpd_ctl_stop(void)`; contract comment for the wire format and the pause behaviour |
-| `src/venc_httpd.c` | the control listener (D4), sentinel capture in `send_response()` and `write_socket_all()` (D5), request parse, reply format, 413/415, socket file handling (D8), poll loop and join (D9) |
-| `include/venc_config.h`, `src/venc_config.c` | `system.ctl_socket` (default `""`), load, save, pretty-print |
-| `src/venc_api.c` | the `FIELD()` row (`MUT_RESTART`), the `system.ctlSocket` alias, path validation, CV610 supported-field entry |
-| `src/star6e_runtime.c`, `src/maruko_runtime.c`, `src/cv610_runtime.c`, `src/maruko_pipeline.c` | start the socket after `venc_httpd_start()` when the field is set; stop it next to `venc_httpd_stop()` |
-| `web/dashboard.html` (+ the generated WebUI) | the field in the System section, with help text |
-| `config/waybeam.default*.json` | `"ctlSocket": ""` |
+| `include/venc_httpd.h` | `venc_httpd_ctl_start(const char *path)`; the wire format and pause behaviour in its comment; `venc_httpd_stop()`'s comment says it stops the socket too |
+| `src/venc_httpd.c` | the control listener (D4), capture in `httpd_send_json()` and the fd guard in `write_socket_all()` (D5), request parse, reply format, 413/415, socket file handling (D8), poll loop, join from `venc_httpd_stop()` (D9) |
+| `include/venc_config.h`, `src/venc_config.c` | `system.ctl_socket` (`char[VENC_CONFIG_STRING_MAX]`, default `""`): load, and both renderers, `pp_field` and `config_to_cjson` (the second also feeds Star6E's rebuild compare) |
+| `src/venc_api.c` | the `FIELD()` row (`MUT_RESTART`), the `system.ctlSocket` alias, path check in `validate_field_cfg()`, CV610 supported-field entry |
+| `src/star6e_runtime.c`, `src/maruko_runtime.c`, `src/cv610_runtime.c` | call `venc_httpd_ctl_start()` after `venc_httpd_start()` when the field is set (stopping needs no change, D9) |
 | `tools/venc_ctl.c`, `Makefile` | a small client (§7), built like `unix_dgram_consumer` |
-| `tests/test_venc_httpd.c` | the tests in §7 |
-| `documentation/HTTP_API_CONTRACT.md` | a "Control socket transport" section (§4, §5); contract `0.50.0` → `0.51.0` (additive) |
+| `tests/test_venc_api.c` | the tests in §7 |
+| `documentation/HTTP_API_CONTRACT.md`, `include/venc_api.h` | a "Control socket transport" section (§4, §5); contract `0.50.0` → `0.51.0` (additive), in the doc and in `VENC_CONTRACT_VERSION` |
 | `VERSION`, `HISTORY.md` | `0.97.0` |
 
 Not in this PR: `wbn_venc` in waybeam-now gains `--venc unix:PATH` and then
@@ -199,24 +233,26 @@ merges.
 
 ## 7. Tests and tools
 
-**Host unit tests** (`tests/test_venc_httpd.c`; also run by the ASan and TSan
-runners, which check the two threads against the shared lock):
+**Host unit tests** in `tests/test_venc_api.c`, which already has the HTTP
+harness and the real routes (`tests/test_venc_httpd.c` has no server, and its
+route-overflow test fills the global route table). Also run by the ASan and
+TSan runners, which check the two threads against the shared lock.
 
-1. A JSON route over the socket answers the same status and body as the same
-   handler over HTTP.
-2. The id is echoed; no id gives a reply with no id.
-3. Unknown path: `404`. Malformed or oversize request: `400`.
-4. A route that answers `httpd_send_binary()` or `httpd_send_file()`: `415`,
-   and the file stream stops at the first write.
-5. A body over 64 KiB: `413`.
+1. `/api/v1/get` and `/api/v1/live/set` over the socket answer the same status
+   and body as over HTTP.
+2. The id is echoed; no id gives a reply with no id; a malformed id gives
+   `400` with no id.
+3. Unknown path: `404`. Too-long path or query, oversize datagram: `400`.
+4. Non-JSON routes: `GET /` (gzip HTML) and `/metrics/isp` with a stub
+   callback (text) answer `415`.
+5. A test route with a reply over 64 KiB: `413`.
 6. Paused: `503 paused`; resumed: served again.
-7. An unbound client: the handler runs, nothing is sent, the next request is
-   served.
-8. A stale socket file at the path is replaced; a regular file at the path
-   makes `venc_httpd_ctl_start()` fail and is left alone.
-9. Stop unlinks the path only if it is still ours: a path re-bound by another
-   socket after start survives stop.
-10. HTTP and socket requests in parallel from two threads (TSan).
+7. A `/api/v1/live/set` from an unbound client takes effect (read back by a
+   bound client).
+8. At the path: a stale socket is replaced; a live socket (another bound
+   datagram socket) and a regular file make `venc_httpd_ctl_start()` fail and
+   are left alone; `venc_httpd_stop()` removes the path.
+9. HTTP and socket requests in parallel from two threads (TSan).
 
 **`tools/venc_ctl`**: the reference client and the bench instrument.
 
