@@ -1,5 +1,14 @@
 # History
 
+## [0.97.3] - 2026-12-19
+
+- **A raw `.hevc` recording no longer fails to start when its file name is
+  taken.** The name holds the uptime in seconds and 16 bits of the microsecond
+  clock, so it can repeat within a second or after a reboot. The start gave up
+  at once; it now tries up to 8 names, as `.ts` recordings and later segments
+  already did. No recording was overwritten before either. This also removes a
+  rare failure of `make test` ("recorder dir stored start ok").
+
 ## [0.97.2] - 2026-12-19
 
 - **Star6E: the intra-refresh stripe is reported as the encoder runs it.** The
