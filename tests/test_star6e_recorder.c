@@ -6,9 +6,39 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 static char g_test_dir[256];
+
+/* Recording names come from the clock, so a test needs the clock to force a
+ * repeat.  This takes the place of libc's in the whole test binary: the real
+ * time, except on a thread that pinned it.  There it stands still for
+ * `g_clock_hold` calls and then runs 1 us a call. */
+static __thread int g_clock_pinned;
+static __thread int g_clock_hold;
+static __thread struct timespec g_clock;
+
+int clock_gettime(clockid_t id, struct timespec *ts)
+{
+	if (!g_clock_pinned)
+		return (int)syscall(SYS_clock_gettime, id, ts);
+	if (g_clock_hold > 0)
+		g_clock_hold--;
+	else
+		g_clock.tv_nsec += 1000;
+	*ts = g_clock;
+	return 0;
+}
+
+static void pin_clock(int hold)
+{
+	g_clock.tv_sec = 3600;
+	g_clock.tv_nsec = 5000000;
+	g_clock_hold = hold;
+	g_clock_pinned = 1;
+}
 
 static void setup_test_dir(void)
 {
@@ -627,13 +657,8 @@ static int test_recorder_rotates_on_param_sets_without_any_idr(void)
 
 /* Rotation must hand out a fresh name every time and lose no segment.
  *
- * NOTE ON WHAT THIS DOES NOT COVER: the O_EXCL-and-retry in
- * open_next_segment() guards a name COLLISION, which this cannot provoke --
- * the name derives from the nanosecond clock, so a test cannot force a repeat.
- * Mutation-checked and confirmed: reverting that open to O_TRUNC leaves this
- * test green.  O_EXCL rests on open(2) semantics, not on this test; what is
- * covered here is that rotation itself neither reuses state->path nor drops a
- * segment. */
+ * A name COLLISION is test_recorder_name_collision()'s; what is covered here is
+ * that rotation itself neither reuses state->path nor drops a segment. */
 static int test_recorder_rotation_hands_out_fresh_names(void)
 {
 	Star6eRecorderState state;
@@ -686,6 +711,57 @@ static int test_recorder_rotation_hands_out_fresh_names(void)
 		if (ok)
 			unlink(seen[i]);
 	}
+	return failures;
+}
+
+/* A name that is taken, by this session or one before a reboot, must neither
+ * fail the recording nor cost the older file. */
+static int test_recorder_name_collision(void)
+{
+	Star6eRecorderState state;
+	char first[RECORDER_PATH_MAX];
+	uint8_t au[64];
+	struct stat st;
+	int failures = 0;
+	int ret;
+
+	memset(au, 0xA5, sizeof(au));
+	au[0] = 0; au[1] = 0; au[2] = 0; au[3] = 1;
+	au[4] = (uint8_t)(32 << 1); au[5] = 0x01;
+
+	star6e_recorder_init(&state);
+	pin_clock(1000);
+	ret = star6e_recorder_start(&state, g_test_dir);
+	CHECK("collide first start ok", ret == 0);
+	snprintf(first, sizeof(first), "%s", state.path);
+	(void)star6e_recorder_write_au(&state, au, sizeof(au), 0);
+	star6e_recorder_stop(&state);
+
+	pin_clock(1);
+	ret = star6e_recorder_start(&state, g_test_dir);
+	CHECK("collide start takes another name",
+		ret == 0 && strcmp(state.path, first) != 0);
+
+	/* The same for the next segment: primed, so the second AU rotates. */
+	state.rot.max_seconds = 0;
+	state.rot.max_bytes = 1;
+	(void)star6e_recorder_write_au(&state, au, sizeof(au), 0);
+	pin_clock(1);
+	(void)star6e_recorder_write_au(&state, au, sizeof(au), 0);
+	CHECK("collide rotation takes another name", state.segments == 2 &&
+		star6e_recorder_is_active(&state) &&
+		strcmp(state.path, first) != 0);
+	star6e_recorder_stop(&state);
+
+	/* Every retry hits it: a refused start, not an endless loop. */
+	pin_clock(1000);
+	ret = star6e_recorder_start(&state, g_test_dir);
+	CHECK("collide forever fails", ret == -1 &&
+		!star6e_recorder_is_active(&state) && state.path[0] == '\0');
+	g_clock_pinned = 0;
+
+	CHECK("collide first file untouched",
+		stat(first, &st) == 0 && st.st_size == (off_t)sizeof(au));
 	return failures;
 }
 
@@ -764,6 +840,7 @@ int test_star6e_recorder(void)
 	failures += test_recorder_rotates_on_idr_after_threshold();
 	failures += test_recorder_rotates_on_param_sets_without_any_idr();
 	failures += test_recorder_rotation_hands_out_fresh_names();
+	failures += test_recorder_name_collision();
 	failures += test_recorder_rotation_reports_finalise_failure();
 	failures += test_recorder_no_rotation_without_threshold();
 	failures += test_recorder_write_au_null();

@@ -186,6 +186,36 @@ static int build_recording_path(char *path, size_t path_size, const char *dir)
 	return 0;
 }
 
+/* Create a recording under a name nothing uses yet.  Returns the fd with the
+ * name in `path`, or -1 with errno set.
+ *
+ * O_EXCL, not O_TRUNC: the name carries only uptime seconds plus 16 bits
+ * derived from the nanosecond clock, so it is not collision-proof -- and after
+ * a reboot the uptime restarts, which can reproduce a name left by an earlier
+ * session.  Truncating would silently destroy that recording, so retry with a
+ * fresh name instead. */
+static int open_unused_path(char *path, size_t path_size, const char *dir)
+{
+	int attempt, fd, saved_errno;
+
+	for (attempt = 0; attempt < 8; attempt++) {
+		build_recording_path(path, path_size, dir);
+		fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			return fd;
+		if (errno != EEXIST)
+			break;
+	}
+	/* fprintf may clobber errno; the caller classifies on it (a card that
+	 * filled between space checks must read as disk_full, not as a media
+	 * error). */
+	saved_errno = errno;
+	fprintf(stderr, "[recorder] open %s failed: %s\n",
+		path, strerror(saved_errno));
+	errno = saved_errno;
+	return -1;
+}
+
 #if !defined(PLATFORM_MARUKO) && !defined(PLATFORM_CV610)
 static ssize_t writev_all(int fd, const struct iovec *iov, int iov_count)
 {
@@ -268,6 +298,7 @@ static void stop_with_reason(Star6eRecorderState *state,
 int star6e_recorder_start(Star6eRecorderState *state, const char *dir)
 {
 	uint64_t free_bytes;
+	char newpath[RECORDER_PATH_MAX];
 
 	if (!state || !dir || !dir[0])
 		return -1;
@@ -298,19 +329,8 @@ int star6e_recorder_start(Star6eRecorderState *state, const char *dir)
 	}
 
 	snprintf(state->dir, sizeof(state->dir), "%s", dir);
-	star6e_recorder_status_lock(state);
-	build_recording_path(state->path, sizeof(state->path), dir);
-	star6e_recorder_status_unlock(state);
-
-	/* O_EXCL for the same reason as open_next_segment(): the generated name
-	 * is not collision-proof and truncating would destroy an earlier
-	 * recording.  A collision here is a failed start, which is loud, rather
-	 * than silent data loss. */
-	state->fd = open(state->path,
-		O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	state->fd = open_unused_path(newpath, sizeof(newpath), dir);
 	if (state->fd < 0) {
-		fprintf(stderr, "[recorder] open %s failed: %s\n",
-			state->path, strerror(errno));
 		star6e_recorder_status_lock(state);
 		state->path[0] = '\0';
 		star6e_recorder_status_unlock(state);
@@ -324,6 +344,7 @@ int star6e_recorder_start(Star6eRecorderState *state, const char *dir)
 	state->rot.rotation_due_since = 0;
 	state->rot.warned_no_cut_point = 0;
 	star6e_recorder_status_lock(state);
+	snprintf(state->path, sizeof(state->path), "%s", newpath);
 	state->bytes_written = 0;
 	state->frames_written = 0;
 	state->segments = 1;
@@ -349,41 +370,12 @@ int star6e_recorder_start(Star6eRecorderState *state, const char *dir)
 static int open_next_segment(Star6eRecorderState *state)
 {
 	char newpath[RECORDER_PATH_MAX];
-	int attempt;
 
 	/* Built into a LOCAL and published together with the segment count, so
-	 * a status poll cannot pair the new path with the old count.
-	 *
-	 * O_EXCL, not O_TRUNC: the name carries only uptime seconds plus 16
-	 * bits derived from the nanosecond clock, so it is not collision-proof
-	 * -- and after a reboot the uptime restarts, which can reproduce a name
-	 * left by an earlier session.  Truncating would silently destroy that
-	 * recording.  Rotation multiplies the exposure (one name per segment
-	 * now, not one per recording), so retry with a fresh name instead. */
-	for (attempt = 0; attempt < 8; attempt++) {
-		build_recording_path(newpath, sizeof(newpath), state->dir);
-		state->fd = open(newpath,
-			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-		if (state->fd >= 0)
-			break;
-		if (errno != EEXIST) {
-			int saved_errno = errno;
-
-			fprintf(stderr, "[recorder] open %s failed: %s\n",
-				newpath, strerror(saved_errno));
-			/* fprintf may clobber errno; the caller classifies on
-			 * it (a card that filled between space checks must read
-			 * as disk_full, not as a media error). */
-			errno = saved_errno;
-			return -1;
-		}
-	}
-	if (state->fd < 0) {
-		fprintf(stderr,
-			"[recorder] could not find an unused segment name in %s\n",
-			state->dir);
+	 * a status poll cannot pair the new path with the old count. */
+	state->fd = open_unused_path(newpath, sizeof(newpath), state->dir);
+	if (state->fd < 0)
 		return -1;
-	}
 
 	recorder_rotation_segment_opened(&state->rot, 0);
 
