@@ -616,6 +616,10 @@ static int maruko_apply_fps(uint32_t fps)
 		maruko_mi_venc_set_chn_attr(g_ctx.venc_dev,
 			g_ctx.venc_chn, &attr);
 	}
+	/* Keep the intra-refresh sweep's duration at the new rate (Star6E
+	 * parity: apply_fps() in src/star6e_controls.c). */
+	if (g_ctx.backend)
+		(void)maruko_pipeline_reapply_intra_refresh(g_ctx.backend, fps);
 
 	/* No IDR here — see apply_fps() in src/star6e_controls.c.  Only the
 	 * live video0.fps write needs one; it is issued in

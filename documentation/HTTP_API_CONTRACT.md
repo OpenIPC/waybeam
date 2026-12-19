@@ -167,7 +167,7 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.97.0",
+    "app_version": "0.97.1",
     "contract_version": "0.51.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
@@ -1527,6 +1527,14 @@ Error `500 delete_failed` — filesystem error.
 Report the intra-refresh (GDR) state the encoder actually applied, as opposed
 to what was requested. Served by Star6E, Maruko and CV610.
 
+On Star6E and Maruko the stripe (`lines.effective`) is re-sized for `target_ms`
+after every change of the encoder's rate (a live `video0.fps` write, the idle
+drop and its return), in whole rows and frames. This endpoint reports the last
+stripe the SDK accepted, not the startup one (0.97.1); if it refuses a change,
+that is the old one with `apply_ok:false`. The frame ring's `gdr_len` follows it.
+The Star6E encoder rounds an odd stripe up to an even one, which neither shows:
+at 720p50 `fast` both say 3 rows and 8 frames, the video has 4 and 6 (120 ms).
+
 ```bash
 curl http://<device-ip>/api/v1/intra/status
 ```
@@ -1545,7 +1553,7 @@ curl http://<device-ip>/api/v1/intra/status
 | `mode` | resolved refresh mode name (`off`, `gdr`, …). |
 | `active` | the encoder is refreshing now. |
 | `mi_supported` | the vendor library exports the refresh setter. |
-| `apply_ok` | the setter was called **and** read back clean. `active` with `apply_ok:false` means requested-but-not-delivered. |
+| `apply_ok` | the setter was accepted; CV610 also reads it back. `active` with `apply_ok:false` means requested-but-not-delivered. |
 | `target_ms` | intended full-refresh cycle duration. |
 | `total_rows` | picture height in refresh rows. |
 | `lines.requested` / `.effective` | rows per P-frame asked for vs applied; `clamped` when geometry forced a change. |

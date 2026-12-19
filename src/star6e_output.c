@@ -897,11 +897,19 @@ static size_t star6e_output_send_frame_ring(Star6eOutput *output,
 	meta.codec = VENC_FRAME_CODEC_H265;
 	meta.flags = is_idr ? VENC_FRAME_FLAG_IDR : 0;
 	if (!is_idr && output->gdr_active) {
+		/* A live fps change re-sizes the cycle from the HTTP thread: one
+		 * read a frame, and a position past a shrunk cycle wraps.  This
+		 * thread alone moves the position. */
+		const uint8_t len = __atomic_load_n(&output->gdr_cycle_len,
+			__ATOMIC_RELAXED);
+
+		if (output->gdr_counter >= len)
+			output->gdr_counter = 0;
 		meta.flags |= VENC_FRAME_FLAG_GDR;
 		meta.gdr_pos = output->gdr_counter;
-		meta.gdr_len = output->gdr_cycle_len;
+		meta.gdr_len = len;
 		output->gdr_counter++;
-		if (output->gdr_counter >= output->gdr_cycle_len)
+		if (output->gdr_counter >= len)
 			output->gdr_counter = 0;
 	} else if (is_idr) {
 		output->gdr_counter = 0;

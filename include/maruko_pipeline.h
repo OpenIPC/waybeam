@@ -128,6 +128,12 @@ int maruko_pipeline_run(MarukoBackendContext *ctx);
  * fps 0 re-kicks the current rate. */
 int maruko_pipeline_set_sensor_fps(MarukoBackendContext *ctx, uint32_t fps);
 
+/* Re-derive and re-apply ch0's intra refresh for the encoder rate `fps`,
+ * after a live fps change: the stripe is rows per frame for a sweep of
+ * fixed duration.  Failure is logged, as at startup. */
+int maruko_pipeline_reapply_intra_refresh(MarukoBackendContext *ctx,
+	uint32_t fps);
+
 /** Tear down the pipeline graph only (keep httpd and MI_SYS alive). */
 void maruko_pipeline_teardown_graph(MarukoBackendContext *ctx);
 

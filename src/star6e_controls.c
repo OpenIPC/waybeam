@@ -724,6 +724,14 @@ static int apply_fps(uint32_t fps)
 			(void)apply_bitrate(cfg_kbps);
 	}
 
+	/* The intra-refresh stripe was sized for the old rate: re-size it, at
+	 * the RC rate the startup sizing uses (venc_fps, capped like rc_fps),
+	 * so a sweep keeps its duration.  Not fatal, as at startup. */
+	if (g_star6e_control_ctx.pipeline && g_star6e_control_ctx.vcfg)
+		(void)star6e_pipeline_reapply_intra_refresh(
+			g_star6e_control_ctx.pipeline, g_star6e_control_ctx.vcfg,
+			rc_fps);
+
 	/* No IDR here.  A rebind does need one, but three of this function's
 	 * four callers do not: output-enable issues its own immediately after
 	 * (two back-to-back requests, coalesced only by luck of the 100 ms

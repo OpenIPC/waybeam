@@ -2471,6 +2471,41 @@ static void maruko_update_output_resilience_flags(MarukoBackendContext *ctx)
 	ctx->output.gdr_counter = 0;
 }
 
+int maruko_pipeline_reapply_intra_refresh(MarukoBackendContext *ctx,
+	uint32_t fps)
+{
+	MarukoIntraRefreshStatus old, ir;
+	int ret;
+
+	if (!ctx || fps == 0)
+		return -1;
+	maruko_pipeline_intra_refresh_status(&old);
+	ret = maruko_apply_intra_refresh(ctx->venc_device, ctx->venc_channel,
+		&ctx->cfg, ctx->cfg.image_height, fps, ctx->cfg.rc_codec);
+	/* The encoder was refreshing already, and a refused change leaves the old
+	 * stripe in place: report that one, not delivered as asked. */
+	if (ret != 0 && old.active) {
+		old.apply_ok = 0;
+		pthread_mutex_lock(&g_intra_status_mutex);
+		g_intra_status = old;
+		pthread_mutex_unlock(&g_intra_status_mutex);
+		return ret;
+	}
+	/* The frame ring's GDR cycle follows the new stripe.  Only its length
+	 * is published here; the stream thread owns the position, and the
+	 * live write's bootstrap IDR restarts it. */
+	maruko_pipeline_intra_refresh_status(&ir);
+	if (ret == 0 && ctx->output.gdr_active && ir.active && ir.apply_ok &&
+	    ir.total_rows && ir.effective_lines_per_p) {
+		const uint32_t clen = (ir.total_rows + ir.effective_lines_per_p - 1) /
+			ir.effective_lines_per_p;
+
+		__atomic_store_n(&ctx->output.gdr_cycle_len,
+			clen > 255 ? 255 : (uint8_t)clen, __ATOMIC_RELAXED);
+	}
+	return ret;
+}
+
 /* stab-fill: finish the manual-feed VENC bring-up.  The fill module pushes the
  * composed frames straight into the (NORMAL_FRMBASE, unbound) VENC input port
  * — device-proven at 50 fps.  Phase 5a's "the i6c VENC cannot be manually

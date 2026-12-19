@@ -1939,6 +1939,46 @@ static int test_star6e_output_frame_ring_single_nal_idr(void)
 	return failures;
 }
 
+/* A live fps change shrinks or grows the GDR cycle between two frames: the
+ * position wraps into the new cycle and never reaches its length. */
+static int test_star6e_output_frame_ring_gdr_resize(void)
+{
+	Star6eOutputSetup setup;
+	Star6eOutput output;
+	MI_VENC_Pack_t pack;
+	MI_VENC_Stream_t stream;
+	uint8_t data[8] = { 0, 0, 0, 1, 0x02, 0x01, 0xAA, 0xBB };
+	uint8_t slot[64];
+	uint32_t len = 0;
+	const VencFrameMeta *meta = (const VencFrameMeta *)slot;
+	static const struct { uint8_t len, pos; } c[] = {
+		{ 4, 0 }, { 4, 1 }, { 4, 2 }, { 2, 0 }, { 2, 1 }, { 2, 0 },
+		{ 4, 1 }, { 4, 2 }, { 4, 3 }, { 4, 0 },
+	};
+	int failures = 0;
+	unsigned int i;
+
+	CHECK("ring gdr prepare", star6e_output_prepare(&setup,
+		"frame-shm://test_gdr_resize", 0) == 0);
+	CHECK("ring gdr init", star6e_output_init(&output, &setup) == 0);
+	output.gdr_active = 1;
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); ++i) {
+		output.gdr_cycle_len = c[i].len;
+		test_ring_fill_p_frame(&pack, &stream, data, sizeof(data));
+		CHECK("ring gdr written",
+			star6e_output_send_frame(&output, &stream,
+				NULL, NULL) == sizeof(data));
+		memset(slot, 0, sizeof(slot));
+		CHECK("ring gdr position follows the cycle length",
+			venc_frame_ring_read(output.frame_ring, slot,
+				sizeof(slot), &len) == 0 &&
+			(meta->flags & VENC_FRAME_FLAG_GDR) &&
+			meta->gdr_len == c[i].len && meta->gdr_pos == c[i].pos);
+	}
+	star6e_output_teardown(&output);
+	return failures;
+}
+
 /* A pack reporting more NALs than packetInfo holds must abort the frame —
  * never ship it truncated — and leave the ring usable. */
 static int test_star6e_output_frame_ring_truncation_abort(void)
@@ -2465,6 +2505,7 @@ int test_star6e_output(void)
 	failures += test_star6e_output_frame_ring_full_drop_is_inert();
 	failures += test_star6e_output_frame_ring_truncation_abort();
 	failures += test_star6e_output_frame_ring_single_nal_idr();
+	failures += test_star6e_output_frame_ring_gdr_resize();
 	failures += test_star6e_output_packet_info_validation();
 	failures += test_star6e_flatten_concatenates_nals_in_order();
 	failures += test_flatten_refuses_an_access_unit_over_the_queue_cap();
