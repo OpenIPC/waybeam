@@ -609,9 +609,77 @@ static int test_recorder_no_rotation_without_threshold(void)
 	return failures;
 }
 
-/* The GDR case on the raw path: no IRAP ever, rotation still happens, and
- * nothing is asked of the encoder -- an injected IDR would raise the bitrate
- * the live link has to carry, which is what intra-refresh exists to avoid. */
+static void count_idr_request(void *ctx)
+{
+	(*(int *)ctx)++;
+}
+
+/* A split asks for a keyframe only where the stream will not bring one itself,
+ * and only once: an intra-refresh wave head asks, the IRAP that answers is the
+ * cut, and an unanswered request falls back to the next wave head. */
+static int test_recorder_split_asks_for_one_keyframe(void)
+{
+	Star6eRecorderState state;
+	uint8_t slice[256];
+	uint8_t vps[256];
+	int asked = 0;
+	int failures = 0;
+
+	memset(slice, 0xA5, sizeof(slice));
+	slice[0] = 0; slice[1] = 0; slice[2] = 0; slice[3] = 1;
+	slice[4] = (uint8_t)(1 << 1); slice[5] = 0x01;
+	memcpy(vps, slice, sizeof(vps));
+	vps[4] = (uint8_t)(32 << 1);
+
+	star6e_recorder_init(&state);
+	state.rot.request_idr = count_idr_request;
+	state.rot.request_idr_ctx = &asked;
+	CHECK("split ask start ok",
+		star6e_recorder_start(&state, g_test_dir) == 0);
+	state.rot.max_seconds = 0;
+	state.rot.max_bytes = 1024;
+
+	/* Below the threshold a wave head asks for nothing. */
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 0);
+	CHECK("split ask not before the threshold", asked == 0);
+
+	state.rot.max_bytes = 1;
+	(void)star6e_recorder_write_au(&state, slice, sizeof(slice), 0);
+	CHECK("split ask not on a plain slice", asked == 0);
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 0);
+	CHECK("split ask on the wave head", asked == 1);
+	CHECK("split ask did not cut yet", state.segments == 1);
+	(void)star6e_recorder_write_au(&state, slice, sizeof(slice), 0);
+	CHECK("split ask waits on a slice",
+		state.segments == 1 && asked == 1);
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 1);
+	CHECK("split ask cut on the keyframe",
+		state.segments == 2 && asked == 1);
+
+	/* Next split, request unanswered: the wave heads that follow at once
+	 * are too early to give up, a later one is the cut. */
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 0);
+	CHECK("split ask again for the next file",
+		state.segments == 2 && asked == 2);
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 0);
+	CHECK("split ask gives the keyframe time",
+		state.segments == 2 && asked == 2);
+	state.rot.idr_requested_at -= RECORDER_IDR_WAIT_SECONDS;
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 0);
+	CHECK("split ask falls back to the wave head",
+		state.segments == 3 && asked == 2);
+
+	/* A keyframing stream brings its own. */
+	(void)star6e_recorder_write_au(&state, vps, sizeof(vps), 1);
+	CHECK("split ask not on a keyframing stream",
+		state.segments == 4 && asked == 2);
+
+	star6e_recorder_stop(&state);
+	return failures;
+}
+
+/* The GDR case on the raw path with nobody to ask: no IRAP ever, rotation
+ * still happens. */
 static int test_recorder_rotates_on_param_sets_without_any_idr(void)
 {
 	Star6eRecorderState state;
@@ -838,6 +906,7 @@ int test_star6e_recorder(void)
 	failures += test_recorder_dir_stored();
 	failures += test_recorder_write_au_not_active();
 	failures += test_recorder_rotates_on_idr_after_threshold();
+	failures += test_recorder_split_asks_for_one_keyframe();
 	failures += test_recorder_rotates_on_param_sets_without_any_idr();
 	failures += test_recorder_rotation_hands_out_fresh_names();
 	failures += test_recorder_name_collision();

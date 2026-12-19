@@ -669,7 +669,7 @@ static int test_ts_rotates_on_param_sets_without_any_idr(void)
 	state.rot.max_bytes = 1;        /* due from the first frame */
 
 	/* Plain slices cross the threshold but are not a place a decoder can
-	 * start, so nothing is cut -- and nothing is asked for either. */
+	 * start, so nothing is cut. */
 	(void)star6e_ts_recorder_write_video(&state, slice, sizeof(slice),
 		90000, 0);
 	(void)star6e_ts_recorder_write_video(&state, slice, sizeof(slice),
@@ -682,6 +682,43 @@ static int test_ts_rotates_on_param_sets_without_any_idr(void)
 	CHECK("gdr cut on the parameter-set boundary", state.segments == 2);
 	CHECK("gdr still recording",
 		star6e_ts_recorder_is_recording(&state));
+
+	star6e_ts_recorder_stop(&state);
+	return failures;
+}
+
+static void count_idr_request(void *ctx)
+{
+	(*(int *)ctx)++;
+}
+
+/* The .ts writer uses the shared policy: ask at the wave head, cut on the
+ * keyframe that answers. */
+static int test_ts_split_asks_for_one_keyframe(void)
+{
+	Star6eTsRecorderState state;
+	uint8_t vps[500];
+	int asked = 0;
+	int failures = 0;
+
+	memset(vps, 0xAB, sizeof(vps));
+	vps[0] = 0; vps[1] = 0; vps[2] = 0; vps[3] = 1;
+	vps[4] = (uint8_t)(32 << 1); vps[5] = 0x01;
+
+	star6e_ts_recorder_init(&state, 0, 0, TS_AUDIO_CODEC_PCM_S302M);
+	state.rot.request_idr = count_idr_request;
+	state.rot.request_idr_ctx = &asked;
+	CHECK("ts ask start ok",
+		star6e_ts_recorder_start(&state, g_test_dir, NULL) == 0);
+	state.rot.max_seconds = 0;
+	state.rot.max_bytes = 1;        /* due from the first frame */
+
+	(void)star6e_ts_recorder_write_video(&state, vps, sizeof(vps),
+		90000, 0);
+	CHECK("ts ask on the wave head", asked == 1 && state.segments == 1);
+	(void)star6e_ts_recorder_write_video(&state, vps, sizeof(vps),
+		90000, 1);
+	CHECK("ts ask cut on the keyframe", asked == 1 && state.segments == 2);
 
 	star6e_ts_recorder_stop(&state);
 	return failures;
@@ -787,6 +824,7 @@ int test_star6e_ts_recorder(void)
 	failures += test_ts_failed_start_leaves_nothing_recording();
 	failures += test_ts_size_limit_rolls_back_partial_write();
 	failures += test_ts_rotates_on_param_sets_without_any_idr();
+	failures += test_ts_split_asks_for_one_keyframe();
 	failures += test_ts_size_rotation_needs_accumulated_bytes();
 	failures += test_ts_no_rotation_on_param_sets_below_threshold();
 

@@ -272,8 +272,8 @@ typedef struct {
 	int rec_reap_pending;
 	PipelineRateWatch rate_watch;
 	/* start_qp of the last P frame: written by the producer thread, read by
-	 * cv610_seed_idr_start_qp() on the httpd and producer threads.  0 = none
-	 * yet. */
+	 * cv610_seed_idr_start_qp() on the httpd, producer and recorder writer
+	 * threads.  0 = none yet. */
 	uint32_t last_p_qp;
 } Cv610RunnerContext;
 
@@ -451,8 +451,8 @@ static struct {
  * the knob that lets it squeeze; it does not make the picture better, it stops
  * the overshoot.  0 on either bound leaves/restores the driver default. */
 /* Serializes the read-modify-writes of the rc param: the qp bounds (httpd
- * thread, and init) and the IDR start-QP seed (httpd thread, and the
- * producer thread when a recording starts). */
+ * thread, and init) and the IDR start-QP seed (httpd thread, the producer
+ * thread when a recording starts, and its writer thread at a split). */
 static pthread_mutex_t g_cv610_rc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int cv610_apply_qp_bounds_locked(uint32_t min_qp, uint32_t max_qp)
@@ -613,14 +613,18 @@ static int cv610_request_idr(void)
  * that the rate limiter coalesces away leaves a recording with NO IRAP access
  * unit anywhere in it.  That file seeks to nothing and plays from nothing
  * while the caller was told the start succeeded.  Same reasoning and same
- * un-coalescible path as Star6E's runtime_request_idr_on(). */
-static void cv610_record_force_idr(void)
+ * un-coalescible path as Star6E's runtime_request_idr_on().
+ *
+ * Also RecorderRotation.request_idr, for the file after a split. */
+static void cv610_record_force_idr(void *ctx)
 {
+	(void)ctx;
 	idr_rate_limit_force(CV610_VENC_CHN);
 	cv610_seed_idr_start_qp();
 	if (ss_mpi_venc_request_idr(CV610_VENC_CHN, TD_TRUE) != TD_SUCCESS)
-		fprintf(stderr, "WARN: record start could not force an IDR; "
-			"the recording may not decode from its first frame\n");
+		fprintf(stderr, "WARN: could not force an IDR for the "
+			"recording; the file may not decode from its first "
+			"frame\n");
 }
 
 /* Runs on the writer thread, one access unit at a time, in order.  Both
@@ -833,7 +837,7 @@ static void cv610_record_start(Cv610RunnerContext *ctx, const char *dir)
 		return;
 	}
 
-	cv610_record_force_idr();
+	cv610_record_force_idr(NULL);
 }
 
 static void cv610_record_status_callback(VencRecordStatus *out)
@@ -3012,6 +3016,8 @@ static int cv610_init(void *opaque)
 		ctx->ts_recorder.rot.max_bytes = max_bytes;
 		ctx->recorder.rot.max_bytes = max_bytes;
 	}
+	ctx->ts_recorder.rot.request_idr = cv610_record_force_idr;
+	ctx->recorder.rot.request_idr = cv610_record_force_idr;
 
 	g_cv610_runner = ctx;
 	/* A craft flashed without libbin.so cannot import or export a .bin, and

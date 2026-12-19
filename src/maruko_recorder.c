@@ -129,24 +129,26 @@ static void stop_with_error(Star6eRecorderState *state, int err)
 	}
 }
 
-/* Can a new segment open on this access unit?  Same reading as the Star6E and
- * TS paths -- an IRAP, or the parameter sets that head a GDR refresh wave. */
-static int stream_is_cut_point(const i6c_venc_strm *stream)
+/* What this access unit offers a new segment.  Same reading as the Star6E and
+ * TS paths -- see RecorderRotation. */
+static RecorderCut stream_cut(const i6c_venc_strm *stream)
 {
+	RecorderCut best = RECORDER_CUT_NONE;
+
 	for (unsigned int i = 0; i < stream->count; ++i) {
 		const i6c_venc_pack *pack = &stream->packet[i];
 
 		if (!pack->data || pack->packNum <= 0)
 			continue;
 		for (unsigned int k = 0; k < (unsigned int)pack->packNum; ++k) {
-			unsigned int nalu = (unsigned int)
-				pack->packetInfo[k].packType.h265Nalu;
+			RecorderCut cut = recorder_nal_cut((unsigned int)
+				pack->packetInfo[k].packType.h265Nalu);
 
-			if (recorder_nal_is_cut_point(nalu))
-				return 1;
+			if (cut > best)
+				best = cut;
 		}
 	}
-	return 0;
+	return best;
 }
 
 int maruko_recorder_write_frame(Star6eRecorderState *state,
@@ -178,7 +180,7 @@ int maruko_recorder_write_frame(Star6eRecorderState *state,
 	 * synchronous-fallback path on Maruko -- without this, record.format=
 	 * "hevc" there would still ignore maxSeconds and maxMB entirely. */
 	if (star6e_recorder_check_rotation(state,
-		    stream_is_cut_point(stream)) != 0)
+		    stream_cut(stream)) != 0)
 		return -1;
 	frame_start = lseek(state->fd, 0, SEEK_CUR);
 

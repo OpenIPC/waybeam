@@ -177,8 +177,8 @@ frame rates.
 - Audio follows `audio.codec`: `opus` (the default) is muxed as Opus-in-MPEG-TS,
   `pcm` as SMPTE 302M, which is defined for 48 kHz only. `g711a` / `g711u` are
   not recorded: the file is video only
-- Each segment starts with PAT + PMT and a point a decoder can start from (see
-  "File Rotation"), so it plays on its own
+- Each segment starts with PAT + PMT and a keyframe (see "File Rotation"), so it
+  plays on its own
 - PCR embedded in video adaptation field for decoder timing
 - HEVC registration descriptor in PMT for player compatibility
 
@@ -199,9 +199,8 @@ VPS/SPS/PPS.
 
 When `maxSeconds` or `maxMB` thresholds are reached, the recorder:
 
-1. Waits for the next point a decoder can start from — an IRAP, or the
-   parameter sets that head a refresh wave (see below). It never asks the
-   encoder to produce one.
+1. Waits for a keyframe, and asks the encoder for one if the stream has none
+   of its own (see below)
 2. Closes and fsyncs the current segment
 3. Opens the next file — a `.ts` with fresh PAT/PMT, or a `.hevc` elementary
    stream, which needs no header of its own because the cut point carries the
@@ -220,31 +219,31 @@ so `maxSeconds: 0` records 300-second segments and `maxMB: 0` records 500 MB
 ones -- the compiled-in defaults. There is no "single file until stopped"
 setting; to approximate one, set the thresholds high rather than to zero.
 
-A segment must open somewhere a decoder can start, so a crossed threshold
-makes rotation *due* and the next such point is where the cut lands. Two
-kinds qualify, and the encoder produces one or the other without being asked:
+A segment should open on a keyframe, because mpv shows nothing from a file
+without one. A crossed threshold makes rotation *due*, and then:
 
-- an **IRAP** (`IDR_W_RADL` / `IDR_N_LP`), on a keyframing stream;
-- a **parameter-set boundary** (VPS/SPS/PPS), which an intra-refresh stream
-  (`resilience=racing`/`range`) emits once per GOP at the head of a refresh
-  wave. A raw `.hevc` has no container to hold codec config, so this is also
-  the only place such a segment can begin and still decode. The picture
-  converges over one refresh wave — the same thing the ground does on every
-  tune-in.
+- a **keyframing stream** (`resilience=off`) is cut at its next keyframe;
+- an **intra-refresh stream** (`resilience=racing`/`range`) has none of its
+  own. At the next parameter sets (VPS/SPS/PPS), which head a refresh wave once
+  per GOP, the recorder asks the encoder for **one** keyframe and cuts on it.
 
-**Rotation never asks the encoder for a keyframe.** An IDR is a large frame,
-and manufacturing one per segment raises the bitrate the link has to carry —
-on an intra-refresh craft that undoes exactly what the mode is for, and in
-`record.mode=mirror` the recorder taps the live channel, so the spike would go
-out over the air for the benefit of a file.
+If that keyframe has not come within about two seconds, the segment opens on
+the next wave head instead. Such a file plays in GStreamer, but not in mpv; joining a raw
+`.hevc` to the file before it makes it play everywhere.
+
+In `record.mode=mirror` the recorder taps the live channel, so that keyframe
+goes out over the air too: one per split, which is every 5 minutes or 500 MB
+with the default limits.
 
 A consequence worth planning around: on an intra-refresh craft the cut point
 arrives once per GOP, so **segment granularity is one GOP**. With
 `gopSize: 2.0` a `maxMB` far below one GOP of data still yields ~2 s segments;
 the threshold decides *whether* to rotate, the wave head decides *when*.
-Measured on Star6E (`resilience=racing`, `gopSize 2.0`, 100 fps, `maxMB=2`):
-10 segments in 20 s, each opening `VPS, SPS, PPS` and containing exactly 1206
-slice NALs — 201 frames x 6 slices, one wave — and **zero** IRAPs.
+Measured at 50 fps and 4 s splits on Star6E (`racing`, `range`) and CV610
+(`racing`, `sweep`): one request per split, every file opens on its keyframe,
+and mpv and ffmpeg decode every frame of it. The keyframe was 2-26 kB on Star6E
+and 13.5 kB on CV610, where a typical frame is 7.5 kB; the first ten frames of
+a file together were at most 21 kB above ten typical ones.
 
 If a stream produces neither kind of point, rotation waits rather than forcing
 one, and logs that it is waiting so the situation is visible instead of silent.
@@ -329,8 +328,9 @@ Recording overhead is 0-4% CPU across all tested configurations.
 - **No in-stream seeking**: TS files can be seeked by frame/time in players,
   but the recorder does not write an index. Players seek by scanning PTS values,
   which is fast for files under ~1 GB.
-- **Segment rotation latency**: a segment is cut at an IRAP or a refresh-wave
-  head, so it may exceed `maxSeconds` by up to one GOP.
+- **Segment rotation latency**: a segment may exceed `maxSeconds` by up to one
+  GOP plus the few frames the requested keyframe takes, or by about two GOPs if
+  none comes.
 - **32-bit byte counters in status**: `bytes_written` is `uint64_t` internally
   but the JSON status endpoint formats it as an integer. Values above 2^53
   (~9 PB) lose precision in JSON. Not a practical concern.

@@ -529,9 +529,8 @@ static void mirror_record_open(Star6ePipelineState *ps, const VencConfig *vcfg,
 	 * IDR is skipped for the same reason: runtime_request_idr() names ch0,
 	 * and firing it here would inject a keyframe into the LIVE stream while
 	 * doing nothing for the recording (the rate limiter is per-channel, so
-	 * it cannot swallow ch1's own request).  That is the trap named in
-	 * include/star6e_ts_recorder.h — a shared hook cannot name the right
-	 * channel.  ch1 requests its own on its start path. */
+	 * it cannot swallow ch1's own request).  ch1 requests its own on its
+	 * start path. */
 	if (ps->dual)
 		return;
 
@@ -694,6 +693,16 @@ static int runtime_request_idr(void)
 	if (!g_runner_ctx)
 		return -1;
 	return runtime_request_idr_on(g_runner_ctx->ps.venc_channel);
+}
+
+/* RecorderRotation.request_idr.  Names the channel that feeds the file: ch1 in
+ * dual mode, where asking ch0 would keyframe the live stream for nothing. */
+static void recorder_split_request_idr(void *ctx)
+{
+	const Star6ePipelineState *ps = ctx;
+
+	(void)runtime_request_idr_on(ps->dual ? ps->dual->channel :
+		ps->venc_channel);
 }
 
 /* Start the supervisory AE limit enforcer.  This is the sole AE path on
@@ -1056,6 +1065,10 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 		ps->ts_recorder.rot.max_bytes = max_bytes;
 		ps->recorder.rot.max_bytes = max_bytes;
 	}
+	ps->ts_recorder.rot.request_idr = recorder_split_request_idr;
+	ps->ts_recorder.rot.request_idr_ctx = ps;
+	ps->recorder.rot.request_idr = recorder_split_request_idr;
+	ps->recorder.rot.request_idr_ctx = ps;
 
 	/* Both recorders now hold fd == -1, so record/status can no longer read
 	 * a calloc'd fd == 0 as an open file, and a stop can no longer close

@@ -56,38 +56,21 @@ typedef enum {
  * The two differ only in what a segment IS -- a .ts with fresh PAT/PMT, or a
  * raw .hevc elementary stream -- never in when to cut one.
  *
- * A segment must OPEN somewhere a decoder can start, and this rotation
- * deliberately only ever WAITS for such a point.  It never asks the encoder
- * for a keyframe: an IDR is a large frame, and manufacturing one per segment
- * changes the bitrate the link has to carry.  On a GDR craft that is doubly
- * wrong, because intra-refresh exists precisely to spread that cost instead
- * of spiking it -- and in record.mode=mirror the recorder taps the LIVE
- * channel, so the spike would go out over the air for the benefit of a file.
+ * A segment should open on an IRAP (h265 NAL 19 IDR_W_RADL / 20 IDR_N_LP):
+ * mpv, and on Star6E ffmpeg too, show nothing from a file without one.  A
+ * keyframing stream brings one at every parameter-set group (measured on
+ * Star6E at resilience=off: 4 of 4), so there the cut just waits for it.
  *
- * Two kinds of point qualify, and the encoder produces one or the other
- * without being asked:
+ * An intra-refresh stream (resilience=racing/range) never does: it emits bare
+ * parameter sets (NAL 32/33/34) once per GOP, at the head of a refresh wave.
+ * When a cut is due and that is what arrives, rotation asks the encoder for
+ * ONE keyframe and cuts on it.  In record.mode=mirror that keyframe also goes
+ * out on the live stream, which is why a split never asks twice: if none has
+ * come after RECORDER_IDR_WAIT_SECONDS, the segment opens on the next wave
+ * head instead, and decodes only in players that can start on one.
  *
- *   - an IRAP (h265 NAL 19 IDR_W_RADL / 20 IDR_N_LP), on a keyframing stream.
- *     Accepting parameter sets as well does NOT loosen this case: measured on
- *     Star6E at resilience=off, 601 frames, every one of the 4 parameter-set
- *     groups was immediately followed by an IDR and there were exactly 4 IRAP
- *     access units -- 0/4 detached.  A normal-GOP cut therefore still lands on
- *     the IRAP, which is where it has to land;
- *   - a parameter-set boundary (NAL 32/33/34, VPS/SPS/PPS), which a GDR
- *     stream emits once per GOP as the head of a refresh wave.  A raw
- *     elementary stream carries no container to hold codec config, so this is
- *     also the only place a .hevc segment can begin and still be decodable.
- *     The picture converges over one refresh wave -- exactly what the ground
- *     already does on every tune-in.
- *
- * Device-measured on Star6E (resilience=racing, gopSize 2.0, 100 fps): ONE
- * IRAP at startup and never again, with VPS/SPS/PPS every ~200 frames.  So on
- * the shipped FPV config the parameter-set boundary is the only one that ever
- * arrives, and waiting for an IRAP alone would leave rotation permanently
- * inert -- which is the defect this replaced.
- *
- * If a stream somehow produces NEITHER, rotation waits rather than forcing
- * anything, and says so once so the operator is not left guessing. */
+ * If a stream somehow produces NEITHER, rotation waits, and says so once so
+ * the operator is not left guessing. */
 typedef struct {
 	/* Config.  Zero max_bytes means "no size limit", which still cannot
 	 * mean past RECORDER_OFF_T_CEILING. */
@@ -107,29 +90,53 @@ typedef struct {
 	 * on every cut. */
 	time_t rotation_due_since;
 	int warned_no_cut_point;
+
+	/* Asks the encoder for a keyframe on the channel that feeds this file.
+	 * Called on whichever thread writes the recording.  NULL: never ask. */
+	void (*request_idr)(void *ctx);
+	void *request_idr_ctx;
+	time_t idr_requested_at;	/* 0: this segment has not asked */
 } RecorderRotation;
+
+/* How long a split waits for the keyframe it asked for.  In whole clock
+ * seconds, so at least one.  The wave head alone is no deadline: some presets
+ * send one every few frames, and the writer may be that far behind. */
+#define RECORDER_IDR_WAIT_SECONDS 2
+
+/** What an access unit offers a new segment, in order of preference. */
+typedef enum {
+	RECORDER_CUT_NONE = 0,
+	RECORDER_CUT_PARAM_SETS,
+	RECORDER_CUT_IRAP,
+} RecorderCut;
 
 /** Should the caller cut a segment before writing this access unit?
  *
- *  Returns 1 only when a threshold is crossed AND this access unit is a point
- *  a decoder can start from -- an IRAP, or a parameter-set boundary.  The new
- *  segment opens on it.
- *
- *  Never requests anything from the encoder.  Returns 0 otherwise. */
-int recorder_rotation_due(RecorderRotation *rot, int is_cut_point);
+ *  Returns 1 only when a threshold is crossed AND this access unit is an IRAP,
+ *  or a parameter-set boundary after the keyframe request went unanswered.
+ *  The new segment opens on it.  Returns 0 otherwise. */
+int recorder_rotation_due(RecorderRotation *rot, RecorderCut cut);
 
 /** Reset per-segment counters after the caller has opened a new segment. */
 void recorder_rotation_segment_opened(RecorderRotation *rot,
 	uint64_t initial_bytes);
 
-/** Is this h265 NAL type a point a new segment may open on? */
-static inline int recorder_nal_is_cut_point(unsigned int nal_type)
+/** What one h265 NAL type offers a new segment. */
+static inline RecorderCut recorder_nal_cut(unsigned int nal_type)
 {
-	/* 19/20 IRAP; 32/33/34 VPS/SPS/PPS -- the head of a GDR refresh wave,
-	 * and the codec config a raw segment needs in-band. */
-	return nal_type == 19 || nal_type == 20 ||
-	       nal_type == 32 || nal_type == 33 || nal_type == 34;
+	if (nal_type == 19 || nal_type == 20)
+		return RECORDER_CUT_IRAP;
+	/* VPS/SPS/PPS: the codec config a raw segment needs in-band. */
+	if (nal_type == 32 || nal_type == 33 || nal_type == 34)
+		return RECORDER_CUT_PARAM_SETS;
+	return RECORDER_CUT_NONE;
 }
+
+/** The best cut any NAL of an Annex-B access unit offers.
+ *
+ * Scans every NAL, not just the first: the SDK-pack scanners do, and an access
+ * unit may legitimately lead with an AUD or a prefix SEI before its VPS. */
+RecorderCut recorder_au_cut(const uint8_t *au, size_t len);
 
 typedef struct {
 	int fd;
@@ -155,9 +162,7 @@ typedef struct {
 	char dir[RECORDER_PATH_MAX];
 	char path[RECORDER_PATH_MAX];
 
-	/* Segment rotation, on exactly the policy the TS recorder uses -- a
-	 * raw elementary stream still has to open on an IRAP, and on a GDR
-	 * craft still has to ask for one. */
+	/* Segment rotation, on exactly the policy the TS recorder uses. */
 	RecorderRotation rot;
 
 	/* Guards the status-visible fields above (recording, counters,
@@ -224,9 +229,8 @@ int star6e_recorder_start(Star6eRecorderState *state, const char *dir);
  *  the SDK's pack list into `frame` before it reaches any consumer), this is
  *  the whole recorder interface — no SDK-typed adapter is needed.
  *
- *  is_idr: 1 if this access unit is a keyframe.  Segment rotation can only
- *  cut on one, so a caller that always passes 0 disables rotation for this
- *  recording -- it never disables the write.
+ *  is_idr: 1 if this access unit is a keyframe.  Only a shortcut for segment
+ *  rotation: with 0 the access unit is scanned for a cut point.
  *
  *  No-op if not currently recording.  Returns bytes written, 0 if not
  *  active, or -1 on error.  Automatically stops recording on disk full or
@@ -253,7 +257,7 @@ int star6e_recorder_write_frame(Star6eRecorderState *state,
  *  recorder.  Shared so backends with their own SDK-typed writer (Maruko) cut
  *  the same way rather than reimplementing it. */
 int star6e_recorder_check_rotation(Star6eRecorderState *state,
-	int is_cut_point);
+	RecorderCut cut);
 
 /** Stop recording: fsync and close the file.  No-op if not recording. */
 void star6e_recorder_stop(Star6eRecorderState *state);

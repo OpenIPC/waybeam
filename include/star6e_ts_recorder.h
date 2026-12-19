@@ -111,12 +111,6 @@ static inline int star6e_record_wants_frame(const Star6eTsRecorderState *ts,
 		star6e_recorder_is_recording(hevc);
 }
 
-/** Stop asking after this many unanswered requests and let rotation go back
- *  to waiting for a natural keyframe.  Without a bound, a mis-wired hook or a
- *  keyframe that never reads back as an IRAP would tax the live link with a
- *  forced keyframe every second for the whole recording — and the file would
- *  still grow unbounded, which is the defect this feature exists to fix. */
-
 /* Stack for any thread that drains a VENC channel straight into the TS
  * recorder: star6e_ts_recorder_write_stream() on Star6E, and its per-backend
  * twin maruko_ts_recorder_write_stream() on Maruko (the Star6E adapter itself
