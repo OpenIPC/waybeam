@@ -64,4 +64,15 @@ void intra_refresh_compute(
 	double   explicit_gop_sec,
 	IntraRefreshDerived *out);
 
+/* The same for an encoder that codes 64-pixel blocks (Star6E): it refreshes
+ * whole block rows, so an odd stripe becomes the next even one.  `total_rows`
+ * and `lines` stay in 32-px units. */
+void intra_refresh_compute_ctu64(
+	IntraRefreshMode mode,
+	uint32_t extent, uint32_t fps,
+	uint32_t override_lines,
+	uint32_t override_qp,
+	double   explicit_gop_sec,
+	IntraRefreshDerived *out);
+
 #endif /* INTRA_REFRESH_H */

@@ -167,7 +167,7 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.97.1",
+    "app_version": "0.97.2",
     "contract_version": "0.51.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
@@ -1532,8 +1532,9 @@ after every change of the encoder's rate (a live `video0.fps` write, the idle
 drop and its return), in whole rows and frames. This endpoint reports the last
 stripe the SDK accepted, not the startup one (0.97.1); if it refuses a change,
 that is the old one with `apply_ok:false`. The frame ring's `gdr_len` follows it.
-The Star6E encoder rounds an odd stripe up to an even one, which neither shows:
-at 720p50 `fast` both say 3 rows and 8 frames, the video has 4 and 6 (120 ms).
+The Star6E encoder refreshes rows in pairs, so an odd stripe, requested or
+derived, is reported as the next even one, unless it already covers the whole
+picture (0.97.2).
 
 ```bash
 curl http://<device-ip>/api/v1/intra/status

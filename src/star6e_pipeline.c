@@ -1584,7 +1584,7 @@ static IntraRefreshMode star6e_pipeline_intra_refresh_derive(
 	if (vcfg) {
 		mode = intra_refresh_parse_mode(vcfg->video0.intra_refresh_mode);
 		(void)codec; /* H.265 only */
-		intra_refresh_compute(mode, height, fps,
+		intra_refresh_compute_ctu64(mode, height, fps,
 			vcfg->video0.intra_refresh_lines,
 			vcfg->video0.intra_refresh_qp,
 			vcfg->video0.gop_size, out_ir);
