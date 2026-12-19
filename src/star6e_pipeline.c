@@ -1673,14 +1673,24 @@ static int star6e_pipeline_apply_intra_refresh(MI_VENC_CHN chn,
 int star6e_pipeline_reapply_intra_refresh(Star6ePipelineState *state,
 	const VencConfig *vcfg, uint32_t fps)
 {
-	Star6eIntraRefreshStatus ir;
+	Star6eIntraRefreshStatus old, ir;
 	int ret;
 
 	if (!state || !vcfg || fps == 0)
 		return -1;
+	star6e_pipeline_intra_refresh_status(&old);
 	/* The codec only reaches the derive step, which ignores it. */
 	ret = star6e_pipeline_apply_intra_refresh(state->venc_channel, vcfg,
 		state->image_height, fps, PT_H265);
+	/* The encoder was refreshing already, and a refused change leaves the old
+	 * stripe in place: report that one, not delivered as asked. */
+	if (ret != 0 && old.active) {
+		old.apply_ok = 0;
+		pthread_mutex_lock(&g_intra_status_mutex);
+		g_intra_status = old;
+		pthread_mutex_unlock(&g_intra_status_mutex);
+		return ret;
+	}
 	/* The frame ring's GDR cycle follows the new stripe.  Only its length
 	 * is published here; the stream thread owns the position, and the
 	 * live write's bootstrap IDR restarts it. */

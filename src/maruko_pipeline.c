@@ -2474,13 +2474,23 @@ static void maruko_update_output_resilience_flags(MarukoBackendContext *ctx)
 int maruko_pipeline_reapply_intra_refresh(MarukoBackendContext *ctx,
 	uint32_t fps)
 {
-	MarukoIntraRefreshStatus ir;
+	MarukoIntraRefreshStatus old, ir;
 	int ret;
 
 	if (!ctx || fps == 0)
 		return -1;
+	maruko_pipeline_intra_refresh_status(&old);
 	ret = maruko_apply_intra_refresh(ctx->venc_device, ctx->venc_channel,
 		&ctx->cfg, ctx->cfg.image_height, fps, ctx->cfg.rc_codec);
+	/* The encoder was refreshing already, and a refused change leaves the old
+	 * stripe in place: report that one, not delivered as asked. */
+	if (ret != 0 && old.active) {
+		old.apply_ok = 0;
+		pthread_mutex_lock(&g_intra_status_mutex);
+		g_intra_status = old;
+		pthread_mutex_unlock(&g_intra_status_mutex);
+		return ret;
+	}
 	/* The frame ring's GDR cycle follows the new stripe.  Only its length
 	 * is published here; the stream thread owns the position, and the
 	 * live write's bootstrap IDR restarts it. */
