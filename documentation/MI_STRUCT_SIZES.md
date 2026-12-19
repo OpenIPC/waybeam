@@ -33,6 +33,20 @@ CV610 is not affected: it builds against the HiSilicon SDK headers, and the
 MPI wrappers encode the struct size in the ioctl number, which matches them
 (`ot_venc_rc_param` 280, `ot_vi_dev_attr` 120, `ot_venc_chn_attr` 148).
 
+## Star6E VPE structs
+
+Star6E must use `i6e_vpe_chn` and `i6e_vpe_para` for `MI_VPE_ChannelAttr_t`
+and `MI_VPE_ChannelParam_t`; Maruko and the other platforms keep the `i6_`
+variants (`include/star6e.h`, types in `include/sigmastar_types.h`). The `i6_`
+structs are smaller: `i6e_vpe_chn` adds `lensInit` before `lensAdjOn`, and
+`i6e_vpe_para` inserts `lensAdj` in the middle, after `reserved[16]`, so every
+later field (`hdr`, `level3DNR`, `mirror`, `flip`) moves. With the `i6_`
+structs the Star6E driver reads past the end and misreads the shifted fields,
+VPE init is corrupted and the VIF->VPE REALTIME link breaks. It shows as no
+encoded frames and a dmesg flood of
+`_MI_VIF_EnqueueOutputTaskDev[1340]: layout type 2, bindmode 4 not sync err`.
+(from the former VIF_VPE_SYNC_ERROR_POSTMORTEM.md)
+
 ## How to read a copy size
 
 ```sh

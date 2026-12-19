@@ -33,16 +33,18 @@ for the geometry registers while the sensor still held state from a prior
 mode. The fix is the same PR#156 discipline used on IMX415: **write every
 geometry register explicitly, in standby, before streaming.**
 
-## The ISP throughput ceiling
+## The per-frame fps model
 
-The Maruko ISP has a per-frame processing cost that bounds fps as a function
-of frame pixels. The model fit against IMX415's proven modes:
+An empirical model, fit against the IMX415's proven modes, bounds fps as a
+function of frame pixels for the drivers in this tree:
 
 ```
-fps_max(N_pixels) ≈ 1 / (0.0017 + 3.65e-9 × N_pixels)     (~245–274 MPix/s)
+fps_max(N_pixels) ≈ 1 / (0.0017 + 3.65e-9 × N_pixels)
 ```
 
-Each IMX335 mode is sized to sit **~5–8% under** its predicted ceiling so the
+It is a sizing rule for these drivers' readout timing, not an I6C ISP
+bandwidth ceiling: there is no ~274 MPix/s ISP wall (see "Not an ISP wall"
+below). Each IMX335 mode is sized to sit **~5–8% under** its predicted ceiling so the
 pipeline never runs at the ragged edge. Device-measured fps matches the
 model:
 
@@ -69,18 +71,48 @@ The 144fps mode is bounded by **two independent** ISP limits — the per-frame
    frame period is 6.94 ms, so the window must satisfy `T < 6.94 ms`, i.e.
    ≤ ~1.42 MPix. **1536x864 (1.33 MP → 6.54 ms)** clears it; **1600x900
    (1.44 MP → 6.96 ms)** misses by ~1% and the ISP Skip-IQs and stalls to 0.
-2. **Bandwidth** — ~274 MPix/s. **1920x1080@144 = 298 MPix/s** overflows the
-   ISP P0 input FIFO (`FIFO FULL` in dmesg) and collapses to ~26 fps, even
-   though its per-frame *time* would be fine.
+2. **Input FIFO overflow** — with this driver, **1920x1080@144 (298
+   MPix/s)** overflows the ISP P0 input FIFO (`FIFO-FULL` in dmesg) and
+   collapses to ~26 fps, even though its per-frame *time* would be fine. The
+   pixel rate alone is not the cause: another driver runs 298 MPix/s clean
+   (see "Not an ISP wall").
 
 Both limits are at the ISP **input** (straight off the sensor), so reducing
-the SCL/encode output size rescues neither — the **sensor readout window**
-itself must shrink. That per-frame cost is **not** 3A: with `WAYBEAM_NO_3A=1`
+the SCL/encode output size rescues neither — with this driver the **sensor
+readout window** itself must shrink. That per-frame cost is **not** 3A: with `WAYBEAM_NO_3A=1`
 (a bench toggle, removed in 0.96.0; 3A frozen, `CUS3A_SetRunMode(OFF)`) the 1600x900 window still stalls, so the
 fixed ~1.7 ms is vendor ISP pixel processing (demosaic/NR/frame setup), not
 the AE/AWB loop. 1536x864 is the largest 16:9 window that clears both walls,
 measured **144.0 fps SCL / 143.4 fps VENC, 0 DropCnt / 0 FIFO-FULL / 0
 Skip-IQ**.
+
+### Not an ISP wall
+
+The "~274 MPix/s I6C ISP wall" was a sensor-driver timing artifact. With the
+same majestic binary, `imx335.bin` and exposure, swapping only the driver
+`.ko` for tipoman9's OpenIPC/builder PR#83 driver ran 2592x1944@59
+(298 MPix/s) clean: 59.2 fps, DropCnt 0, no overflow. The ceiling is set by
+the driver's per-mode readout timing (HMAX/VMAX/MIPI line rate). (from the
+former MARUKO_IMX335_HIGHFPS_WORKLOG.md)
+
+When reading dmesg, real overflow is `FIFO-FULL` (100+ lines during a storm).
+`Fifo=0 Connect DevID=0 …` lines are harmless VIF AFIFO connect announcements
+(about 5, constant), so `grep -ic fifo` alone overcounts.
+
+### Full-res 2592x1944 above 30 fps: FRAME_BASE, not shipped
+
+On the PR#83 driver, waybeam at 2592x1944@59 depends on the VIF->ISP bind:
+
+- **REALTIME:** collapses to 29.6 fps with an ISP P0 FIFO storm (about 122
+  `[0]ISP P0 FIFO FULL` lines, `[Skip IQ]`). No config lever recovered it.
+- **FRAME_BASE:** about 49 fps, clean (0 FIFO-FULL). The frame goes
+  VIF->DRAM->ISP, which costs about one frame of extra latency and DRAM
+  bandwidth for the full-width RAW frames.
+
+Not shipped: `drivers/sensor_imx335_maruko.c` has no FRAME_BASE IMX335 mode,
+and the pipeline picks FRAME_BASE only for `_1485` mode names (IMX415).
+Full-res stays 2592x1944@30 over REALTIME. (from the former
+MARUKO_IMX335_FRAMEBASE_49FPS.md)
 
 ## Mode table (driver indexes — final lineup)
 
@@ -167,7 +199,7 @@ it is not: in the wedged state every mode fails identically.
   unloads modules) is much less likely to wedge than `reboot -f`.
 - Once enumerated, `Pad 0: 6 mode(s)` prints and all modes select normally.
 
-Live (warm, API-driven) mode switching across all five modes was verified
+Live (warm, API-driven) mode switching across all six modes was verified
 working once the explicit-geometry discipline was in place — the earlier
 "live switch wedges to zombie" behavior does not reproduce with these tables.
 

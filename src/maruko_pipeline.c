@@ -229,8 +229,8 @@ static int maruko_config_dev_ring_pool(i6c_sys_mod module, MI_U32 device,
 
 /* Paced native 3A (the only AE mode on Maruko, HISTORY 0.22.0).
  *
- * Mechanism — every step device-verified on I6C (see
- * documentation/MARUKO_CUS3A_INJECT_HANDOFF.md for the full investigation):
+ * Mechanism — every step device-verified on I6C (the dead ends are in
+ * documentation/AE_AWB_CPU_TUNING.md, Maruko section):
  *   1. Pipeline init runs the stock userspace-3A stack
  *      (MI_ISP_EnableUserspace3A = CUS3A framework + native vendor algos +
  *      the ISP-API agent).  The agent is the algo's CONFIG FEED — IQ bin

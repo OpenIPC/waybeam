@@ -113,5 +113,5 @@ current one-`GetStream`-result-per-access-unit assumption in RTP and frame-SHM.
 
 ## Related implementation plan
 
-See `documentation/CV610_RESILIENCE_SLICES_PLAN.md` for the phased parity port,
-device matrix, rollback rules and completion gates.
+The port is complete; the confirmed device matrix and release gate are in
+`docs/CV610_BACKEND.md`.

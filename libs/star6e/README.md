@@ -49,8 +49,7 @@ standalone-repo flatten; exact SDK vintage not recorded).
 
 `libmi_ive.so` and `libmi_rgn.so` were pulled 2026-05-23 from the Star6E test
 device (ssc338q / imx335 @ 192.168.1.13) `/rom/usr/lib/`, the device the
-image-stabilization work was verified on. See
-`documentation/STABILIZATION_TEST_PLAN.md`.
+image-stabilization work was verified on (PR #122).
 
 > Caveat — mixed vintage: three of the original libs
 > (`libcam_os_wrapper.so`, `libmi_ai.so`, `libmi_sys.so`) have different md5s

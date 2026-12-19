@@ -435,25 +435,21 @@ Read these before working on related areas:
 | Area | Document |
 |------|----------|
 | Sensor unlock / high-FPS | `documentation/SENSOR_UNLOCK_IMX415_IMX335.md` |
-| Current priorities | `documentation/CURRENT_STATUS_AND_NEXT_STEPS.md` |
-| Implementation timeline | `documentation/IMPLEMENTATION_PHASES.md` |
+| CV610 backend | `docs/CV610_BACKEND.md` |
+| Known issues / hardware limits | `documentation/KNOWN_ISSUES.md` |
 | Star6E direct deploy helper | `scripts/star6e_direct_deploy.sh` |
 | Maruko direct deploy helper | `scripts/maruko_direct_deploy.sh` |
 | Maruko artifact pull (libs/.ko/.bin) | `scripts/maruko_pull_artifacts.sh` |
 | Star6E CPU profile / `top` artifact | `documentation/STAR6E_CPU_PROFILE.md` |
 | System CPU profiler (all procs) | `scripts/cpu_profile.sh` |
 | Per-thread CPU watcher (one binary) | `scripts/waybeam_thread_watch.sh` |
-| Remote testing | `documentation/REMOTE_TEST_WORKFLOW.md` |
 | HTTP API contract | `documentation/HTTP_API_CONTRACT.md` |
 | Precrop / aspect ratio | `documentation/PRECROP_ASPECT_RATIO.md` |
 | SigmaStar SDK reference | `documentation/PROC_MI_MODULES_REFERENCE.md` |
 | Crash log / incidents | `documentation/CRASH_LOG.md` |
-| Target agent design (future) | `documentation/TARGET_AGENT_ARCHITECTURE.md` |
 | SD card recording | `documentation/SD_CARD_RECORDING.md` |
 | Coding conventions | `documentation/CONVENTIONS.md` |
-| Code structure prestudy | `documentation/CODE_STRUCTURE_PRESTUDY.md` |
-| Refactoring plan | `documentation/REFACTORING_PLAN.md` |
-| Stabilization on-device tests | `documentation/STABILIZATION_TEST_PLAN.md` |
+| RTP sidecar wire protocol | `documentation/RTP_SIDECAR_PROTOCOL.md` |
 
 ## Config / WebUI / API Sync Rules
 

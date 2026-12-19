@@ -29,14 +29,16 @@ thread monitors HW statistics and enforces constraints via
 3. **Logging**: Every 5 seconds, logs avg_y, current shutter/gain, and
    ISP AE state (should always be "normal").
 
-The CUS3A handoff (`enable(1,1,1)` -> 1s delay -> `enable(0,0,0)`) fires
-normally after ISP bin load.  After handoff, the ISP's internal AE runs
-autonomously in firmware at near-zero ARM CPU cost.  The supervisory thread
-adds only the overhead of reading stats and (rarely) writing limits.
+The CUS3A handoff fires 1 s after ISP bin load: AE goes back to the ISP's
+internal algorithm, which runs in firmware at near-zero ARM CPU cost, and AWB
+stays in the CUS3A engine (`star6e_pipeline_cus3a_tick()`). The supervisory
+thread adds only the overhead of reading stats and (rarely) writing limits.
 
-AWB is handled entirely by the ISP's internal AWB.  The `awbMode` control
-(`auto` / `ct_manual`) in `star6e_controls.c` works independently of this
-thread via direct ISP AWB API calls.
+AWB in `auto` mode is the userspace loop in `src/star6e_awb.c`, paced by
+`isp.awbFps`. The i6e ISP-internal AWB latches its first estimate and never
+tracks, so it is not used (HISTORY 0.56.0; the old `[MI_ISP_CUS3A_Enable] AE
+= 1, AWB = 0` log line meant exactly that). `ct_manual` pins a colour
+temperature through the ISP AWB API and turns the loop off.
 
 ### Configuration
 
@@ -100,24 +102,46 @@ NORMAL state is the only thing that actually drives the sensor.
 
 ## SDK AE handoff (Star6E)
 
-1. CUS3A is enabled (1,1,1) at startup
-2. After 1 second, CUS3A is disabled (0,0,0) — the "handoff"
-3. The ISP's internal AE continues running autonomously
-4. AWB runs via the ISP's internal callbacks at frame rate
+1. At ISP bin load, CUS3A is enabled for AE and AWB (`{1,1,0}`)
+2. After 1 second, the handoff: `{0, awb_userspace, 0}`, i.e. AE returns to
+   the ISP's internal algorithm and AWB stays in CUS3A unless `ct_manual`
+3. The ISP's internal AE runs autonomously within the supervisory limits
+4. In `auto`, the userspace AWB loop (`src/star6e_awb.c`) owns white balance
 
 ## Maruko Backend
 
-Maruko keeps CUS3A enabled (1,1,1) permanently — the ISP pipeline requires
-it for frame processing at >=60fps (without it, the ISP FIFO stalls).
+Maruko runs one AE mode, paced native 3A (HISTORY 0.22.0):
 
-> **Correction (2026-07):** the sentence that used to follow — "The
-> supervisory thread is Star6E-only; Maruko uses the ISP's internal AE/AWB at
-> all times" — was **wrong** at the time. With the since-removed
-> `isp.aeEngine=custom` Maruko DID run a
-> supervisory thread that drove AE in userspace (a hand-rolled 15 Hz loop in
-> `src/maruko_cus3a.c`). That custom path was the CPU-saving "throttle" measured in
-> `MARUKO_CPU_PROFILE.md`, and its quality defects (colour shift + AE steps)
-> and fixes are in `MARUKO_AE_IMPROVEMENT_BRAINSTORM.md`.
+1. `MI_ISP_CUS3A_Enable(1,1,0)` brings up the vendor AE and AWB (AF off),
+   then `MI_ISP_EnableUserspace3A` starts the stock userspace-3A stack
+   (CUS3A framework, native vendor algorithms and the ISP-API agent). The
+   agent feeds the IQ bin calibration to the algorithms and carries every
+   apply to the hardware (`maruko_enable_cus3a()` in `maruko_pipeline.c`).
+2. AE and AWB converge at full rate for about 3 s.
+3. The pacer thread calls `CUS3A_SetRunMode(OFF)` to stop the per-frame
+   auto-run, then ticks the same converged algorithm with `CUS3A_RunOnce`
+   at sensor fps/3, floor 30 Hz (`maruko_ae_pacer_thread()`).
+
+Measured at 1080p100: 70.0% of the core with full-rate native 3A, 39.4%
+paced, at full vendor image quality. The supervisory limits thread
+(`isp.aeFps`, `isp.gainMax`) runs beside it as on Star6E.
+
+Dead ends, measured on I6C:
+
+- **CUS3A INJECT run-mode.** `MI_ISP_CUS3A_InjectModeEnable(1)` makes the
+  ISP-API agent's mid-layer silently drop every exposure apply. Removing the
+  agent instead (inject mode without `EnableUserspace3A`) cut CPU but lost
+  AWB and broke metering. Paced `RunOnce` in run-mode OFF keeps the agent's
+  apply path and gets the CPU saving. (from the former
+  MARUKO_CUS3A_INJECT_MIGRATION.md; HISTORY 0.22.0)
+- **IQ-API NR/WDR bypass.** Turning off `nr3d`, `nr_despike`, `nr3d_ex` and
+  `wdr` through the IQ API at 100 fps moved system busy from 66.2% to 65.3%
+  and `IspMidThreadWq` from 13.0% to 12.9%, within noise. The IQ enable flags
+  set a module's strength, not the per-frame ISP control-plane work. (from the
+  former MARUKO_CPU_PROFILE.md; HISTORY 0.22.0)
+
+The userspace AE that used to run under `isp.aeEngine=custom` (a 15 Hz loop
+in `src/maruko_cus3a.c`) was removed in 0.22.0.
 
 ## Automatic Exposure Cap
 

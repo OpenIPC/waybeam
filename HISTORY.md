@@ -1,5 +1,62 @@
 # History
 
+## [0.96.37] - 2026-12-19
+
+Documentation only: stale plans, worklogs and investigations are removed.
+Agents read `documentation/` and acted on facts that were no longer true.
+No code, config, API or wire change.
+
+- **Removed (38 files):** 37 from `documentation/` plus the root `GOAL.md`.
+  Plans and roadmaps whose work shipped or was dropped
+  (`ADAPTIVE_FRAME_GATE_PLAN`, `CONFIG_HTTP_API_ROADMAP`,
+  `CV610_RESILIENCE_SLICES_PLAN`, `DUAL_BACKEND_SPLIT_PLAN`,
+  `FRAMING_MODULE_REGISTRY_SPEC`, `FULL_TEARDOWN_REINIT_PLAN`,
+  `MARUKO_PARITY_PLAN`, `MARUKO_PIPELINE_HARDENING`, `REFACTORING_PLAN`,
+  `STAR6E_IMX335_LOWLAT_60FPS_MODE_PLAN`, `TARGET_AGENT_ARCHITECTURE`,
+  `VENC_MODULARIZATION_FEASIBILITY`); docs for features already removed
+  (`EIS_INTEGRATION_PLAN`, `GYROGLIDE_LITE_DESIGN`, `OPTFLOW_FUSION_ROADMAP`,
+  `Sigmastar_EIS_Research`, the custom-AE notes `AE_PORTING_MINIMAL_DELTA_FROM_99301FE`,
+  `MAJESTIC_CUS3A_REVERSE_NOTES`, `MARUKO_AE_IMPROVEMENT_BRAINSTORM`,
+  `MARUKO_CPU_PROFILE`, `MARUKO_CUS3A_INJECT_MIGRATION`); closed
+  investigations and worklogs (`AWB_INVESTIGATION`, `LOW_DELAY_PIPELINE`,
+  `REALTIME_PIPELINE_INVESTIGATION`, `MARUKO_FIRSTBOOT_DARK_IMAGE_TEST`,
+  `MARUKO_IMX335_FRAMEBASE_49FPS`, `MARUKO_IMX335_HIGHFPS_WORKLOG`,
+  `STABILIZATION_TEST_PLAN`, `REVIEW_FIX_VERIFICATION`,
+  `UNIX_SOCKET_HANDOVER`, `VIF_VPE_SYNC_ERROR_POSTMORTEM`,
+  `TIMING_INVESTIGATION`); and status snapshots
+  (`CURRENT_STATUS_AND_NEXT_STEPS`, `IMPLEMENTATION_PHASES`,
+  `CODE_STRUCTURE_PRESTUDY`, `JSON_CONFIG_ROLLBACK_NOTES`,
+  `REMOTE_TEST_WORKFLOW`). Git keeps them.
+- **Moved, each checked against the code first:** the still-true facts from
+  12 of them now live in a kept doc, each with a "from the former ..." note:
+  the CV610 slice geometry and confirmed device matrix (the release gate) in
+  `docs/CV610_BACKEND.md`; Star6E latency limits (VENC input is FRAME_BASE
+  only, 5.9 ms baseline) and stabilization limits in `KNOWN_ISSUES.md`;
+  Maruko paced-3A dead ends in `AE_AWB_CPU_TUNING.md`; the IMX335 FRAME_BASE
+  and "not an ISP wall" findings in `MARUKO_IMX335_MODES.md`; Star6E
+  VSYNC-quantized delivery in `STAR6E_IMX335_MODES.md`; the i6e VPE struct
+  rule in `MI_STRUCT_SIZES.md`; how to log a crash and the three-strike rule
+  in `CRASH_LOG.md`.
+- **Corrected where the move showed a kept doc wrong:**
+  `AE_AWB_CPU_TUNING.md` described the Star6E handoff as `(1,1,1)` ->
+  `(0,0,0)` with ISP-internal AWB, and Maruko CUS3A as `(1,1,1)` permanently.
+  The code hands off to `{0, awb_userspace, 0}` (AWB is the userspace loop in
+  `auto`) and Maruko runs `(1,1,0)` with a paced `RunOnce`.
+  `AWB_INVESTIGATION`'s "AWB is running" was wrong (0.56.0), so nothing
+  moved from it. `docs/CV610_BACKEND.md`: GDR is column refresh since 0.68.0,
+  and the loss-recovery result was the recovery IDR removed in 0.69.0.
+- **Index and pointers:** `documentation/README.md` now lists every kept doc
+  by area; the `AGENTS.md` doc table drops eight dead rows and gains
+  `docs/CV610_BACKEND.md`, `KNOWN_ISSUES.md` and `RTP_SIDECAR_PROTOCOL.md`.
+  Pointers fixed in `MAJESTIC_MI_IOCTL_MAP.md`,
+  `SSC338Q_CV610_ENCODER_CAPABILITIES.md`, `libs/star6e/README.md`,
+  `tools/regscan/NOTICE`, a `scripts/api_test_suite.sh` failure message and
+  two comments (`include/frame_gate.h`, `src/maruko_pipeline.c`, which named
+  a doc that never existed).
+- **Added, in review:** `documentation/CTL_SOCKET_SPEC.md`, the spec for an
+  optional Unix datagram control socket (`system.ctlSocket`). Not
+  implemented; the file goes when the feature merges.
+
 ## [0.96.36] - 2026-12-14
 
 - **CV610: a live bitrate write keeps the bitrate.** A live `video0.bitrate`
