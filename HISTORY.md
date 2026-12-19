@@ -1,5 +1,16 @@
 # History
 
+## [0.97.8] - 2026-12-19
+
+- **Star6E: every slice of a non-reference frame is labelled TRAIL_N.** With
+  `resilience=range`, `rally` or `fpv` only the first slice was, and the rest
+  stayed TRAIL_R: the SDK reports a multi-slice frame as one `packetInfo` entry,
+  and only the start of each entry was rewritten. H.265 requires one type per
+  picture. ffmpeg, and players built on it, dropped the other slices; the
+  hardware decoders tried (VA-API, Vulkan) ignored the mismatch.
+- The rewrite now uses the same helper as CV610. Maruko had the same code and
+  gets the same change, built but not run.
+
 ## [0.97.7] - 2026-12-19
 
 - **Every file of a split recording opens on a keyframe.** With intra refresh

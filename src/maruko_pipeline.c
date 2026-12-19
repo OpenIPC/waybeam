@@ -4333,73 +4333,22 @@ static void maruko_service_record_control(MarukoBackendContext *ctx)
  * → optional sidecar trailer + verbose log.  Mirrors
  * star6e_runtime_process_stream().  Returns: -1 fatal, 0 ok, 1 retry
  * outer loop. */
-/* HEVC NAL type / SDK eRefType constants — mirror star6e_runtime.c.
- * SigmaStar i6c VENC firmware has the same gap as i6e: it computes the
+/* SigmaStar i6c VENC firmware has the same gap as i6e: it computes the
  * SVC-T pyramid and labels each frame's eRefType correctly, but writes
  * every NAL as TRAIL_R (type 1).  Generic HEVC decoders need TRAIL_N
- * (type 0) to know which frames are non-reference. */
-#define HEVC_NAL_TRAIL_N 0
-#define HEVC_NAL_TRAIL_R 1
-/* MARUKO_REFTYPE_ENHANCE_P_NOTFORREF (=5) is defined in maruko_video.h. Was
- * locally 4 (HiSilicon value) — wrong for the SigmaStar enum. */
-
-static size_t maruko_nal_header_idx(const uint8_t *buf, size_t len)
-{
-	size_t i = 0;
-	while (i < len && buf[i] == 0) i++;
-	if (i < len && buf[i] == 0x01) i++;
-	return i < len ? i : len;
-}
-
-static void maruko_patch_pack_to_trail_n(i6c_venc_pack *pack)
-{
-	if (!pack || !pack->data || pack->length == 0)
-		return;
-	if (pack->packNum > 0) {
-		const unsigned int info_cap = (unsigned int)(sizeof(pack->packetInfo) /
-			sizeof(pack->packetInfo[0]));
-		unsigned int n = pack->packNum;
-		unsigned int k;
-		if (n > info_cap) {
-			unsigned int off = pack->offset;
-			if (off < pack->length)
-				(void)h26x_util_hevc_patch_trail_r_to_n(
-					pack->data + off, pack->length - off);
-			return;
-		}
-		for (k = 0; k < n; ++k) {
-			unsigned int off = pack->packetInfo[k].offset;
-			unsigned int nlen = pack->packetInfo[k].length;
-			if (off >= pack->length || nlen == 0 ||
-			    off + nlen > pack->length)
-				continue;
-			size_t hdr = maruko_nal_header_idx(pack->data + off, nlen);
-			if (hdr >= nlen) continue;
-			if (pack->data[off + hdr] == 0x02) {
-				pack->data[off + hdr] = 0x00;
-			}
-		}
-		return;
-	}
-	if (pack->offset >= pack->length)
-		return;
-	{
-		unsigned int off = pack->offset;
-		unsigned int nlen = pack->length - off;
-		size_t hdr = maruko_nal_header_idx(pack->data + off, nlen);
-		if (hdr >= nlen) return;
-		if (pack->data[off + hdr] == 0x02) {
-			pack->data[off + hdr] = 0x00;
-		}
-	}
-}
-
+ * (type 0) to know which frames are non-reference.  Mirrors
+ * star6e_runtime.c: scan the bytes, so every slice is relabelled. */
 static void maruko_patch_stream_to_trail_n(i6c_venc_strm *s)
 {
 	unsigned int i;
 	if (!s || !s->packet) return;
-	for (i = 0; i < s->count; i++)
-		maruko_patch_pack_to_trail_n(&s->packet[i]);
+	for (i = 0; i < s->count; i++) {
+		i6c_venc_pack *pack = &s->packet[i];
+		if (pack->data && pack->offset < pack->length)
+			(void)h26x_util_hevc_patch_trail_r_to_n(
+				pack->data + pack->offset,
+				pack->length - pack->offset);
+	}
 }
 
 /* Encoded bytes accumulated since the debug OSD's last 1 Hz refresh.  Summed
