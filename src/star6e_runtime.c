@@ -990,6 +990,12 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 				(unsigned)vcfg->video0.min_qp,
 				(unsigned)vcfg->video0.max_qp);
 	}
+	/* The ISP comes up in auto; the pipeline start only paused our loop. */
+	if (strcmp(vcfg->isp.awb_mode, "ct_manual") == 0 &&
+	    star6e_controls_callbacks()->apply_awb_mode(1,
+		    vcfg->isp.awb_ct) != 0)
+		fprintf(stderr, "WARN: awbMode ct_manual from config not "
+			"applied (awbCt=%u)\n", (unsigned)vcfg->isp.awb_ct);
 
 	if (!ps->output_enabled) {
 		ps->stored_fps = vcfg->video0.fps;

@@ -1,5 +1,18 @@
 # History
 
+## [0.97.5] - 2026-12-19
+
+- **Star6E: a saved `isp.awbMode: ct_manual` is applied at startup.** Until now
+  only a live write reached the ISP: after a start, a respawn or an in-process
+  rebuild it stayed in auto at its own colour temperature, with our white
+  balance loop paused, so white balance neither held `awbCt` nor followed the
+  scene.
+- **Measured on Star6E** (SSC338Q, IMX335, `awbCt` 2800), red/blue gain on a
+  fresh start: 1193/2846 in mode `auto` before, 1375/2904 in `ct_manual` now,
+  the same as after a live write. A rebuild into `ct_manual` gives the same
+  gains, and a rebuild back to `auto` returns to auto.
+- Maruko has the same gap and is not changed.
+
 ## [0.97.4] - 2026-12-19
 
 - **Star6E: no red cast after a rebuild that turns the white balance loop off.**
