@@ -2470,6 +2470,7 @@ void star6e_pipeline_stop(Star6ePipelineState *state)
 	g_isp_initialized = 0;
 	g_last_isp_bin_path[0] = '\0';
 	g_cus3a_handoff_done = 0;
+	g_awb_userspace = 0;
 	venc_api_clear_active_precrop();
 	star6e_pipeline_clear_zoom_status();
 	star6e_pan_ramp_stop();
