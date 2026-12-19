@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bounded remote runner for CLI-driven probes and short-lived test binaries.
-# For long-running Star6E venc validation against the production
-# /etc/venc.json workflow, prefer scripts/star6e_direct_deploy.sh.
+# Bounded remote runner for short-lived probes (tools/snr_*.c).
+# waybeam itself ignores its arguments and never exits, so a run of it always
+# ends in the timeout (exit 124).  To validate waybeam, use
+# scripts/star6e_direct_deploy.sh or scripts/maruko_direct_deploy.sh.
 
 HOST="${HOST:-root@192.168.1.11}"
 REMOTE_DIR="${REMOTE_DIR:-/tmp/waybeam_venc_test}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
-RUN_BIN="venc"
+RUN_BIN="waybeam"
 SOC_BUILD="${SOC_BUILD:-auto}"
-MARUKO_ISP_BIN="${MARUKO_ISP_BIN:-/etc/sensors/imx415.bin}"
 PREWARM_MAJESTIC=0
 PREWARM_SECONDS=7
 CHECK_DMESG=1
@@ -28,18 +28,21 @@ usage() {
 	cat <<'EOF'
 Usage: scripts/remote_test.sh [options] [-- run-bin-args...]
 
-Bounded remote runner for CLI-driven probes and short-lived test binaries.
-For long-running Star6E venc validation against the production /etc/venc.json
-path, prefer:
+Bounded remote runner for short-lived probes (tools/snr_*.c).
+waybeam ignores its arguments and never exits: a run of it ends in the timeout
+(exit 124). To validate waybeam, use:
 
   scripts/star6e_direct_deploy.sh cycle
+  scripts/maruko_direct_deploy.sh cycle
+
+A running waybeam on the target is stopped first and is not started again.
 
 Options:
   --host HOST              SSH target
   --soc-build BUILD        auto | star6e | maruko
   --remote-dir DIR         Remote staging dir (default: /tmp/waybeam_venc_test)
   --timeout-sec SEC        Remote run timeout (default: 10)
-  --run-bin BIN            venc (default)
+  --run-bin BIN            Binary in out/<soc>/ (default: waybeam)
   --prewarm-majestic       Start majestic briefly before the test
   --prewarm-seconds SEC    Prewarm duration (default: 7)
   --no-dmesg               Skip dmesg delta collection
@@ -52,8 +55,10 @@ Options:
   --help                   Show this help
 
 Examples:
-  scripts/remote_test.sh --host root@192.168.1.13 --soc-build star6e --run-bin venc -- --list-sensor-modes --sensor-index 0
-  scripts/remote_test.sh --host root@192.168.2.12 --soc-build maruko --run-bin venc -- --list-sensor-modes --sensor-index 0
+  scripts/remote_test.sh --host root@192.168.1.13 --soc-build star6e --skip-build --run-bin snr_sequence_probe -- --sensor-index 0 --stage1-mode 3 --stage1-fps 120 --skip-stage2
+
+--skip-build matters for a probe: the build step runs "make clean", which
+deletes a probe built by hand into out/<soc>/.
 EOF
 }
 
@@ -298,22 +303,8 @@ resolve_soc_build
 echo "[remote_test] Remote family hint: ${REMOTE_FAMILY:-unknown}; build target: ${SOC_BUILD_RESOLVED}"
 
 if [[ "${SOC_BUILD_RESOLVED}" == "maruko" && "${RUN_BIN}" == "snr_toggle_test" ]]; then
-  RUN_BIN="venc"
-  echo "[remote_test] Default run-bin switched to venc for maruko build."
-fi
-
-if [[ "${SOC_BUILD_RESOLVED}" == "maruko" ]]; then
-  HAS_ISP_BIN=0
-  for ((i=0; i<${#RUN_ARGS[@]}; i++)); do
-    if [[ "${RUN_ARGS[$i]}" == "--isp-bin" ]]; then
-      HAS_ISP_BIN=1
-      break
-    fi
-  done
-  if [[ "${HAS_ISP_BIN}" -eq 0 ]]; then
-    RUN_ARGS+=(--isp-bin "${MARUKO_ISP_BIN}")
-    echo "[remote_test] Added default Maruko ISP bin: ${MARUKO_ISP_BIN}"
-  fi
+  RUN_BIN="waybeam"
+  echo "[remote_test] Default run-bin switched to waybeam for maruko build."
 fi
 
 if [[ "${SKIP_BUILD}" -eq 1 ]]; then
@@ -352,13 +343,21 @@ fi
 
 echo "[remote_test] Preparing remote environment..."
 DMESG_START_LINES=0
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.
 PRERUN_RESULT="$(remote_ssh "
   mkdir -p '${REMOTE_DIR}'
-  for p in venc snr_toggle_test snr_sequence_probe; do
+  rm -f /var/run/waybeam.pid
+  killall waybeam waybeam-resp waybeam-wd 2>/dev/null
+  n=0
+  while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ \$n -lt 30 ]; do sleep 1; n=\$((n+1)); done
+  if pidof waybeam waybeam-resp waybeam-wd >/dev/null; then exit 3; fi
+  for p in snr_toggle_test snr_sequence_probe; do
     pid=\$(pidof \"\${p}\" 2>/dev/null) && kill -9 \${pid} 2>/dev/null || true
   done
   echo \$(dmesg | wc -l)
-")"
+")" || { echo "[remote_test] ERROR: could not prepare ${HOST} (waybeam did not stop, or SSH failed)"; exit 1; }
 if [[ "${CHECK_DMESG}" -eq 1 ]]; then
   DMESG_START_LINES="$(echo "${PRERUN_RESULT}" | tail -1 | tr -d '[:space:]')"
   DMESG_START_LINES="${DMESG_START_LINES:-0}"

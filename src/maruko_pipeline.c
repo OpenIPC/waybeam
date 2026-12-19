@@ -2588,7 +2588,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 	 * bound to SCL chn 0 port 1 in FRAMEBASE mode (see src/maruko_jpeg.c).
 	 * If SCL port-1 setup failed earlier (warning logged), backend_init
 	 * detects no source registered and returns -ENODEV → snapshot endpoint
-	 * cleanly serves 503.  Config from venc.json snapshot.* section;
+	 * cleanly serves 503.  Config from waybeam.json snapshot.* section;
 	 * width=0/height=0 inherits main stream dims; quality/channel/enabled
 	 * round-trip through /api/v1/get|set. */
 	if (g_mi_scl_port1_enabled)

@@ -2,7 +2,7 @@
 
 ## Overview
 
-`venc` reloads `/etc/venc.json` and rebuilds its full pipeline without
+`venc` reloads `/etc/waybeam.json` and rebuilds its full pipeline without
 operator intervention.  Sensor mode, codec, resolution, FPS, output
 settings — all are honored by reload.
 
@@ -135,6 +135,6 @@ stack frame the driver expects.
 
 If a respawn flow somehow gets wedged (e.g. the parent's watchdog
 escalates to sysrq-b because pipeline_stop hung in a kernel D-state),
-the device reboots cleanly and S95venc starts a fresh venc.  See
+the device reboots cleanly and S95waybeam starts a fresh venc.  See
 `documentation/CRASH_LOG.md` for the `echo b > /proc/sysrq-trigger`
 remote-recovery trick used during bring-up of this design.

@@ -1050,7 +1050,7 @@ int venc_config_parse_output_uri(const char *uri, VencOutputUri *out)
 
 /* ── Hand-rolled pretty printer (used by venc_config_save) ──────────────
  *
- * Produces a deterministic, unified layout for /etc/venc.json so WebUI
+ * Produces a deterministic, unified layout for /etc/waybeam.json so WebUI
  * saves diff cleanly against the canonical default and stay byte-stable
  * across writes.  cJSON_Print's tab-indented one-key-per-line output is
  * not used for disk writes; cJSON is still used for parsing and for

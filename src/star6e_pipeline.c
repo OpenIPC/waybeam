@@ -2218,7 +2218,7 @@ static int bind_and_finalize_pipeline(Star6ePipelineState *state,
 
 	/* Bring up the JPEG snapshot subsystem on the same VPE source port the
 	 * main channel just bound to.  Failure is non-fatal — /api/v1/snapshot.jpg
-	 * just serves 503 if init fails.  Config from venc.json snapshot.*
+	 * just serves 503 if init fails.  Config from waybeam.json snapshot.*
 	 * section; width=0/height=0 inherits main stream dimensions. */
 	{
 		venc_jpeg_set_source(&state->vpe_port);

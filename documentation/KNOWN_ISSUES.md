@@ -49,7 +49,7 @@ reboot
 wget -q -O- 'http://192.168.2.12:80/api/v1/set?outgoing.enabled=false'
 sleep 2
 wget -q -O- 'http://192.168.2.12:80/api/v1/set?outgoing.enabled=true'
-# Stream will not resume — check /tmp/venc.log for "waiting for encoder data"
+# Stream will not resume — check /tmp/waybeam.log for "waiting for encoder data"
 ```
 
 ## Star6E: pipeline latency limits (hardware, not bugs)

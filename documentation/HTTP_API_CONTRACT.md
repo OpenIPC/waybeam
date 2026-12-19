@@ -111,7 +111,7 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.37",
+    "app_version": "0.96.38",
     "contract_version": "0.50.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
@@ -729,7 +729,7 @@ curl "http://<device-ip>/api/v1/set?video0.fps=90"
 
 **Clamping:** If the requested FPS exceeds the current sensor mode's `maxFps`, the value
 is silently clamped to the mode maximum. For example, requesting 120fps on a 90fps mode
-sets the output to 90fps. To access a higher sensor mode, edit `/etc/venc.json` and
+sets the output to 90fps. To access a higher sensor mode, edit `/etc/waybeam.json` and
 restart the process.
 
 **What happens under the hood:**
@@ -741,7 +741,7 @@ restart the process.
 
 **Mode switching:** a live fps change cannot change sensor mode (e.g. 90fps→120fps). That
 takes a pipeline rebuild: set `sensor.mode` or `video0.size` (restart-class), or edit
-`/etc/venc.json` and call `/api/v1/restart`. On Star6E (from 0.96.29) a rebuild whose
+`/etc/waybeam.json` and call `/api/v1/restart`. On Star6E (from 0.96.29) a rebuild whose
 changes are all `sensor`/`image`/`video0`/`isp`/`record` keys (not `record.mode`) runs in
 the same process in ~0.5 s; other changes, and every Maruko and CV610 rebuild, still
 respawn the process (~20 s). Either way a restart-class set answers `"reinit_pending": true`
@@ -749,7 +749,7 @@ and `/api/v1/restart` answers `"reinit": true`.
 
 ### `GET /api/v1/restart`
 
-Reload `/etc/venc.json` from disk and rebuild the pipeline. Equivalent to sending
+Reload `/etc/waybeam.json` from disk and rebuild the pipeline. Equivalent to sending
 `SIGHUP`. This endpoint does NOT write the in-memory config back to disk, so a manual
 file swap (editor, scp, json_cli) followed by `/api/v1/restart` reloads exactly what
 was placed on disk.
@@ -770,7 +770,7 @@ Response `200`:
 
 ### `GET /api/v1/defaults`
 
-Overwrite the in-memory config with compiled-in defaults, persist to `/etc/venc.json`,
+Overwrite the in-memory config with compiled-in defaults, persist to `/etc/waybeam.json`,
 then trigger a full pipeline reinit. Drives the "Restore Defaults" button in the WebUI.
 
 Added in v0.7.8. The `saved` field in the response reflects whether persistence
@@ -1935,15 +1935,15 @@ In addition to the `/api/v1/restart` endpoint, the pipeline can be reinited by s
 
 ```bash
 # From the device shell
-killall -HUP venc
+killall -HUP waybeam
 
 # Remotely via SSH
-ssh root@<device-ip> "killall -HUP venc"
+ssh root@<device-ip> "killall -HUP waybeam"
 ```
 
 Behavior:
 - Tears down the full pipeline (VENC→VPE→VIF→sensor, unbinds, closes socket)
-- Reloads `/etc/venc.json` from disk
+- Reloads `/etc/waybeam.json` from disk
 - Rebuilds the pipeline with the new config
 - The HTTP server survives reinit cycles (no port re-bind)
 - Stress-tested: 10+ consecutive SIGHUPs without failure

@@ -186,8 +186,8 @@ pull_info() {
 		echo "## kernel module versions"
 		remote_sh "find ${REMOTE_KO_DIR} -maxdepth 1 -name '*.ko' -printf '%f %s\n' 2>/dev/null" || true
 		echo
-		echo "## /etc/venc.json (if present)"
-		remote_sh "cat /etc/venc.json 2>/dev/null" || echo "(not present)"
+		echo "## /etc/waybeam.json (if present)"
+		remote_sh "cat /etc/waybeam.json 2>/dev/null" || echo "(not present)"
 	} > "${info_path}"
 	printf '  OK   %s\n' "${info_path#${ROOT_DIR}/}"
 }

@@ -64,7 +64,7 @@ grep -A1 "State.*Fps_1s.*kbps" /proc/mi_modules/mi_venc/mi_venc0
 | `BayerId` | Bayer pattern (GB, RG, etc.) |
 | `ePixPrec` | Pixel precision (e.g. `12BPP`) |
 
-**Key insight**: If sensor pad `fps` field shows 71 but you requested 90, the sensor hardware is not running at the requested rate. On IMX415, loading the ISP bin (`--isp-bin /etc/sensors/imx415_greg_fpvXVIII-gpt200.bin`) is required for >60fps — without it, the sensor maxes out around 71fps regardless of mode setting.
+**Key insight**: If sensor pad `fps` field shows 71 but you requested 90, the sensor hardware is not running at the requested rate. On IMX415, loading the ISP bin (`isp.sensorBin`, `/etc/sensors/imx415_greg_fpvXVIII-gpt200.bin`) is required for >60fps — without it, the sensor maxes out around 71fps regardless of mode setting.
 
 ---
 

@@ -24,13 +24,13 @@ set -euo pipefail
 #   diff_B_vs_A.txt / diff_C_vs_A.txt — what each streamer writes from cold
 #
 # Prerequisites on the target (provisioned by `scripts/maruko_direct_deploy.sh full`):
-#   /usr/bin/venc
+#   /usr/bin/waybeam
 #   /usr/bin/majestic   (stock OpenIPC)
 #   /usr/bin/regscan    (this script pushes it)
 #   /usr/lib/lib*.so    (MI vendor libs + uClibc compat symlinks)
 #   /lib/modules/.../sensor_imx415_mipi.ko (or imx335)
 #   /etc/sensors/<sensor>.bin
-#   /etc/venc.json, /etc/majestic.yaml
+#   /etc/waybeam.json, /etc/majestic.yaml
 #
 # Usage:
 #   scripts/maruko_sensor_init_diff.sh
@@ -154,8 +154,18 @@ target_ip() {
 	echo "${HOST#*@}"
 }
 
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.
+REMOTE_STOP='rm -f /var/run/waybeam.pid; killall waybeam waybeam-resp waybeam-wd 2>/dev/null; n=0; while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam waybeam-resp waybeam-wd >/dev/null'
+
+stop_waybeam() {
+	remote_sh "${REMOTE_STOP}" || warn "waybeam did not stop on ${HOST}"
+}
+
 stop_streamers() {
-	remote_sh "killall venc 2>/dev/null; killall majestic 2>/dev/null; sleep 1; true" || true
+	stop_waybeam
+	remote_sh "killall majestic 2>/dev/null; sleep 1; true" || true
 }
 
 reboot_target() {
@@ -221,14 +231,14 @@ snapshot_and_brightness() {
 }
 
 detect_live_streamer() {
-	# Echoes one of: venc | majestic | none
-	# Busybox `ps w` lines look like: "  1793 root  4:04 venc" — match the
+	# Echoes one of: waybeam | majestic | none
+	# Busybox `ps w` lines look like: "  1793 root  4:04 waybeam" — match the
 	# command at end-of-line (or before any whitespace).  Filter out kernel
 	# threads in [brackets] (e.g. "[venc0_P0_MAIN]").
 	local procs
 	procs="$(remote_sh "ps w" 2>/dev/null || true)"
-	if grep -E '[[:space:]]venc([[:space:]]|$)' <<< "${procs}" | grep -qv '\['; then
-		echo venc
+	if grep -E '[[:space:]]([^[:space:]]*/)?waybeam([[:space:]]|$)' <<< "${procs}" | grep -qv '\['; then
+		echo waybeam
 		return
 	fi
 	if grep -E '[[:space:]]majestic([[:space:]]|$)' <<< "${procs}" | grep -qv '\['; then
@@ -246,9 +256,9 @@ run_scenario_E() {
 	echo "${who}" > "${OUT_DIR}/E_current.streamer"
 	dump_regs "${I2C_DEV}" "${OUT_DIR}/E_current.regs"
 	case "${who}" in
-		venc)
+		waybeam)
 			local vport
-			vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/venc.json | head -1 | grep -oE '[0-9]+' || echo 80")"
+			vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/waybeam.json | head -1 | grep -oE '[0-9]+' || echo 80")"
 			snapshot_and_brightness "${vport}" "/api/v1/snapshot.jpg" \
 				"${OUT_DIR}/E_current.jpg" "${OUT_DIR}/E_current.brightness"
 			;;
@@ -275,14 +285,14 @@ run_scenario_B() {
 	log "Scenario B — venc cold"
 	reboot_target
 	stop_streamers
-	remote_sh "(venc > /tmp/venc.log 2>&1 &); sleep ${SETTLE_SECS}"
+	remote_sh "(waybeam > /tmp/waybeam.log 2>&1 &); sleep ${SETTLE_SECS}"
 	dump_regs "${I2C_DEV}" "${OUT_DIR}/B_venc_cold.regs"
 	# venc default webPort 80 — read it from the config to be safe.
 	local vport
-	vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/venc.json | head -1 | grep -oE '[0-9]+' || echo 80")"
+	vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/waybeam.json | head -1 | grep -oE '[0-9]+' || echo 80")"
 	snapshot_and_brightness "${vport}" "/api/v1/snapshot.jpg" \
 		"${OUT_DIR}/B_venc_cold.jpg" "${OUT_DIR}/B_venc_cold.brightness"
-	remote_sh "killall venc; sleep 1; true" || true
+	stop_waybeam
 }
 
 run_scenario_C() {
@@ -301,13 +311,13 @@ run_scenario_D() {
 	reboot_target
 	stop_streamers
 	remote_sh "(majestic --logfile /tmp/majestic.log >/dev/null 2>&1 &); sleep ${MAJESTIC_BRIEF_SECS}; killall majestic; sleep 1"
-	remote_sh "(venc > /tmp/venc.log 2>&1 &); sleep ${SETTLE_SECS}"
+	remote_sh "(waybeam > /tmp/waybeam.log 2>&1 &); sleep ${SETTLE_SECS}"
 	dump_regs "${I2C_DEV}" "${OUT_DIR}/D_majestic_then_venc.regs"
 	local vport
-	vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/venc.json | head -1 | grep -oE '[0-9]+' || echo 80")"
+	vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/waybeam.json | head -1 | grep -oE '[0-9]+' || echo 80")"
 	snapshot_and_brightness "${vport}" "/api/v1/snapshot.jpg" \
 		"${OUT_DIR}/D_majestic_then_venc.jpg" "${OUT_DIR}/D_majestic_then_venc.brightness"
-	remote_sh "killall venc; sleep 1; true" || true
+	stop_waybeam
 }
 
 compute_diff() {

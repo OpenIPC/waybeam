@@ -111,14 +111,14 @@ Important:
 > lives in `tools/snr_sequence_probe.c` (moved from `src/` in the May 2026
 > code-review bundle) and is **not** built by the default `make` rule.
 > Build it manually with the cross toolchain before running the snippets
-> below, or use `--run-bin venc -- --list-sensor-modes` against the live
-> binary for the modern equivalent.
+> below (into `out/star6e/`; `--skip-build` keeps the script from cleaning it
+> away). To see the modes of a running `waybeam`, use `GET /api/v1/modes`.
 
 Success path (`120fps`):
 
 ```bash
 scripts/remote_test.sh \
-  --reboot-before-run --timeout-sec 45 --run-bin snr_sequence_probe -- \
+  --skip-build --reboot-before-run --timeout-sec 45 --run-bin snr_sequence_probe -- \
   --sensor-index 0 --stage1-mode 3 --stage1-fps 120 --skip-stage2 \
   --cust-pre --cust-cmd 0x23 --cust-size 4 --cust-value 0x0080300a --cust-dir 0
 ```
@@ -131,7 +131,7 @@ Negative control (`0x40`, should fail):
 
 ```bash
 scripts/remote_test.sh \
-  --reboot-before-run --timeout-sec 45 --run-bin snr_sequence_probe -- \
+  --skip-build --reboot-before-run --timeout-sec 45 --run-bin snr_sequence_probe -- \
   --sensor-index 0 --stage1-mode 1 --stage1-fps 30 --stage2-mode 3 --stage2-fps 120 \
   --cust-pre --cust-cmd 0x23 --cust-size 4 --cust-value 0x0040300a --cust-dir 0
 ```
@@ -142,7 +142,7 @@ Expected:
 
 ### 2) End-to-end `venc` verification
 
-Current runtime path: update `/etc/venc.json`, then restart through the
+Current runtime path: update `/etc/waybeam.json`, then restart through the
 direct helper.
 
 `120fps` mode:
