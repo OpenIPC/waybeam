@@ -19,8 +19,10 @@
   - The field is in the default configs but has no dashboard control: it is
     set by whoever installs the client.
 - **`tools/venc_ctl.c`** (`make venc-ctl`): the client, and a bench that times
-  the same requests over the socket and HTTP. No camera measurement yet, so no
-  latency figure is claimed.
+  the same requests over the socket and HTTP. Measured on CV610 only, live
+  bitrate writes, p50/p99: 0.4/3.4 ms over the socket and 1.4/5.9 over HTTP with
+  no other load; 0.5/3.5 and 1966/8127 with a client that keeps connecting to
+  port 80 and sends nothing. A running `snapshot.jpg` delays both alike.
 
 ## [0.96.38] - 2026-12-19
 
