@@ -3097,6 +3097,7 @@ static int cv610_init(void *opaque)
 	}
 	if (venc_httpd_start(ctx->config.system.web_port) != 0)
 		return -1;
+	(void)venc_httpd_ctl_start(ctx->config.system.ctl_socket);
 	return 0;
 }
 

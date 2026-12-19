@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -13,6 +14,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #ifndef MSG_NOSIGNAL
@@ -123,8 +126,80 @@ static const char *status_text(int code)
 	}
 }
 
+/* ── Control socket reply ────────────────────────────────────────────── */
+
+/* The fd the control thread passes to a handler.  httpd_send_json() answers it
+ * with a datagram; every other helper fails at its first send() (EBADF), so a
+ * route that is not JSON sends nothing. */
+#define HTTPD_CTL_FD     (-2)
+
+#define CTL_ID_MAX       16
+#define CTL_REPLY_MAX    65536
+/* The longest valid request: id, space, path, '?', query. */
+#define CTL_REQUEST_MAX  (CTL_ID_MAX + 1 + (HTTPD_MAX_PATH - 1) + 1 + \
+	(HTTPD_MAX_QUERY - 1))
+
+static struct {
+	int fd;                     /* -1 = no control socket */
+	int running;
+	pthread_t thread;
+	struct sockaddr_un addr;
+	dev_t dev;                  /* the file bind() made */
+	ino_t ino;
+	/* The request in hand; control thread only. */
+	struct sockaddr_un peer;
+	socklen_t peer_len;
+	char id[CTL_ID_MAX + 2];    /* "<id> ", or "" */
+	int replied;
+	int drop_logged;
+} g_ctl = { .fd = -1 };
+
+/* Never blocks: a client that does not read loses its reply. */
+static int ctl_send_json(int status, const char *json)
+{
+	char prefix[CTL_ID_MAX + 16];
+	struct iovec iov[2];
+	struct msghdr msg;
+	int plen;
+
+	if (g_ctl.replied)
+		return -1;
+	g_ctl.replied = 1;
+
+	plen = snprintf(prefix, sizeof(prefix), "%s%d ", g_ctl.id, status);
+	if ((size_t)plen + strlen(json) > CTL_REPLY_MAX) {
+		json = "{\"ok\":false,\"error\":{\"code\":\"too_large\","
+			"\"message\":\"reply exceeds 64 KiB; use HTTP\"}}";
+		plen = snprintf(prefix, sizeof(prefix), "%s413 ", g_ctl.id);
+	}
+
+	/* An unbound client has no address to answer. */
+	if (g_ctl.peer_len <= sizeof(sa_family_t))
+		return 0;
+
+	iov[0].iov_base = prefix;
+	iov[0].iov_len = (size_t)plen;
+	iov[1].iov_base = (void *)(uintptr_t)json;
+	iov[1].iov_len = strlen(json);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_name = &g_ctl.peer;
+	msg.msg_namelen = g_ctl.peer_len;
+	msg.msg_iov = iov;
+	msg.msg_iovlen = 2;
+	if (sendmsg(g_ctl.fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0)
+		return 0;
+	if (errno == EAGAIN && !g_ctl.drop_logged) {
+		g_ctl.drop_logged = 1;
+		fprintf(stderr, "[httpd] control socket: reply dropped, a "
+			"client is not reading (logged once)\n");
+	}
+	return -1;
+}
+
 int httpd_send_json(int client_fd, int status_code, const char *json_str)
 {
+	if (client_fd == HTTPD_CTL_FD)
+		return ctl_send_json(status_code, json_str);
 	return send_response(client_fd, status_code, status_text(status_code),
 		"application/json", json_str, (int)strlen(json_str));
 }
@@ -430,16 +505,23 @@ static void dispatch(int client_fd, const HttpRequest *req)
 
 /* ── Pause gate ──────────────────────────────────────────────────────── */
 
-/* g_dispatch_mu is held by the worker for the duration of dispatch().
+/* g_dispatch_mu is held for the duration of dispatch(), by the HTTP worker
+ * and by the control socket's thread.
  * Pause raises the g_paused depth under the same mutex, which (a) changes
- * it atomically with respect to the worker checking it, and (b) blocks
+ * it atomically with respect to a worker checking it, and (b) blocks
  * pause() until the in-flight handler finishes — that's the drain.
  * Resume lowers the depth; dispatch runs again at 0.
  *
- * Single-threaded worker: at most one dispatch in flight, so a plain
- * mutex is sufficient (no refcount needed). */
+ * At most one dispatch is in flight, over both transports: the handlers
+ * rely on that, and it lets a plain mutex do the drain (no refcount). */
 static pthread_mutex_t g_dispatch_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_paused = 0;   /* pause depth: pauses nest */
+
+static void send_paused(int client_fd)
+{
+	httpd_send_error(client_fd, 503, "paused",
+		"service paused for pipeline reinit, retry");
+}
 
 /* ── Server thread ───────────────────────────────────────────────────── */
 
@@ -477,8 +559,7 @@ static void *httpd_thread(void *arg)
 			pthread_mutex_lock(&g_dispatch_mu);
 			if (g_paused) {
 				pthread_mutex_unlock(&g_dispatch_mu);
-				httpd_send_error(client_fd, 503, "paused",
-					"service paused for pipeline reinit, retry");
+				send_paused(client_fd);
 			} else {
 				/* Hold g_dispatch_mu across the entire dispatch so a
 				 * concurrent venc_httpd_pause() drains in-flight work
@@ -492,6 +573,216 @@ static void *httpd_thread(void *arg)
 	}
 
 	return NULL;
+}
+
+/* ── Control socket ──────────────────────────────────────────────────── */
+
+/* "[<id> ]<path>[?<query>]" into req and g_ctl.id.  n is the datagram's real
+ * length, which may exceed what buf holds (CTL_REQUEST_MAX, plus a NUL). */
+static int ctl_parse(char *buf, size_t n, HttpRequest *req)
+{
+	size_t len = n > CTL_REQUEST_MAX ? CTL_REQUEST_MAX : n;
+	char *path = buf;
+	char *query;
+
+	memset(req, 0, sizeof(*req));
+	g_ctl.id[0] = '\0';
+	buf[len] = '\0';
+
+	if (buf[0] != '/') {
+		size_t id_len = strspn(buf, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+			"abcdefghijklmnopqrstuvwxyz0123456789_-");
+
+		if (id_len == 0 || id_len > CTL_ID_MAX || buf[id_len] != ' ')
+			return -1;
+		path = buf + id_len + 1;
+		memcpy(g_ctl.id, buf, id_len + 1);
+		g_ctl.id[id_len + 1] = '\0';
+	}
+	if (n > CTL_REQUEST_MAX || path[0] != '/')
+		return -1;
+	for (const char *c = path; c < buf + len; c++) {
+		if (*c <= ' ' || *c > '~')
+			return -1;
+	}
+
+	query = strchr(path, '?');
+	if (query)
+		*query++ = '\0';
+	else
+		query = buf + len;
+	if (strlen(path) >= sizeof(req->path) ||
+	    strlen(query) >= sizeof(req->query))
+		return -1;
+	memcpy(req->method, "GET", sizeof("GET"));
+	memcpy(req->path, path, strlen(path) + 1);
+	memcpy(req->query, query, strlen(query) + 1);
+	return 0;
+}
+
+static void *ctl_thread(void *arg)
+{
+	struct pollfd pfd = { .fd = g_ctl.fd, .events = POLLIN };
+
+	(void)arg;
+	while (__atomic_load_n(&g_ctl.running, __ATOMIC_ACQUIRE)) {
+		char buf[CTL_REQUEST_MAX + 1];
+		HttpRequest req;
+		ssize_t n;
+		int valid;
+
+		/* The timeout is how a stop is noticed. */
+		if (poll(&pfd, 1, 200) <= 0)
+			continue;
+		g_ctl.peer_len = sizeof(g_ctl.peer);
+		n = recvfrom(g_ctl.fd, buf, CTL_REQUEST_MAX,
+			MSG_DONTWAIT | MSG_TRUNC,
+			(struct sockaddr *)&g_ctl.peer, &g_ctl.peer_len);
+		if (n < 0)
+			continue;
+		/* A path that fills sun_path is reported one byte longer, and
+		 * sendmsg() refuses that length. */
+		if (g_ctl.peer_len > sizeof(g_ctl.peer))
+			g_ctl.peer_len = sizeof(g_ctl.peer);
+		valid = ctl_parse(buf, (size_t)n, &req) == 0;
+		g_ctl.replied = 0;
+
+		/* The reply goes out before the lock is released, so a request
+		 * that restarts venc is answered before pause() returns. */
+		pthread_mutex_lock(&g_dispatch_mu);
+		if (g_paused)
+			send_paused(HTTPD_CTL_FD);
+		else if (!valid)
+			httpd_send_error(HTTPD_CTL_FD, 400, "invalid_request",
+				"expected [<id> ]<path>[?<query>]");
+		else
+			dispatch(HTTPD_CTL_FD, &req);
+		if (!g_ctl.replied)
+			httpd_send_error(HTTPD_CTL_FD, 415, "not_json",
+				"route does not answer JSON; use HTTP");
+		pthread_mutex_unlock(&g_dispatch_mu);
+	}
+	return NULL;
+}
+
+/* Clear the way for bind(): remove a socket nobody has open (a crash leaves
+ * one), and refuse anything else. */
+static int ctl_claim_path(const struct sockaddr_un *addr)
+{
+	struct stat st;
+	int fd, err;
+
+	if (lstat(addr->sun_path, &st) != 0)
+		return 0;   /* nothing there; any other fault shows in bind() */
+	if (!S_ISSOCK(st.st_mode)) {
+		fprintf(stderr, "[httpd] control socket: %s exists and is not "
+			"a socket\n", addr->sun_path);
+		return -1;
+	}
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		fprintf(stderr, "[httpd] control socket error: %s\n",
+			strerror(errno));
+		return -1;
+	}
+	err = connect(fd, (const struct sockaddr *)addr, sizeof(*addr)) == 0 ?
+		0 : errno;
+	close(fd);
+	if (err != ECONNREFUSED) {
+		fprintf(stderr, "[httpd] control socket: %s is in use\n",
+			addr->sun_path);
+		return -1;
+	}
+	if (unlink(addr->sun_path) != 0) {
+		fprintf(stderr, "[httpd] control socket: cannot remove stale "
+			"%s: %s\n", addr->sun_path, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+int venc_httpd_ctl_start(const char *path)
+{
+	int sndbuf = 1024 * 1024;
+	struct stat st;
+	int fd;
+
+	if (!path || !path[0])
+		return 0;
+	if (g_ctl.fd >= 0) {
+		fprintf(stderr, "[httpd] control socket already open\n");
+		return -1;
+	}
+	if (path[0] != '/' || strlen(path) >= sizeof(g_ctl.addr.sun_path)) {
+		fprintf(stderr, "[httpd] control socket: path must be absolute "
+			"and at most %zu bytes\n",
+			sizeof(g_ctl.addr.sun_path) - 1);
+		return -1;
+	}
+	memset(&g_ctl.addr, 0, sizeof(g_ctl.addr));
+	g_ctl.addr.sun_family = AF_UNIX;
+	memcpy(g_ctl.addr.sun_path, path, strlen(path) + 1);
+	if (ctl_claim_path(&g_ctl.addr) != 0)
+		return -1;
+
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		fprintf(stderr, "[httpd] control socket error: %s\n",
+			strerror(errno));
+		return -1;
+	}
+	/* Every client's unread replies count against this one buffer, and the
+	 * kernel does not limit the share of a client that connect()ed.  Large,
+	 * so that one which stops reading takes long to silence the others.  A
+	 * limit, not an allocation; FORCE (root) passes net.core.wmem_max. */
+	if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf,
+	    sizeof(sndbuf)) != 0)
+		(void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf,
+			sizeof(sndbuf));
+	if (bind(fd, (struct sockaddr *)&g_ctl.addr, sizeof(g_ctl.addr)) != 0) {
+		fprintf(stderr, "[httpd] control socket bind %s: %s\n", path,
+			strerror(errno));
+		close(fd);
+		return -1;
+	}
+	if (chmod(path, 0660) != 0 || lstat(path, &st) != 0) {
+		fprintf(stderr, "[httpd] control socket %s: %s\n", path,
+			strerror(errno));
+		goto fail;
+	}
+	g_ctl.dev = st.st_dev;
+	g_ctl.ino = st.st_ino;
+	g_ctl.fd = fd;
+	__atomic_store_n(&g_ctl.running, 1, __ATOMIC_RELEASE);
+	if (pthread_create(&g_ctl.thread, NULL, ctl_thread, NULL) != 0) {
+		fprintf(stderr, "[httpd] control socket: no thread\n");
+		g_ctl.fd = -1;
+		goto fail;
+	}
+	fprintf(stderr, "[httpd] control socket %s\n", path);
+	return 0;
+
+fail:
+	(void)unlink(path);
+	close(fd);
+	return -1;
+}
+
+static void ctl_stop(void)
+{
+	struct stat st;
+
+	if (g_ctl.fd < 0)
+		return;
+	__atomic_store_n(&g_ctl.running, 0, __ATOMIC_RELEASE);
+	pthread_join(g_ctl.thread, NULL);
+	/* Only our own file: someone may have replaced it.  Before close(),
+	 * while our inode number cannot be reused. */
+	if (lstat(g_ctl.addr.sun_path, &st) == 0 &&
+	    st.st_dev == g_ctl.dev && st.st_ino == g_ctl.ino)
+		(void)unlink(g_ctl.addr.sun_path);
+	close(g_ctl.fd);
+	g_ctl.fd = -1;
 }
 
 /* ── Public API ──────────────────────────────────────────────────────── */
@@ -552,6 +843,9 @@ int venc_httpd_start_on(uint32_t bind_addr, uint16_t port)
 
 void venc_httpd_stop(void)
 {
+	/* First: it may be open although the HTTP port did not bind. */
+	ctl_stop();
+
 	if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE))
 		return;
 

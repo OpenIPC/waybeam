@@ -2163,6 +2163,7 @@ static int star6e_runner_init(void *opaque)
 	(void)star6e_ipu_scrub();
 
 	venc_httpd_start(ctx->vcfg.system.web_port);
+	(void)venc_httpd_ctl_start(ctx->vcfg.system.ctl_socket);
 	ctx->httpd_started = 1;
 
 	ctx->started_cfg = ctx->vcfg;

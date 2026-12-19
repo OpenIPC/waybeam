@@ -61,11 +61,6 @@ Where a document and the code disagree, the code is right; fix the document.
 - `documentation/KNOWN_ISSUES.md`: open issues and hardware limits.
 - `documentation/CRASH_LOG.md`: SoC crashes and hangs, and how to log one.
 
-## In review
-
-- `documentation/CTL_SOCKET_SPEC.md`: the control socket spec. Deleted when the
-  feature merges; its contract moves to `HTTP_API_CONTRACT.md`.
-
 ## Elsewhere
 
 - `HISTORY.md`: the changelog. `VERSION`: the current version.

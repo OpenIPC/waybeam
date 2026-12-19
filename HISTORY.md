@@ -1,5 +1,29 @@
 # History
 
+## [0.97.0] - 2026-12-19
+
+- **Control socket (all backends):** `system.ctlSocket` names an optional Unix
+  datagram socket that serves the JSON API to programs on the camera, with the
+  same handlers and bodies as HTTP: `17 /api/v1/live/set?video0.bitrate=4000`
+  gets `17 200 {...}`. A writer no longer opens a TCP connection per request,
+  nor waits behind an HTTP client that is slow to send its request. Off by
+  default; HTTP is unchanged. Wire format and rules:
+  `documentation/HTTP_API_CONTRACT.md`, "Control Socket Transport" (contract
+  0.51.0).
+  - Both transports dispatch under one lock, so handlers still never run
+    concurrently, a pipeline pause covers both, and a recording download or a
+    JPEG snapshot in progress delays both.
+  - A bad path, a path in use or one that is not a socket is logged and venc
+    runs without it. At stop, the file is removed only if it is still the one
+    venc made.
+  - The field is in the default configs but has no dashboard control: it is
+    set by whoever installs the client.
+- **`tools/venc_ctl.c`** (`make venc-ctl`): the client, and a bench that times
+  the same requests over the socket and HTTP. Measured on CV610 only, live
+  bitrate writes, p50/p99: 0.4/3.4 ms over the socket and 1.4/5.9 over HTTP with
+  no other load; 0.5/3.5 and 1966/8127 with a client that keeps connecting to
+  port 80 and sends nothing. A running `snapshot.jpg` delays both alike.
+
 ## [0.96.38] - 2026-12-19
 
 Docs and bench scripts: what they say about running, configuring and recording

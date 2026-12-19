@@ -96,6 +96,8 @@ static inline uint16_t venc_fec_payload_size(uint16_t ceiling,
 
 typedef struct {
 	uint16_t web_port;
+	/* Unix datagram socket for the JSON API; "" = off */
+	char ctl_socket[VENC_CONFIG_STRING_MAX];
 	int overclock_level;   /* 0..2 */
 	bool verbose;
 } VencConfigSystem;

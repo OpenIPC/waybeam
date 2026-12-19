@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.50.0`
+- `contract_version`: `0.51.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -65,6 +65,59 @@ present in the schema is live on the craft in front of them.
 - Response content type: `application/json; charset=UTF-8`
 - Query parameters: field name is the key, value (if any) follows `=`
 
+## Control Socket Transport
+
+`system.ctlSocket` (restart, default `""` = off) names a Unix datagram socket
+that serves the JSON routes below to programs on the camera, with the same
+handlers, rules and bodies as HTTP. It is for a local program that writes
+often: no TCP connection per request, and no waiting behind an HTTP client that
+is slow to send its request. Suggested path: `/var/run/waybeam.ctl`.
+
+```
+request:  [<id> SP] <path>[?<query>]
+reply:    [<id> SP] <status> SP <json>
+
+-> 17 /api/v1/live/set?video0.bitrate=4000
+<- 17 200 {"ok":true,"data":{...}}
+```
+
+- One datagram per request and per reply, printable ASCII, no terminator.
+- `<path>[?<query>]` is what follows the host in the HTTP URL, encoded the same
+  way: at most 255 and 511 bytes. The method is always GET.
+- `<id>` is optional, 1 to 16 characters from `[A-Za-z0-9_-]`, and is echoed. Use
+  one to recognise a late reply to a request you gave up on.
+- `<status>` is the HTTP status and `<json>` the HTTP body. The socket adds
+  `400 invalid_request` for a malformed or over-long request (HTTP truncates),
+  `413 too_large` and `415 not_json`. A route that answers 415 has still run.
+- A reply is at most 64 KiB, id and status included.
+- **The client must be bound**, to a path or by autobind (`bind()` with only
+  `sun_family`). A request from an unbound socket is executed, but there is
+  nowhere to send the reply.
+- **Read every reply.** venc never waits for a client: a reply it cannot queue is
+  dropped, though the request has run. Unread replies use up one send buffer
+  shared by all clients, so a client that sends and never reads ends up stopping
+  the replies to everyone, until it reads or closes its socket. venc logs the
+  first dropped reply.
+- **Use a send and a receive timeout.** A send waits while the socket's request
+  queue is full, as a long download can make it. A dropped reply gives no
+  error, nor does a request still queued when venc stops. No reply means the
+  outcome is unknown: reconnect and ask again.
+- Requests run in arrival order, and one at a time with HTTP requests: a
+  recording download, a `snapshot.jpg` in progress, or an HTTP client slow to
+  read a large response delays both.
+- A request that restarts venc is answered first. While the pipeline is being
+  rebuilt the answer is `503 paused`; across a respawn the socket is closed and
+  made anew, so a connected client must reconnect on `ECONNREFUSED`, `ENOTCONN`
+  or `ENOENT`, and retry until `connect()` succeeds. One that sends each
+  request with `sendto()` has nothing to reconnect: there, those errors mean no
+  answer, try again.
+- The path must be absolute and at most 107 bytes; `/api/v1/set` refuses
+  anything else with `409 validation_failed`. A bad path in the config file, a
+  path in use or one that is not a socket does not stop venc: it logs why and
+  runs without the socket. A stale socket is replaced. The file mode is `0660`.
+
+`tools/venc_ctl.c` (`make venc-ctl`) is a small client and the bench for it.
+
 ## Standard Response Envelope
 
 ### Success
@@ -95,6 +148,9 @@ present in the schema is live on the craft in front of them.
 | `record_active` | 409 | Action blocked while recording is in progress |
 | `not_implemented` | 501 | Apply callback not available for this field |
 | `internal_error` | 500 | Server-side failure |
+| `paused` | 503 | The pipeline is being rebuilt; retry |
+| `too_large` | 413 | Control socket only: the reply exceeds 64 KiB; use HTTP |
+| `not_json` | 415 | Control socket only: the route does not answer JSON; use HTTP |
 
 ## Endpoints
 
@@ -111,8 +167,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.96.38",
-    "contract_version": "0.50.0",
+    "app_version": "0.97.0",
+    "contract_version": "0.51.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -133,7 +189,7 @@ Response `200`:
   "ok": true,
   "data": {
     "config": {
-      "system": { "webPort": 80, "overclockLevel": 2, "verbose": false },
+      "system": { "webPort": 80, "ctlSocket": "", "overclockLevel": 2, "verbose": false },
       "sensor": { "index": -1, "mode": -1 },
       "isp": { "sensorBin": "/etc/sensors/imx415_greg_fpvXVIII-gpt200.bin", "aeFps": 15, "gainMax": 0, "awbMode": "auto", "awbCt": 5500, "keepAspect": true },
       "image": { "mirror": false, "flip": false, "rotate": 0 },
@@ -2006,6 +2062,10 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`), programmed through `pipeline_common_roi_region`. `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **A negative `roi_qp` only ever raises QP (from 0.96.12).** The whole map is lifted by `|roi_qp|`: the innermost band is programmed at delta 0, the outer bands at `|roi_qp|` minus their taper, and a full-frame region at index 0 puts everything outside the bands at `+|roi_qp|` (so `roi_steps + 1` regions, at most 5). The centre is still `|roi_qp|` sharper than the edges, but CBR now pays for it by *lowering* the frame QP instead of raising it. Before 0.96.12 the delta was subtracted from the frame QP, CBR raised the base QP roughly 1:1 to compensate and pinned at the RC ceiling once `base_qp + |roi_qp|` passed it, and the target was missed by multiples: on CV610 (OS02K10 1080p100, `roiQp -20`) **25x** a 1000 kbps target with every frame at QP 51, and 1.4x / 5.8x / 12.0x with `max_qp` 45/40/35. With the lift the same bench held 98-100% of target at 1000, 4000, 10000 and 20000 kbps while the frame QP fell by 2-3 (45.5 -> 42.7 at 1000 kbps). `video0.max_qp` no longer interacts with `roi_qp` that way: a frame QP already at the ceiling only leaves the edges no room to get coarser. Since 0.80.0 a sustained overrun from any cause is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.51.0` (additive; from venc 0.97.0): the control socket, an optional Unix
+  datagram transport for the JSON GET routes ("Control Socket Transport"), and
+  its restart-only config field `system.ctlSocket` (default `""`, off) on every
+  backend.
 - `0.50.0` (additive; from venc 0.96.33): `record.mode=dual-stream` on
   CV610. `record.bitrate`, `record.fps`, `record.gopSize` and
   `record.server` are supported there now, and `/api/v1/dual/set`
