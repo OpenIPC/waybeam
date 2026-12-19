@@ -112,3 +112,20 @@ void intra_refresh_compute(
 	out->gop_sec    = gop_sec;
 	out->req_iqp    = req_iqp;
 }
+
+void intra_refresh_compute_ctu64(
+	IntraRefreshMode mode,
+	uint32_t extent, uint32_t fps,
+	uint32_t override_lines,
+	uint32_t override_qp,
+	double   explicit_gop_sec,
+	IntraRefreshDerived *out)
+{
+	if (!out) return;
+	intra_refresh_compute(mode, extent, fps, override_lines, override_qp,
+		explicit_gop_sec, out);
+	/* Again with the even stripe, so the auto GOP follows it too. */
+	if ((out->lines & 1u) && out->lines < out->total_rows)
+		intra_refresh_compute(mode, extent, fps, out->lines + 1u,
+			override_qp, explicit_gop_sec, out);
+}

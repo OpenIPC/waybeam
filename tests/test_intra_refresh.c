@@ -129,8 +129,26 @@ int test_intra_refresh(void)
 			(23 + at100.lines - 1) / at100.lines * 1000 / 50 == 240);
 	}
 
+	/* ── 64-px blocks (Star6E): an odd stripe becomes the next even one.
+	 * 720p50 fast was measured at 4 rows a frame, 6 frames a sweep. */
+	intra_refresh_compute_ctu64(INTRA_MODE_FAST, 720, 50, 0, 0, 0.0, &ir);
+	CHECK("ctu64_720p50_lines", ir.lines == 4 && ir.total_rows == 23);
+	CHECK("ctu64_720p50_gop", ir.gop_frames == 6);
+	intra_refresh_compute_ctu64(INTRA_MODE_FAST, 720, 100, 0, 0, 0.0, &ir);
+	CHECK("ctu64_even_kept", ir.lines == 2 && ir.gop_frames == 12);
+	intra_refresh_compute_ctu64(INTRA_MODE_FAST, 720, 5, 0, 0, 0.0, &ir);
+	CHECK("ctu64_whole_picture", ir.lines == 23 && ir.gop_frames == 1);
+	intra_refresh_compute_ctu64(INTRA_MODE_FAST, 720, 50, 5, 30, 2.0, &ir);
+	CHECK("ctu64_override", ir.lines == 6 && ir.req_iqp == 30 &&
+		ir.gop_overridden && !ir.lines_clamped);
+	intra_refresh_compute_ctu64(INTRA_MODE_FAST, 720, 50, 999, 0, 0.0, &ir);
+	CHECK("ctu64_clamp_kept", ir.lines == 23 && ir.lines_clamped);
+	intra_refresh_compute_ctu64(INTRA_MODE_OFF, 720, 50, 0, 0, 0.0, &ir);
+	CHECK("ctu64_off", ir.lines == 0);
+
 	/* ── Null out is no-op (does not crash) ─────────────────────── */
 	intra_refresh_compute(INTRA_MODE_BALANCED, 1080, 60, 0, 0, 0.0, NULL);
+	intra_refresh_compute_ctu64(INTRA_MODE_BALANCED, 1080, 60, 0, 0, 0.0, NULL);
 	CHECK("null_out_no_crash", 1);
 
 	return failures;

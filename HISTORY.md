@@ -1,5 +1,19 @@
 # History
 
+## [0.97.2] - 2026-12-19
+
+- **Star6E: the intra-refresh stripe is reported as the encoder runs it.** The
+  encoder codes 64-pixel blocks and rounds an odd stripe up to an even number
+  of 32-pixel rows. venc now does that rounding itself, so `lines.effective`
+  and the frame ring's `gdr_len` match the video: 4 rows and 6 frames at 720p50
+  `fast`, not 3 and 8. The video itself is refreshed as before.
+- **Measured on Star6E** (SSC338Q, 720p), from the block types in recorded
+  video: `endurance` asked the encoder for 1 row at startup and it refreshed 2,
+  12 frames a sweep, not 23; with this change venc asks for 2 and gets 2.
+  `racing` reports and runs 4 rows at 50 fps and 2 at 100. A sweep is therefore
+  shorter than its target where one row would do: `endurance` takes 240 ms at
+  720p50, not 500.
+
 ## [0.97.1] - 2026-12-19
 
 - **Star6E and Maruko: a live frame-rate change keeps the intra-refresh sweep's
