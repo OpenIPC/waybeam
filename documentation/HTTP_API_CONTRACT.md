@@ -106,7 +106,9 @@ reply:    [<id> SP] <status> SP <json>
   read a large response delays both.
 - A request that restarts venc is answered first. While the pipeline is being
   rebuilt the answer is `503 paused`; across a respawn the socket is closed and
-  made anew, so a client must reconnect on `ECONNREFUSED` or `ENOENT`.
+  made anew, so a connected client must reconnect on `ECONNREFUSED` or `ENOENT`.
+  One that sends each request with `sendto()` has nothing to reconnect: there,
+  those errors mean no answer, try again.
 - The path must be absolute and at most 107 bytes; `/api/v1/set` refuses
   anything else with `409 validation_failed`. A bad path in the config file, a
   path in use or one that is not a socket does not stop venc: it logs why and
