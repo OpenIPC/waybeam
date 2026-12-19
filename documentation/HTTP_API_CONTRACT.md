@@ -98,17 +98,19 @@ reply:    [<id> SP] <status> SP <json>
   shared by all clients, so a client that sends and never reads ends up stopping
   the replies to everyone, until it reads or closes its socket. venc logs the
   first dropped reply.
-- **Use a receive timeout.** A dropped reply gives no error, nor does a request
-  still queued when venc stops. No reply means the outcome is unknown: reconnect
-  and ask again.
+- **Use a send and a receive timeout.** A send waits while the socket's request
+  queue is full, as a long download can make it. A dropped reply gives no
+  error, nor does a request still queued when venc stops. No reply means the
+  outcome is unknown: reconnect and ask again.
 - Requests run in arrival order, and one at a time with HTTP requests: a
   recording download, a `snapshot.jpg` in progress, or an HTTP client slow to
   read a large response delays both.
 - A request that restarts venc is answered first. While the pipeline is being
   rebuilt the answer is `503 paused`; across a respawn the socket is closed and
-  made anew, so a connected client must reconnect on `ECONNREFUSED` or `ENOENT`.
-  One that sends each request with `sendto()` has nothing to reconnect: there,
-  those errors mean no answer, try again.
+  made anew, so a connected client must reconnect on `ECONNREFUSED`, `ENOTCONN`
+  or `ENOENT`, and retry until `connect()` succeeds. One that sends each
+  request with `sendto()` has nothing to reconnect: there, those errors mean no
+  answer, try again.
 - The path must be absolute and at most 107 bytes; `/api/v1/set` refuses
   anything else with `409 validation_failed`. A bad path in the config file, a
   path in use or one that is not a socket does not stop venc: it logs why and
