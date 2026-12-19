@@ -95,13 +95,9 @@ static void star6e_patch_stream_to_trail_n(MI_VENC_Stream_t *s)
 {
 	unsigned int i;
 	if (!s || !s->packet) return;
-	for (i = 0; i < s->count; i++) {
-		MI_VENC_Pack_t *pack = &s->packet[i];
-		if (pack->data && pack->offset < pack->length)
-			(void)h26x_util_hevc_patch_trail_r_to_n(
-				pack->data + pack->offset,
-				pack->length - pack->offset);
-	}
+	for (i = 0; i < s->count; i++)
+		(void)h26x_util_hevc_patch_trail_r_to_n(s->packet[i].data,
+			s->packet[i].length);
 }
 
 /* HEVC-only since 0.10.12: IDR_W_RADL = nal_type 19. */

@@ -4333,22 +4333,15 @@ static void maruko_service_record_control(MarukoBackendContext *ctx)
  * → optional sidecar trailer + verbose log.  Mirrors
  * star6e_runtime_process_stream().  Returns: -1 fatal, 0 ok, 1 retry
  * outer loop. */
-/* SigmaStar i6c VENC firmware has the same gap as i6e: it computes the
- * SVC-T pyramid and labels each frame's eRefType correctly, but writes
- * every NAL as TRAIL_R (type 1).  Generic HEVC decoders need TRAIL_N
- * (type 0) to know which frames are non-reference.  Mirrors
- * star6e_runtime.c: scan the bytes, so every slice is relabelled. */
+/* Relabel every slice of a non-reference frame TRAIL_R -> TRAIL_N.  Scans the
+ * bytes, not packetInfo: see star6e_runtime.c. */
 static void maruko_patch_stream_to_trail_n(i6c_venc_strm *s)
 {
 	unsigned int i;
 	if (!s || !s->packet) return;
-	for (i = 0; i < s->count; i++) {
-		i6c_venc_pack *pack = &s->packet[i];
-		if (pack->data && pack->offset < pack->length)
-			(void)h26x_util_hevc_patch_trail_r_to_n(
-				pack->data + pack->offset,
-				pack->length - pack->offset);
-	}
+	for (i = 0; i < s->count; i++)
+		(void)h26x_util_hevc_patch_trail_r_to_n(s->packet[i].data,
+			s->packet[i].length);
 }
 
 /* Encoded bytes accumulated since the debug OSD's last 1 Hz refresh.  Summed
