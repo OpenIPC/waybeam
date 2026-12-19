@@ -343,14 +343,16 @@ fi
 
 echo "[remote_test] Preparing remote environment..."
 DMESG_START_LINES=0
-# waybeam gets SIGTERM and time to finish, never SIGKILL: a killed encoder
-# leaves the MI/ISP driver state held until a reboot.
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.
 PRERUN_RESULT="$(remote_ssh "
   mkdir -p '${REMOTE_DIR}'
-  killall waybeam 2>/dev/null
+  rm -f /var/run/waybeam.pid
+  killall waybeam waybeam-resp waybeam-wd 2>/dev/null
   n=0
-  while pidof waybeam >/dev/null && [ \$n -lt 20 ]; do sleep 1; n=\$((n+1)); done
-  if pidof waybeam >/dev/null; then exit 3; fi
+  while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ \$n -lt 30 ]; do sleep 1; n=\$((n+1)); done
+  if pidof waybeam waybeam-resp waybeam-wd >/dev/null; then exit 3; fi
   for p in snr_toggle_test snr_sequence_probe; do
     pid=\$(pidof \"\${p}\" 2>/dev/null) && kill -9 \${pid} 2>/dev/null || true
   done

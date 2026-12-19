@@ -297,9 +297,11 @@ wait_http() {
 	return 1
 }
 
-# SIGTERM and wait, never SIGKILL: killing the encoder mid-pipeline leaves the
-# MI/ISP driver state held until a reboot.  Fails if waybeam is still there.
-REMOTE_STOP='killall waybeam 2>/dev/null; n=0; while pidof waybeam >/dev/null && [ $n -lt 20 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam >/dev/null'
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.  Fails if
+# any of them is still there.
+REMOTE_STOP='rm -f /var/run/waybeam.pid; killall waybeam waybeam-resp waybeam-wd 2>/dev/null; n=0; while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam waybeam-resp waybeam-wd >/dev/null'
 
 transport_restore_baseline() {
 	local resp

@@ -85,22 +85,23 @@ On Maruko use `scripts/maruko_direct_deploy.sh`; it has the same commands.
 For each host row, test **every sensor mode** at its max FPS. This catches
 per-mode regressions and cold-boot unlock failures. `waybeam` takes no
 command-line arguments (`src/main.c` ignores them), so the modes come from the
-HTTP API and the settings go through the config:
+HTTP API and the settings go through the config. `<PORT>` is the target's
+`system.webPort`, 80 unless it was changed:
 
 ```
 D="scripts/star6e_direct_deploy.sh --host root@<HOST>"
 $D backup-config
 
 # 1) List the modes and their fps range
-curl -s http://<HOST>/api/v1/modes
+curl -s http://<HOST>:<PORT>/api/v1/modes
 
 # 2) For every mode M, at its max FPS
 $D config-set .sensor.mode <M>
 $D config-set .video0.fps <MAX_FPS>
 $D reload
 $D wait-http
-curl -s http://<HOST>/api/v1/modes      # selected_mode is what was applied
-curl -s http://<HOST>/api/v1/fps/live
+curl -s http://<HOST>:<PORT>/api/v1/modes      # selected_mode is what was applied
+curl -s http://<HOST>:<PORT>/api/v1/fps/live
 
 # 3) Put the config back
 $D restore-config

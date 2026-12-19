@@ -154,8 +154,18 @@ target_ip() {
 	echo "${HOST#*@}"
 }
 
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.
+REMOTE_STOP='rm -f /var/run/waybeam.pid; killall waybeam waybeam-resp waybeam-wd 2>/dev/null; n=0; while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam waybeam-resp waybeam-wd >/dev/null'
+
+stop_waybeam() {
+	remote_sh "${REMOTE_STOP}" || warn "waybeam did not stop on ${HOST}"
+}
+
 stop_streamers() {
-	remote_sh "killall waybeam 2>/dev/null; killall majestic 2>/dev/null; sleep 1; true" || true
+	stop_waybeam
+	remote_sh "killall majestic 2>/dev/null; sleep 1; true" || true
 }
 
 reboot_target() {
@@ -282,7 +292,7 @@ run_scenario_B() {
 	vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/waybeam.json | head -1 | grep -oE '[0-9]+' || echo 80")"
 	snapshot_and_brightness "${vport}" "/api/v1/snapshot.jpg" \
 		"${OUT_DIR}/B_venc_cold.jpg" "${OUT_DIR}/B_venc_cold.brightness"
-	remote_sh "killall waybeam; sleep 1; true" || true
+	stop_waybeam
 }
 
 run_scenario_C() {
@@ -307,7 +317,7 @@ run_scenario_D() {
 	vport="$(remote_sh "grep -oE '\"webPort\"[^,}]+' /etc/waybeam.json | head -1 | grep -oE '[0-9]+' || echo 80")"
 	snapshot_and_brightness "${vport}" "/api/v1/snapshot.jpg" \
 		"${OUT_DIR}/D_majestic_then_venc.jpg" "${OUT_DIR}/D_majestic_then_venc.brightness"
-	remote_sh "killall waybeam; sleep 1; true" || true
+	stop_waybeam
 }
 
 compute_diff() {

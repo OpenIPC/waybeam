@@ -27,19 +27,26 @@ LOCAL_BIN="${ROOT_DIR}/out/maruko/waybeam"
 CFG="/etc/waybeam.json"
 BAK="/etc/waybeam.json.verify_bak"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
-# SIGTERM and wait, never SIGKILL: a killed encoder leaves the MI/ISP driver
-# state held until a reboot.  Fails if waybeam is still there.
-REMOTE_STOP='killall -q waybeam 2>/dev/null; n=0; while pidof waybeam >/dev/null && [ $n -lt 20 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam >/dev/null'
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.  Fails if
+# any of them is still there.
+REMOTE_STOP='rm -f /var/run/waybeam.pid; killall waybeam waybeam-resp waybeam-wd 2>/dev/null; n=0; while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam waybeam-resp waybeam-wd >/dev/null'
 PASS=0; FAIL=0
 HOST_IP="${HOST#*@}"
 
 log()    { printf '[verify] %s\n' "$*"; }
 rsh()    { ssh "${SSH_OPTS[@]}" "${HOST}" "$@"; }
 cleanup() {
+	local rc=$?
 	log "restoring config and stopping waybeam"
-	rsh "${REMOTE_STOP}; \
-	     [ -f ${BAK} ] && cp ${BAK} ${CFG} && rm -f ${BAK}; \
+	if ! rsh "${REMOTE_STOP}"; then
+		log "ERROR: waybeam did not stop on ${HOST}; it still runs the test config"
+		rc=1
+	fi
+	rsh "[ -f ${BAK} ] && cp ${BAK} ${CFG} && rm -f ${BAK}; \
 	     rm -f /tmp/rec_*.ts; true" || true
+	exit "${rc}"
 }
 trap cleanup EXIT
 

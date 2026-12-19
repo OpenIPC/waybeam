@@ -13,11 +13,13 @@ matches the program again. No code (comments only), config, API or wire change.
 - **`scripts/remote_test.sh`:** runs `waybeam` by default, not `venc`, a name no
   build has produced since the rename; no longer adds `--isp-bin`, which nothing
   reads.
-- **Scripts stop `waybeam` with SIGTERM and wait up to 20 s**
-  (`remote_test.sh`, `api_test_suite.sh`,
-  `verify_record_status_and_ae_precrop.sh`). They sent `kill -9` to `venc`,
+- **Scripts stop `waybeam` as `init.d/S95waybeam` does**, with its respawn and
+  watchdog helpers, by SIGTERM, and wait up to 30 s (`remote_test.sh`,
+  `api_test_suite.sh`, `verify_record_status_and_ae_precrop.sh`,
+  `maruko_sensor_init_diff.sh`). The first three sent `kill -9` to `venc`,
   which matched nothing; the same signal to the real process leaves the MI/ISP
-  driver state held until a reboot. If it does not stop, they fail.
+  driver state held until a reboot. If it does not stop, they
+  fail (the sensor comparison warns).
 - **`/etc/venc.json` is `/etc/waybeam.json`** in the docs, scripts and comments
   that still had the old path, with the binary, log and init script names beside
   it. `verify_record_status_and_ae_precrop.sh` expects 200, not 501, from
