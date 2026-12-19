@@ -3,6 +3,7 @@
 #include "audio_codec.h"
 #include "debug_osd.h"
 #include "detect_wire.h"
+#include "h26x_util.h"
 #include "idr_rate_limit.h"
 #include "star6e_framing_host.h"
 #include "pipeline_common.h"
@@ -87,78 +88,16 @@ static uint32_t star6e_stream_frame_size(const MI_VENC_Stream_t *s)
 	return t;
 }
 
-/* HEVC NAL types relevant for non-reference rewriting */
-#define HEVC_NAL_TRAIL_N 0
-#define HEVC_NAL_TRAIL_R 1
-/* STAR6E_REFTYPE_ENHANCE_P_NOTFORREF (=5) is defined in star6e.h. Was locally
- * 4 (HiSilicon value) — wrong for the SigmaStar enum, so the TRAIL_N rewrite
- * marked referenced-enhance frames (or nothing under shallow SVC-T). */
-
-/* Locate the NAL header byte 0 inside a payload buffer that may or may not
- * begin with a start-code prefix (00 00 01 / 00 00 00 01).  Returns the
- * index of NAL byte 0, or len on failure. */
-static size_t star6e_nal_header_idx(const uint8_t *buf, size_t len)
-{
-	size_t i = 0;
-	while (i < len && buf[i] == 0) i++;
-	if (i < len && buf[i] == 0x01) i++;
-	return i < len ? i : len;
-}
-
-/* If a NAL is TRAIL_R (type 1) and the SDK marked this frame as
- * ENHANCE_P_NOTFORREF, rewrite the NAL header to TRAIL_N (type 0).
- *
- * Byte 0 bit layout: forbidden_zero(1) | nal_unit_type(6) | layer_id_msb(1)
- *   TRAIL_R = 0x02   (type=1, layer_msb=0)
- *   TRAIL_N = 0x00   (type=0, layer_msb=0)
- *
- * No-op if NAL layer_id_msb != 0 (we only touch single-layer streams), if
- * the NAL is anything other than TRAIL_R, or if no slice NALs are present
- * in the pack (we never touch VPS/SPS/PPS — those are nal_type >= 32 and
- * fail the TRAIL_R check). */
-static void star6e_patch_pack_to_trail_n(MI_VENC_Pack_t *pack)
-{
-	if (!pack || !pack->data || pack->length == 0)
-		return;
-	if (pack->packNum > 0) {
-		const unsigned int info_cap = (unsigned int)(sizeof(pack->packetInfo) /
-			sizeof(pack->packetInfo[0]));
-		unsigned int n = pack->packNum > info_cap ? info_cap : pack->packNum;
-		unsigned int k;
-		for (k = 0; k < n; ++k) {
-			MI_U32 off = pack->packetInfo[k].offset;
-			MI_U32 nlen = pack->packetInfo[k].length;
-			if (off >= pack->length || nlen == 0 ||
-			    off + nlen > pack->length)
-				continue;
-			size_t hdr = star6e_nal_header_idx(pack->data + off, nlen);
-			if (hdr >= nlen) continue;
-			if (pack->data[off + hdr] == 0x02) {
-				pack->data[off + hdr] = 0x00;
-			}
-		}
-		return;
-	}
-	/* packNum == 0: single NAL */
-	if (pack->offset >= pack->length)
-		return;
-	{
-		MI_U32 off = pack->offset;
-		MI_U32 nlen = pack->length - off;
-		size_t hdr = star6e_nal_header_idx(pack->data + off, nlen);
-		if (hdr >= nlen) return;
-		if (pack->data[off + hdr] == 0x02) {
-			pack->data[off + hdr] = 0x00;
-		}
-	}
-}
-
+/* Relabel every slice of a non-reference frame TRAIL_R -> TRAIL_N.  Scans the
+ * bytes: the SDK reports a multi-slice frame as one packetInfo entry, and all
+ * slices of a picture must carry the same NAL type. */
 static void star6e_patch_stream_to_trail_n(MI_VENC_Stream_t *s)
 {
 	unsigned int i;
 	if (!s || !s->packet) return;
 	for (i = 0; i < s->count; i++)
-		star6e_patch_pack_to_trail_n(&s->packet[i]);
+		(void)h26x_util_hevc_patch_trail_r_to_n(s->packet[i].data,
+			s->packet[i].length);
 }
 
 /* HEVC-only since 0.10.12: IDR_W_RADL = nal_type 19. */
