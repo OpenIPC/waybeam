@@ -58,9 +58,10 @@ void recorder_rotation_segment_opened(RecorderRotation *rot,
 		return;
 	clock_gettime(CLOCK_MONOTONIC, &rot->segment_start_time);
 	rot->segment_bytes = initial_bytes;
+	rot->idr_requested_at = 0;
 }
 
-int recorder_rotation_due(RecorderRotation *rot, int is_cut_point)
+int recorder_rotation_due(RecorderRotation *rot, RecorderCut cut)
 {
 	struct timespec now;
 	unsigned long elapsed;
@@ -104,13 +105,7 @@ int recorder_rotation_due(RecorderRotation *rot, int is_cut_point)
 		return 0;
 	}
 
-	/* Threshold crossed.  WAIT for a point a decoder can start from; never
-	 * ask the encoder to manufacture one.  An IDR is a large frame, and one
-	 * per segment raises the bitrate the link has to carry -- on a GDR
-	 * craft that undoes the very thing intra-refresh is for, and in
-	 * record.mode=mirror it would spike the LIVE channel for the benefit of
-	 * a file. */
-	if (!is_cut_point) {
+	if (cut == RECORDER_CUT_NONE) {
 		if (rot->rotation_due_since == 0) {
 			clock_gettime(CLOCK_MONOTONIC, &now);
 			rot->rotation_due_since = now.tv_sec;
@@ -134,32 +129,44 @@ int recorder_rotation_due(RecorderRotation *rot, int is_cut_point)
 		return 0;
 	}
 
+	/* Parameter sets without a keyframe: an intra-refresh stream, which
+	 * will not produce one by itself.  Ask once and give it time to arrive
+	 * -- see RecorderRotation. */
+	if (cut == RECORDER_CUT_PARAM_SETS && rot->request_idr) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (rot->idr_requested_at == 0) {
+			rot->idr_requested_at = now.tv_sec;
+			rot->request_idr(rot->request_idr_ctx);
+			return 0;
+		}
+		if (now.tv_sec - rot->idr_requested_at <
+		    RECORDER_IDR_WAIT_SECONDS)
+			return 0;
+	}
+
 	rot->rotation_due_since = 0;
 	rot->warned_no_cut_point = 0;
 	return 1;
 }
 
-/* Can a new segment open on this access unit?  An IRAP, or the parameter sets
- * that head a refresh wave -- see RecorderRotation.
- *
- * Scans every NAL, not just the first: the SDK-pack scanners do, and an access
- * unit may legitimately lead with an AUD or a prefix SEI before its VPS.
- * Checking only the leading NAL would make rotation inert on any backend whose
- * flattened access unit is shaped that way. */
-static int au_has_cut_point(const uint8_t *au, size_t len)
+RecorderCut recorder_au_cut(const uint8_t *au, size_t len)
 {
+	RecorderCut best = RECORDER_CUT_NONE;
 	size_t cursor = 0;
 	const uint8_t *nal;
 	size_t nal_len;
 
 	if (!au)
-		return 0;
-	while (h26x_util_annexb_next(au, len, &cursor, &nal, &nal_len)) {
-		if (recorder_nal_is_cut_point(
-			    (unsigned int)h26x_util_hevc_nalu_type(nal, nal_len)))
-			return 1;
+		return best;
+	while (best != RECORDER_CUT_IRAP &&
+	       h26x_util_annexb_next(au, len, &cursor, &nal, &nal_len)) {
+		RecorderCut cut = recorder_nal_cut(
+			(unsigned int)h26x_util_hevc_nalu_type(nal, nal_len));
+
+		if (cut > best)
+			best = cut;
 	}
-	return 0;
+	return best;
 }
 
 static int build_recording_path(char *path, size_t path_size, const char *dir)
@@ -395,13 +402,13 @@ static int open_next_segment(Star6eRecorderState *state)
 /* Cut a segment if one is due.  The WHEN is recorder_rotation_due(), shared
  * verbatim with the TS recorder; only the WHAT differs. */
 int star6e_recorder_check_rotation(Star6eRecorderState *state,
-	int is_cut_point)
+	RecorderCut cut)
 {
 	int finalise_failed;
 
 	if (!state || state->fd < 0)
 		return 0;
-	if (!recorder_rotation_due(&state->rot, is_cut_point))
+	if (!recorder_rotation_due(&state->rot, cut))
 		return 0;
 
 	/* Finalising the OLD segment can fail -- a delayed write surfacing at
@@ -506,7 +513,7 @@ int star6e_recorder_write_au(Star6eRecorderState *state,
 	if (check_disk_space(state) != 0)
 		return 0;
 	if (star6e_recorder_check_rotation(state,
-		    is_idr || au_has_cut_point(au, len)) != 0)
+		    is_idr ? RECORDER_CUT_IRAP : recorder_au_cut(au, len)) != 0)
 		return -1;
 	frame_start = lseek(state->fd, 0, SEEK_CUR);
 
@@ -525,9 +532,9 @@ int star6e_recorder_write_au(Star6eRecorderState *state,
 			stop_with_reason(state, RECORDER_STOP_DISK_FULL);
 		} else if (errno == EFBIG) {
 			/* A file size ceiling, not bad media.  Reachable only
-			 * when rotation could not cut in time -- the IDR ask is
-			 * bounded, so a stream that answers none of them keeps
-			 * one segment growing.  The rollback above has already
+			 * when rotation could not cut in time -- a stream with
+			 * neither keyframes nor parameter sets keeps one
+			 * segment growing.  The rollback above has already
 			 * put the file back on its frame boundary, so it stays
 			 * playable; name the ceiling rather than blaming the
 			 * card, as "write error" once did. */
@@ -571,26 +578,27 @@ int star6e_recorder_write_au(Star6eRecorderState *state,
  * separate change with its own verification. */
 
 #if !defined(PLATFORM_MARUKO) && !defined(PLATFORM_CV610)
-/* Can a new segment open on this access unit?  An IRAP, or the parameter sets
- * that head a GDR refresh wave -- see RecorderRotation.  Deliberately the same
+/* What this access unit offers a new segment -- see RecorderRotation.  The same
  * h265-only reading the TS recorder uses, so the two cannot disagree about
  * where a segment may start on one backend. */
-static int stream_is_cut_point(const MI_VENC_Stream_t *stream)
+static RecorderCut stream_cut(const MI_VENC_Stream_t *stream)
 {
+	RecorderCut best = RECORDER_CUT_NONE;
+
 	for (unsigned int i = 0; i < stream->count; ++i) {
 		const MI_VENC_Pack_t *pack = &stream->packet[i];
 
 		if (!pack->data || pack->packNum <= 0)
 			continue;
 		for (unsigned int k = 0; k < (unsigned int)pack->packNum; ++k) {
-			unsigned int nalu = (unsigned int)
-				pack->packetInfo[k].packType.h265Nalu;
+			RecorderCut cut = recorder_nal_cut((unsigned int)
+				pack->packetInfo[k].packType.h265Nalu);
 
-			if (recorder_nal_is_cut_point(nalu))
-				return 1;
+			if (cut > best)
+				best = cut;
 		}
 	}
-	return 0;
+	return best;
 }
 
 int star6e_recorder_write_frame(Star6eRecorderState *state,
@@ -620,7 +628,7 @@ int star6e_recorder_write_frame(Star6eRecorderState *state,
 	/* Before the frame boundary: a cut replaces the fd, and with it the
 	 * offset the rollback would restore. */
 	if (star6e_recorder_check_rotation(state,
-		    stream_is_cut_point(stream)) != 0)
+		    stream_cut(stream)) != 0)
 		return -1;
 	frame_start = lseek(state->fd, 0, SEEK_CUR);
 

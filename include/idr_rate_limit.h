@@ -49,10 +49,10 @@ int idr_rate_limit_allow(int venc_chn);
  * idr_rate_limit_allow() reports a coalesced request as success.
  *
  * A bootstrap IDR is a different event.  Output enable, a destination change,
- * a live fps rebind and recorder start all hand the stream — or a freshly
- * opened file — to a receiver that has seen no parameter set at all, so a coalesced request leaves it with NOTHING to
- * start from until the next GOP or GDR cycle — and the caller was told the
- * apply succeeded.  These must not be swallowed.
+ * a live fps rebind, recorder start and a recording split all hand the stream
+ * — or a freshly opened file — to a receiver that has seen no parameter set at
+ * all, so a coalesced request leaves it with NOTHING to start from until the
+ * next GOP or GDR cycle — and the caller was told the apply succeeded.  These must not be swallowed.
  *
  * Counted as honored like every other source (the /api/v1/idr/stats parity
  * claim depends on it) and re-arms the spacing window, so an ordinary request

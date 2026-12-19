@@ -306,36 +306,13 @@ static int check_disk_space(Star6eTsRecorderState *state)
 	return 0;
 }
 
-/* Can a new segment open on this access unit?  An IRAP, or the parameter sets
- * that head a refresh wave -- see RecorderRotation.
- *
- * Scans every NAL, not just the first: the SDK-pack scanners do, and an access
- * unit may legitimately lead with an AUD or a prefix SEI before its VPS.
- * Checking only the leading NAL would make rotation inert on any backend whose
- * flattened access unit is shaped that way. */
-static int au_has_cut_point(const uint8_t *au, size_t len)
-{
-	size_t cursor = 0;
-	const uint8_t *nal;
-	size_t nal_len;
-
-	if (!au)
-		return 0;
-	while (h26x_util_annexb_next(au, len, &cursor, &nal, &nal_len)) {
-		if (recorder_nal_is_cut_point(
-			    (unsigned int)h26x_util_hevc_nalu_type(nal, nal_len)))
-			return 1;
-	}
-	return 0;
-}
-
-static int check_rotation(Star6eTsRecorderState *state, int is_cut_point)
+static int check_rotation(Star6eTsRecorderState *state, RecorderCut cut)
 {
 	/* The WHEN lives in recorder_rotation_due() -- thresholds and the
 	 * boundary a segment may open on -- shared with the raw recorder.  What
 	 * stays here is the WHAT: a .ts segment is cut with fdatasync/close and
 	 * opened with fresh PAT/PMT. */
-	if (!recorder_rotation_due(&state->rot, is_cut_point))
+	if (!recorder_rotation_due(&state->rot, cut))
 		return 0;
 
 	/* Close current segment, open new one.  Finalising the old one can fail
@@ -380,8 +357,8 @@ static int check_rotation(Star6eTsRecorderState *state, int is_cut_point)
 		return -1;
 	}
 
-	/* The frame about to be written IS the IDR — either a natural one or
-	 * the answer to the request above — so the new segment opens on it. */
+	/* The frame about to be written IS the cut point, so the new segment
+	 * opens on it. */
 	return 0;
 }
 
@@ -398,7 +375,7 @@ static ssize_t ts_write_muxed(Star6eTsRecorderState *state,
 	ssize_t written;
 
 	/* The rotation clamp cuts before the ceiling, but only on a cut point,
-	 * and rotation never asks for one -- so a stream that produces neither
+	 * so a stream that produces neither
 	 * an IRAP nor a parameter-set boundary carries the segment past the
 	 * threshold with no cut in sight.  Walking
 	 * into the resulting EFBIG would truncate the file mid-AU at an
@@ -475,9 +452,8 @@ int star6e_ts_recorder_write_video(Star6eTsRecorderState *state,
 	if (check_disk_space(state) != 0)
 		return 0;
 
-	/* Check rotation (only at IDR boundaries) */
-	if (check_rotation(state, is_idr ||
-		    au_has_cut_point(video_data, video_len)) != 0)
+	if (check_rotation(state, is_idr ? RECORDER_CUT_IRAP :
+		    recorder_au_cut(video_data, video_len)) != 0)
 		return -1;
 
 	/* 1. Emit video TS packets first (ensures IDR is right after PAT/PMT

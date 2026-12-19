@@ -57,7 +57,7 @@
 static int  mk_mirror_record_open(MarukoBackendContext *ctx, const char *dir);
 static void mk_mirror_record_close(MarukoBackendContext *ctx, unsigned grace_ms);
 static void mk_mirror_record_locks_init(MarukoBackendContext *ctx);
-static void maruko_recorder_start_idr(MarukoBackendContext *ctx);
+static void maruko_recorder_request_idr(void *opaque);
 static void maruko_service_record_control(MarukoBackendContext *ctx);
 
 /* Rate-limited forced IDR — wired as MarukoOutput::request_idr in
@@ -3633,6 +3633,10 @@ int maruko_pipeline_configure_graph(MarukoBackendContext *ctx)
 		ctx->ts_recorder.rot.max_bytes = max_bytes;
 		ctx->recorder.rot.max_bytes = max_bytes;
 	}
+	ctx->ts_recorder.rot.request_idr = maruko_recorder_request_idr;
+	ctx->ts_recorder.rot.request_idr_ctx = ctx;
+	ctx->recorder.rot.request_idr = maruko_recorder_request_idr;
+	ctx->recorder.rot.request_idr_ctx = ctx;
 
 	/* Phase 7: dual VENC chn 1.  Started AFTER bind_maruko_pipeline
 	 * succeeds — the Phase 7 SDK probe confirmed CreateChn(dev,1,...)
@@ -4247,12 +4251,7 @@ static int mk_mirror_record_open(MarukoBackendContext *ctx, const char *dir)
 	/* Dual: chn 1 feeds the file through its own drain thread, so the
 	 * mirror producer gate (!ctx->dual, see maruko_pipeline_process_stream)
 	 * never feeds this writer — starting one leaves an idle thread for the
-	 * whole session.  The start IDR is skipped for the same reason:
-	 * maruko_recorder_start_idr() names ctx->venc_channel, i.e. chn 0, the
-	 * LIVE stream, so firing it here would inject a keyframe into the live
-	 * path while doing nothing for the recording.  That is the trap named in
-	 * include/star6e_ts_recorder.h — a shared hook cannot name the right
-	 * channel.  Same guard as star6e_runtime.c's mirror_record_open().
+	 * whole session.
 	 *
 	 * Unlike Star6E, Maruko has no separate chn-1 start path to issue the
 	 * keyframe (star6e_runtime.c's dual_rec_thread_fn does it there), and
@@ -4261,9 +4260,7 @@ static int mk_mirror_record_open(MarukoBackendContext *ctx, const char *dir)
 	 * periodic IDR, so a request the limiter coalesces away yields a file
 	 * with no IRAP anywhere in it. */
 	if (ctx->dual) {
-		idr_rate_limit_force(ctx->dual->channel);
-		(void)maruko_mi_venc_request_idr(ctx->venc_device,
-			ctx->dual->channel, 1);
+		maruko_recorder_request_idr(ctx);
 		return 1;
 	}
 
@@ -4284,7 +4281,7 @@ static int mk_mirror_record_open(MarukoBackendContext *ctx, const char *dir)
 	/* Start the file on a keyframe.  Forced, not rate-limited: a GDR craft
 	 * (resilience=racing) emits no periodic IDR, so a request the limiter
 	 * coalesces away yields a file with no IRAP anywhere in it. */
-	maruko_recorder_start_idr(ctx);
+	maruko_recorder_request_idr(ctx);
 	return 1;
 }
 
@@ -4413,16 +4410,16 @@ static void maruko_patch_stream_to_trail_n(i6c_venc_strm *s)
  * g_osd_enc_bytes in star6e_runtime.c. */
 static uint64_t g_osd_enc_bytes;
 
-/* Recorder start — Star6E parity, see runtime_request_idr() in
- * src/star6e_runtime.c.  These two sites previously called the SDK directly,
- * so they were neither paced nor counted: the only IDR sources on any backend
- * outside /api/v1/idr/stats, which is precisely what made the contract's
- * "every source is paced and counted" claim false for Maruko. */
-static void maruko_recorder_start_idr(MarukoBackendContext *ctx)
+/* Recorder start and split (RecorderRotation.request_idr).  Forced and counted:
+ * see idr_rate_limit_force(). */
+static void maruko_recorder_request_idr(void *opaque)
 {
-	idr_rate_limit_force(ctx->venc_channel);
-	(void)maruko_mi_venc_request_idr(ctx->venc_device,
-		ctx->venc_channel, 1);
+	MarukoBackendContext *ctx = opaque;
+	/* The channel that feeds the file. */
+	int chn = ctx->dual ? ctx->dual->channel : ctx->venc_channel;
+
+	idr_rate_limit_force(chn);
+	(void)maruko_mi_venc_request_idr(ctx->venc_device, chn, 1);
 }
 
 /* frame-shm ring low-water measurement — byte-symmetric with the Star6E side

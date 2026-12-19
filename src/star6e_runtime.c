@@ -55,7 +55,7 @@ static MI_VENC_Pack_t *ensure_packs(MI_VENC_Pack_t **buf,
 static void record_status_callback(VencRecordStatus *out);
 /* Forward declaration — mirror_record_open() starts a recording on a
  * keyframe, and is defined above the IDR helpers it needs. */
-static int runtime_request_idr(void);
+static void recorder_request_idr(void *ctx);
 
 /*
  * Sleep for up to timeout_ms, but wake early to service the sidecar fd
@@ -526,12 +526,7 @@ static void mirror_record_open(Star6ePipelineState *ps, const VencConfig *vcfg,
 	 * not by this loop, so a writer would idle unfed for the whole session
 	 * — and, worse, would falsify the invariant the producer gate rests on
 	 * ("the handle is non-NULL exactly while a mirror recording runs").  The
-	 * IDR is skipped for the same reason: runtime_request_idr() names ch0,
-	 * and firing it here would inject a keyframe into the LIVE stream while
-	 * doing nothing for the recording (the rate limiter is per-channel, so
-	 * it cannot swallow ch1's own request).  That is the trap named in
-	 * include/star6e_ts_recorder.h — a shared hook cannot name the right
-	 * channel.  ch1 requests its own on its start path. */
+	 * ch1 thread also asks for the keyframe, once it has opened the file. */
 	if (ps->dual)
 		return;
 
@@ -551,7 +546,7 @@ static void mirror_record_open(Star6ePipelineState *ps, const VencConfig *vcfg,
 	/* Start the file on a keyframe.  Forced, not rate-limited: a GDR craft
 	 * (resilience=racing) emits no periodic IDR, so a request the limiter
 	 * coalesces away yields a file with no IRAP anywhere in it. */
-	(void)runtime_request_idr();
+	recorder_request_idr(ps);
 }
 
 static void record_status_callback(VencRecordStatus *out)
@@ -688,12 +683,14 @@ static int runtime_request_idr_on(int chn)
 	return MI_VENC_RequestIdr(chn, 1) == 0 ? 0 : -1;
 }
 
-/* Mirror-mode recorder: the file is fed by the main channel. */
-static int runtime_request_idr(void)
+/* Recorder start and split (RecorderRotation.request_idr).  Names the channel that feeds the file: ch1 in
+ * dual mode, where asking ch0 would keyframe the live stream for nothing. */
+static void recorder_request_idr(void *ctx)
 {
-	if (!g_runner_ctx)
-		return -1;
-	return runtime_request_idr_on(g_runner_ctx->ps.venc_channel);
+	const Star6ePipelineState *ps = ctx;
+
+	(void)runtime_request_idr_on(ps->dual ? ps->dual->channel :
+		ps->venc_channel);
 }
 
 /* Start the supervisory AE limit enforcer.  This is the sole AE path on
@@ -766,12 +763,8 @@ static void *dual_rec_thread_fn(void *arg)
 			star6e_ts_recorder_stop(d->ts_recorder);
 			star6e_ts_recorder_start(d->ts_recorder,
 				d->rec_req_start_dir, d->audio_ring);
-			/* Ask the channel that actually feeds this file.  The
-			 * shared hook targets the main channel, so in dual mode
-			 * it keyframed the LIVE stream while the ch1 recording
-			 * still opened without an IRAP — the exact outcome the
-			 * un-coalescible path exists to prevent, aimed one
-			 * channel off. */
+			/* Ask the channel that feeds this file, not the live
+			 * one. */
 			(void)runtime_request_idr_on(d->channel);
 			d->rec_req_start = 0;
 		}
@@ -1056,6 +1049,10 @@ static int star6e_runtime_apply_startup_controls(Star6eRunnerContext *ctx)
 		ps->ts_recorder.rot.max_bytes = max_bytes;
 		ps->recorder.rot.max_bytes = max_bytes;
 	}
+	ps->ts_recorder.rot.request_idr = recorder_request_idr;
+	ps->ts_recorder.rot.request_idr_ctx = ps;
+	ps->recorder.rot.request_idr = recorder_request_idr;
+	ps->recorder.rot.request_idr_ctx = ps;
 
 	/* Both recorders now hold fd == -1, so record/status can no longer read
 	 * a calloc'd fd == 0 as an open file, and a stop can no longer close
@@ -1212,11 +1209,19 @@ static void *rebuild_deadline_thread(void *arg)
  * here. */
 static void star6e_runtime_stop_pipeline(Star6eRunnerContext *ctx)
 {
+	int dual = ctx->ps.dual != NULL;
+
 	star6e_cus3a_request_stop();
 
-	/* Pipeline stop MUST happen before recorder stop.  The recording
-	 * thread runs inside pipeline_stop() and needs the ts_recorder fd
-	 * open until StopRecvPic completes. */
+	/* A mirror recording ends before the pipeline: its writer thread may
+	 * ask ch0 for a keyframe.  A dual one ends after it: the ch1 thread is
+	 * joined inside pipeline_stop() and needs the file open until then.
+	 * Bounded — see MIRROR_REC_TEARDOWN_GRACE_MS: both callers are
+	 * watchdogged, so waiting out a stalled card trades a lost recording
+	 * tail for an emergency reboot. */
+	if (!dual)
+		mirror_record_close_mode(&ctx->ps,
+			MIRROR_REC_TEARDOWN_GRACE_MS, 0);
 	if (ctx->pipeline_started) {
 		star6e_iq_cleanup();
 		star6e_controls_reset();
@@ -1228,11 +1233,9 @@ static void star6e_runtime_stop_pipeline(Star6eRunnerContext *ctx)
 	 * calls will return errors and the thread will exit. */
 	star6e_cus3a_join();
 
-	/* Safe to close files now — recording thread has been joined
-	 * inside pipeline_stop().  Bounded — see MIRROR_REC_TEARDOWN_GRACE_MS:
-	 * both callers are watchdogged, so waiting out a stalled card trades
-	 * a lost recording tail for an emergency reboot. */
-	mirror_record_close_mode(&ctx->ps, MIRROR_REC_TEARDOWN_GRACE_MS, 0);
+	if (dual)
+		mirror_record_close_mode(&ctx->ps,
+			MIRROR_REC_TEARDOWN_GRACE_MS, 0);
 	audio_ring_destroy(&ctx->ps.audio_ring);
 	if (ctx->ps.rec_locks_ready) {
 		pthread_mutex_destroy(&ctx->ps.rec_writer_lock);
