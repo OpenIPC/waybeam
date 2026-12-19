@@ -7,12 +7,21 @@
   1000 ms at the encoder's rate, and was sized only when the pipeline started.
   A live `video0.fps` write (or the idle drop and its return) changed the rate
   but kept the old stripe: a 720p camera started at 100 fps and held at 50 live
-  swept in 240 ms instead of 160 under `racing`/`sweep`. The stripe is now
+  swept in 240 ms instead of 120 under `racing`/`sweep`. The stripe is now
   re-applied after every rate change, at the rate control's fps, as at startup,
   and the frame ring's GDR cycle length (`gdr_len`) follows it; the stream
   thread alone moves the GDR position and wraps it when the cycle shrinks. The
   GOP was already re-derived on a live write. CV610 has no live frame-rate path
-  (a change restarts venc). Not yet verified on hardware.
+  (a change restarts venc).
+- **Measured on Star6E** (SSC338Q, 720p, `racing`), from the block types in
+  recorded video: after a live change from 100 to 50 fps a sweep took 12
+  frames, 240 ms, before this change and 6 frames, 120 ms, with it; at 100 fps
+  12 frames, 120 ms, in both. Not run on Maruko.
+- **Known, not changed here:** that encoder codes 64-pixel blocks, so it rounds
+  an odd stripe up to an even number of 32-pixel rows. At 720p50 it refreshes 4
+  rows a frame where `lines.effective` says 3, and sweeps in 6 frames where
+  `gdr_len` says 8. A stripe sized at startup goes through the same call, so it
+  should round the same way; that was not measured.
 
 ## [0.97.0] - 2026-12-19
 
