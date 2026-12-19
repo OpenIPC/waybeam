@@ -108,7 +108,9 @@ $D restore-config
 $D reload
 ```
 
-Use the modes and FPS the API reports, not a table.
+Use the modes and FPS the API reports, not a table. For Maruko use
+`scripts/maruko_direct_deploy.sh --wait-secs 40`: a restart there can take about
+20 s, which is the helper's default limit.
 
 If any mode's max-FPS run fails, check whether the sensor unlock sequence
 fired (see `documentation/SENSOR_UNLOCK_IMX415_IMX335.md`).

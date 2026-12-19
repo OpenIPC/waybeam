@@ -281,9 +281,10 @@ How a slow card is kept away from the live stream:
   cannot keep up, recording frames are dropped and counted in
   `droppedFrames`; `writerPeakDepth` is the deepest the queue got. The live
   stream does not wait for the card.
-- **dual**: ch1 has its own thread and a deep output buffer (see "Recording
-  Thread" below). On Star6E a stall longer than that buffer, about 533 ms at
-  120 fps, backs up into the VPE that also feeds the live channel.
+- **dual**: ch1 has its own thread, and on Star6E a deep output buffer (see
+  "Recording Thread" below). A stall longer than that buffer, about 533 ms at
+  120 fps, backs up into the VPE that also feeds the live channel. Maruko
+  buffers only a few frames.
 
 Audio reaches the recorder through a ring buffer that the audio encode thread
 fills with what the file stores: Opus packets or raw PCM.
@@ -357,8 +358,8 @@ Key properties:
 - Thread runs through entire `pipeline_stop()` teardown, keeping ch1
   buffer empty while `StopRecvPic` flushes VENC state
 - Checks `g_running` to skip SD writes during shutdown (fast drain)
-- ch1 output port depth is 8 user + 56 buffer frames (about 533ms at 120fps) for SD card
-  latency tolerance
+- Star6E: ch1 output port depth is 8 user + 56 buffer frames (about 533ms at
+  120fps) for SD card latency tolerance. Maruko: 1 + 3 frames
 
 ### Adaptive Bitrate
 
