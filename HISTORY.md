@@ -1,5 +1,17 @@
 # History
 
+## [0.97.4] - 2026-12-19
+
+- **Star6E: no red cast after a rebuild that turns the white balance loop off.**
+  With `isp.awbFps` changed to 0 in the config and a reload, the in-process
+  rebuild kept white balance assigned to the loop that no longer ran, so nothing
+  drove it and the ISP stayed on fixed gains. `star6e_pipeline_stop()` now clears
+  that assignment with the other start-up flags. A live write of 0 and a fresh
+  start were right already.
+- **Measured on Star6E** (SSC338Q, IMX335), red/blue gain after the rebuild:
+  2111/2250 before, 1204/2835 now, 1212/2805 on a fresh start with 0. The mean
+  V of the picture was 162, and is 130 as on a fresh start.
+
 ## [0.97.3] - 2026-12-19
 
 - **A raw `.hevc` recording no longer fails to start when its file name is

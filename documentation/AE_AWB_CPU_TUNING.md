@@ -36,13 +36,10 @@ thread adds only the overhead of reading stats and (rarely) writing limits.
 
 AWB in `auto` mode is the userspace loop in `src/star6e_awb.c`, paced by
 `isp.awbFps` (default 15). With `isp.awbFps` 0, or if the loop fails to start,
-a fresh start leaves AWB on the ISP-internal algorithm. An in-process rebuild
-does not: ownership set by an earlier loop is kept, so nothing drives AWB and
-white balance stays where it was until the process restarts (known bug:
-`g_awb_userspace` in `src/star6e_pipeline.c` is not reset). The i6e
-ISP-internal AWB latches its first estimate and never tracks, which is why the
-loop exists (HISTORY 0.56.0; the old `[MI_ISP_CUS3A_Enable] AE = 1, AWB = 0`
-log line meant exactly that). `ct_manual` pins a colour temperature through the
+AWB stays on the ISP-internal algorithm, after a start and after an in-process
+rebuild alike. The i6e ISP-internal AWB latches its first estimate and never
+tracks, which is why the loop exists (HISTORY 0.56.0; the old
+`[MI_ISP_CUS3A_Enable] AE = 1, AWB = 0` log line meant exactly that). `ct_manual` pins a colour temperature through the
 ISP AWB API and turns the loop off.
 
 ### Configuration
