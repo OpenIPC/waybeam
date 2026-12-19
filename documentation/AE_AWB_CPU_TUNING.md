@@ -35,8 +35,10 @@ stays in the CUS3A engine (`star6e_pipeline_cus3a_tick()`). The supervisory
 thread adds only the overhead of reading stats and (rarely) writing limits.
 
 AWB in `auto` mode is the userspace loop in `src/star6e_awb.c`, paced by
-`isp.awbFps`. The i6e ISP-internal AWB latches its first estimate and never
-tracks, so it is not used (HISTORY 0.56.0; the old `[MI_ISP_CUS3A_Enable] AE
+`isp.awbFps` (default 15). With `isp.awbFps` 0, or if the loop fails to start,
+the handoff leaves AWB on the ISP-internal algorithm. The i6e ISP-internal AWB
+latches its first estimate and never tracks, which is why the loop exists
+(HISTORY 0.56.0; the old `[MI_ISP_CUS3A_Enable] AE
 = 1, AWB = 0` log line meant exactly that). `ct_manual` pins a colour
 temperature through the ISP AWB API and turns the loop off.
 
@@ -104,9 +106,11 @@ NORMAL state is the only thing that actually drives the sensor.
 
 1. At ISP bin load, CUS3A is enabled for AE and AWB (`{1,1,0}`)
 2. After 1 second, the handoff: `{0, awb_userspace, 0}`, i.e. AE returns to
-   the ISP's internal algorithm and AWB stays in CUS3A unless `ct_manual`
+   the ISP's internal algorithm. `awb_userspace` is 1, and AWB stays in CUS3A,
+   only in `auto` with `isp.awbFps` above 0 and the AWB loop started
 3. The ISP's internal AE runs autonomously within the supervisory limits
-4. In `auto`, the userspace AWB loop (`src/star6e_awb.c`) owns white balance
+4. With `awb_userspace` 1, the userspace AWB loop (`src/star6e_awb.c`) owns
+   white balance
 
 ## Maruko Backend
 
@@ -121,6 +125,11 @@ Maruko runs one AE mode, paced native 3A (HISTORY 0.22.0):
 3. The pacer thread calls `CUS3A_SetRunMode(OFF)` to stop the per-frame
    auto-run, then ticks the same converged algorithm with `CUS3A_RunOnce`
    at sensor fps/3, floor 30 Hz (`maruko_ae_pacer_thread()`).
+
+If a CUS3A symbol the pacer needs is missing, or its thread does not start, the
+vendor auto-run stays on: the image is right, but at the full-rate CPU cost.
+The startup log says which one runs: `AE mode: paced native 3A` or `AE mode:
+native full-rate`.
 
 Measured at 1080p100: 70.0% of the core with full-rate native 3A, 39.4%
 paced, at full vendor image quality. The supervisory limits thread
