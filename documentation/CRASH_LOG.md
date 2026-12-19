@@ -2,6 +2,25 @@
 
 Per-incident notes on hangs, D-state, and recovery actions on the bench.
 
+## How to log a crash
+
+When venc crashes the SoC or hangs it (SSH unresponsive, power cycle needed),
+add an entry here with:
+
+1. **What was run:** the exact command line and flags.
+2. **Circumstances:** cold boot or warm restart, whether majestic ran before
+   it, whether the ISP bin was loaded.
+3. **Behaviour:** immediate hang, delayed hang, kernel panic in dmesg, or
+   silent death.
+4. **Backend:** backend and sensor.
+
+**Three-strike rule:** when three or more entries share a pattern (same flag
+combination, same sensor transition, same pipeline stage), tag the pattern for
+investigation and a root-cause fix. Unless it is critical, it can wait for the
+next cycle.
+
+(from the former REMOTE_TEST_WORKFLOW.md)
+
 ## 2026-08-29 — Maruko `record.mode=dual` drain thread overflowed its stack
 
 **Bench:** SSC378QE (Maruko) lab unit, musl

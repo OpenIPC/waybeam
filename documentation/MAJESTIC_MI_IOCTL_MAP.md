@@ -59,10 +59,8 @@ tracking the 59-vs-29.6 fps ratio. So the fps gap is **not** a configuration dif
 ## Lessons for waybeam — teardown / wedge / zombie hardening
 
 > **CORRECTION (2026-07-05):** this section was drafted from the experiment branch before the
-> current master teardown was audited. A full code audit —
-> **`documentation/MARUKO_PIPELINE_HARDENING.md`** — found the premise below is **stale**: master
-> already implements or deliberately supersedes every item here. See that doc's §2 verdict table.
-> The original majestic observations are kept below for reference, each annotated with the
+> current master teardown was audited. A full code audit found the premise below is **stale**:
+> master already implements or deliberately supersedes every item here. The original majestic observations are kept below for reference, each annotated with the
 > audited reality.
 
 majestic performs an ordered teardown + defensive unbind. When first written this looked like
@@ -83,8 +81,7 @@ something waybeam lacked; the audit showed waybeam already does it (and more). A
    exists.
 
 **Net: no adoption checklist survives the audit.** The only residual work identified is cleanup
-(remove dead `maruko_stop_vpe`, refresh stale comments) — done in
-`MARUKO_PIPELINE_HARDENING.md` §4. The teardown-only ISP symbols (`MI_ISP_DestroyChannel` nr3,
+(remove dead `maruko_stop_vpe`, refresh stale comments), since done. The teardown-only ISP symbols (`MI_ISP_DestroyChannel` nr3,
 `MI_ISP_StopChannel` nr10) are intentionally *not* bound: master skips `ISP DestroyChannel` to
 avoid a CUS3A-mutex crash and lets `MI_SYS_Exit` reclaim the channel.
 
@@ -102,7 +99,7 @@ OSD, IMU, RTP, and — visible in the inventory above — a **continuous `mi_sen
 never issues). The SDK FAQ pins ISP P0 FIFO-FULL on *bandwidth starvation*, so **DRAM/CPU
 bandwidth contention from waybeam's ancillary threads** is the leading unresolved hypothesis.
 The proven clean full-res fallback is **FRAME_BASE @49 fps** — see
-`documentation/MARUKO_IMX335_FRAMEBASE_49FPS.md`.
+`documentation/MARUKO_IMX335_MODES.md` (not shipped as a mode).
 
 Full elimination trail + method in memory `[[maruko_imx335_majestic_isp_wall_crossvalidation]]`.
 The reusable pointer-following, thread-safe `ioctl()` shim used for this capture is preserved in

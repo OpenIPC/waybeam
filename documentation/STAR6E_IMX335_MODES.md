@@ -89,6 +89,20 @@ Stock references: 2560×1440@90 = 89.3, 1920×1080@120 = 119.6. (The mode-2
 entry was long mislabeled 2400×1350 — the stock 90fps table reads out
 2560×1440, Y_OUT=1460.)
 
+## Latency: frame delivery is VSYNC-quantized
+
+On Star6E a finished frame reaches VENC at the next frame boundary, not when
+readout ends: capture->ready is about one capture period after PTS, whatever
+the readout time. Measured on .232 (2026-08-01) as the VENC input arrival in
+`/proc/mi_modules/mi_venc/mi_venc0`: mode 1 at 60 fps (8.2 ms readout)
+arrived at 16.72 ms; mode 2 VMAX-stretched to 60 fps (5.3 ms readout)
+arrived at 16.74 ms; mode 2 at 90 fps arrived at 11.20 ms. Exposure did not
+move these numbers.
+
+So a fast-scan + VMAX-stretch mode gains nothing, and the only latency lever
+is capture fps. The plan to add one was closed, measured negative. (from the
+former STAR6E_IMX335_LOWLAT_60FPS_MODE_PLAN.md)
+
 ## Window-crop geometry
 
 Crops reuse the proven `Sensor_init_table_4lane_5m120fps` analog/PLL base and

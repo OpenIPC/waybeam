@@ -486,7 +486,7 @@ if [[ "${BACKEND_NAME}" == "cv610" ]] && ok_field "${resp}"; then
 			pass "capabilities: ${gate_key} supported on cv610"
 		else
 			fail "capabilities: ${gate_key} supported on cv610" \
-				"supported=${gate_sup}; see documentation/REVIEW_FIX_VERIFICATION.md"
+				"supported=${gate_sup}; cv610 reads both keys (src/venc_api.c CV610 list)"
 		fi
 	done
 fi
