@@ -40,7 +40,7 @@
  * overload reflex acting on a signal and an actuator that both live inside
  * venc and cannot be reached from outside at frame cadence; waybeam-link
  * still owns the rate model and the gate absorbs the transients between its
- * decisions.  See documentation/ADAPTIVE_FRAME_GATE_PLAN.md.
+ * decisions.
  */
 
 /* Reopen threshold, in slots.  Pinned, not configurable: the ring's healthy

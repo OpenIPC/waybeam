@@ -45,7 +45,7 @@ silently clamped to the mode maximum. A log message is emitted:
 ```
 
 To access a higher sensor mode (e.g. switching from 90fps mode to 120fps mode),
-edit `/etc/venc.json` and restart the process.
+edit `/etc/waybeam.json` and restart the process.
 
 ## Why Sensor Always Runs at maxFps
 

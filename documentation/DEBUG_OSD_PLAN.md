@@ -6,7 +6,7 @@ default, zero runtime cost when off.
 
 ## Enabling
 
-Config (`/etc/venc.json`):
+Config (`/etc/waybeam.json`):
 ```json
 "debug": { "showOsd": true }
 ```

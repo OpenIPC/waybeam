@@ -159,6 +159,7 @@ static int maruko_runner_init(void *opaque)
 	int ret;
 
 	venc_httpd_start(ctx->vcfg.system.web_port);
+	(void)venc_httpd_ctl_start(ctx->vcfg.system.ctl_socket);
 
 	ret = maruko_pipeline_init(backend);
 	if (ret != 0)

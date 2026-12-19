@@ -80,39 +80,37 @@ scripts/star6e_direct_deploy.sh cycle
 This validates the production `/etc/waybeam.json` path, daemon startup, HTTP API,
 and `/tmp/waybeam.log` capture.
 
-Use `make remote-test` for bounded CLI validation:
+On Maruko use `scripts/maruko_direct_deploy.sh`; it has the same commands.
 
-- sensor capability discovery (`--list-sensor-modes`)
-- max-FPS sweeps across reported modes
-- Maruko runtime deployment runs that still depend on `/tmp` staging
-
-For each host row that uses `remote-test`, first probe sensor capabilities
-with `--list-sensor-modes`, then test **every listed sensor mode** at its
-reported max FPS. This catches per-mode regressions and cold-boot unlock
-failures.
+For each host row, test **every sensor mode** at its max FPS. This catches
+per-mode regressions and cold-boot unlock failures. `waybeam` takes no
+command-line arguments (`src/main.c` ignores them), so the modes come from the
+HTTP API and the settings go through the config. `<PORT>` is the target's
+`system.webPort`, 80 unless it was changed:
 
 ```
-# 1) List sensor modes
-make remote-test ARGS='--host root@<HOST> --soc-build <backend> --run-bin waybeam -- --list-sensor-modes --sensor-index <idx> [--isp-bin <path>]'
+D="scripts/star6e_direct_deploy.sh --host root@<HOST>"
+$D backup-config
 
-# 2) Test each mode at its max FPS (repeat for every mode reported above)
-make remote-test ARGS='--host root@<HOST> --soc-build <backend> --run-bin waybeam -- --sensor-index <idx> --sensor-mode <M> -f <MAX_FPS> [--isp-bin <path>]'
+# 1) List the modes and their fps range
+curl -s http://<HOST>:<PORT>/api/v1/modes
+
+# 2) For every mode M, at its max FPS
+$D config-set .sensor.mode <M>
+$D config-set .video0.fps <MAX_FPS>
+$D reload
+$D wait-http
+curl -s http://<HOST>:<PORT>/api/v1/modes      # selected_mode is what was applied
+curl -s http://<HOST>:<PORT>/api/v1/fps/live
+
+# 3) Put the config back
+$D restore-config
+$D reload
 ```
 
-**Example** — Star6E / imx335 at `192.168.1.13`, where `--list-sensor-modes`
-reports modes 0 (30fps), 1 (60fps), 2 (90fps), and 3 (120fps):
-
-```
-make remote-test ARGS='--host root@192.168.1.13 --soc-build star6e --run-bin waybeam -- --list-sensor-modes --sensor-index 0'
-make remote-test ARGS='--host root@192.168.1.13 --soc-build star6e --run-bin waybeam -- --sensor-index 0 --sensor-mode 0 -f 30'
-make remote-test ARGS='--host root@192.168.1.13 --soc-build star6e --run-bin waybeam -- --sensor-index 0 --sensor-mode 1 -f 60'
-make remote-test ARGS='--host root@192.168.1.13 --soc-build star6e --run-bin waybeam -- --sensor-index 0 --sensor-mode 2 -f 90'
-make remote-test ARGS='--host root@192.168.1.13 --soc-build star6e --run-bin waybeam -- --sensor-index 0 --sensor-mode 3 -f 120'
-```
-
-Substitute `<HOST>`, `<backend>`, `<idx>`, and `--isp-bin` from the
-Deployment Targets table. The mode indices and FPS values are examples for
-imx415; always use the actual values reported by `--list-sensor-modes`.
+Use the modes and FPS the API reports, not a table. For Maruko use
+`scripts/maruko_direct_deploy.sh --wait-secs 40`: a restart there can take about
+20 s, which is the helper's default limit.
 
 If any mode's max-FPS run fails, check whether the sensor unlock sequence
 fired (see `documentation/SENSOR_UNLOCK_IMX415_IMX335.md`).
@@ -126,12 +124,24 @@ For a full pre-PR check (version bump, changelog, build):
 make pre-pr
 ```
 
-## Remote-Test Interpretation
+## Remote-Test: short-lived probes
 
-After `make verify` passes and devices are available, deployment tests are the
-primary feedback mechanism for validating changes on real hardware.
-The `remote_test.sh` workflow emits strict exit codes and an optional JSON
-summary that agents MUST use to drive the edit-build-test loop.
+`make remote-test` (`scripts/remote_test.sh`) builds, copies one binary to
+`/tmp` on the target, runs it under a timeout and collects the new dmesg
+lines. It is for the sensor probes in `tools/snr_*.c`, which take arguments
+and exit. It is **not** a way to validate `waybeam`: that binary ignores its
+arguments and never exits, so a run of it always ends in exit 124, and the
+process stays up on the target. It also stops a `waybeam` that is already
+running and does not start it again.
+
+The probes are not built by `make`. Build one by hand with the cross
+toolchain into `out/<soc>/` and pass `--skip-build`, because the script's
+build step runs `make clean` first (see
+`documentation/SENSOR_UNLOCK_IMX415_IMX335.md`):
+
+```bash
+make remote-test ARGS='--json-summary --skip-build --host root@192.168.1.13 --run-bin snr_sequence_probe -- --sensor-index 0 --stage1-mode 3 --stage1-fps 120 --skip-stage2'
+```
 
 ### Exit Code Reference
 
@@ -139,7 +149,7 @@ summary that agents MUST use to drive the edit-build-test loop.
 |-----------|---------|--------------|
 | **0** | Run completed successfully | Proceed. Test passed. |
 | **1** | Binary exited non-zero | Diagnose: read stdout/stderr for error messages. Usually a code bug. Follow Error Recovery Loop. |
-| **124** | Timeout (binary did not finish) | Likely a hang or infinite loop. Check dmesg output for kernel messages. If dmesg shows ISP/VIF/sensor errors, the pipeline is stuck. Log in CRASH_LOG.md and reboot before retrying. |
+| **124** | Timeout (binary did not finish) | Expected for `waybeam`. For a probe: likely a hang or infinite loop. Check dmesg output for kernel messages. If dmesg shows ISP/VIF/sensor errors, the pipeline is stuck. Log in CRASH_LOG.md and reboot before retrying. |
 | **2** | Device unresponsive after run | **Stop all testing.** Board needs a power cycle. Log in CRASH_LOG.md. Do NOT attempt further SSH commands — they will fail. Wait for human to power-cycle, then re-run from scratch with `--reboot-before-run`. |
 
 ### JSON Summary (--json-summary)
@@ -148,7 +158,7 @@ When `--json-summary` is passed, `remote_test.sh` emits a single JSON line
 after all output. This is the preferred way for agents to consume results:
 
 ```json
-{"status":"success","exit_code":0,"device_alive":true,"dmesg_hits":0,"duration_sec":12,"run_bin":"waybeam","soc_build":"star6e","host":"root@192.168.1.13"}
+{"status":"success","exit_code":0,"device_alive":true,"dmesg_hits":0,"duration_sec":12,"run_bin":"snr_sequence_probe","soc_build":"star6e","host":"root@192.168.1.13"}
 ```
 
 | Field | Type | Description |
@@ -161,33 +171,6 @@ after all output. This is the preferred way for agents to consume results:
 | `run_bin` | string | Which binary was executed |
 | `soc_build` | string | Backend that was built and deployed |
 | `host` | string | Target device SSH address |
-
-### Quick-Deploy Modes
-
-Both backends use dlopen for all MI vendor libs at runtime. Star6E runtime
-libs live in `/usr/lib` on the target firmware. Maruko deployments transfer
-the vendored MI SDK libs (from `vendor-libs/maruko/`) via `remote_test.sh`
-or `scripts/maruko_direct_deploy.sh`.
-Use these flags to skip unnecessary work:
-
-| Flag | What it skips | When to use |
-|------|---------------|-------------|
-| `--skip-build` | Build step | Binary already built locally (e.g., after `make build`) |
-| `--skip-deploy` | Binary transfer | Re-running same binary with different args |
-
-Typical fast iteration cycle:
-
-```bash
-# First run: full build + deploy
-make remote-test ARGS='--json-summary --host root@192.168.1.13 -- --sensor-index 0 -f 30'
-
-# After editing source: rebuild locally, deploy the binary
-make build SOC_BUILD=star6e
-make remote-test ARGS='--json-summary --skip-build --host root@192.168.1.13 -- --sensor-index 0 -f 30'
-
-# Same binary, different args: skip everything, just re-run
-make remote-test ARGS='--json-summary --skip-build --skip-deploy --host root@192.168.1.13 -- --sensor-index 0 -f 60'
-```
 
 ### Interpreting dmesg Hits
 
@@ -301,17 +284,13 @@ ssh root@<HOST> "killall waybeam"
 | `/api/v1/set?<field>=<value>` | Live config change (see HTTP_API_CONTRACT.md) |
 | `/metrics/isp` | Compact ISP metrics (Prometheus format) |
 
-### Why this method over remote-test
+### Why this method
 
-- Tests the **production config path** (`/etc/waybeam.json` parsing, not CLI args)
+- Tests the **production config path** (`/etc/waybeam.json` parsing; there are no CLI args)
 - Validates **HTTP API** integration end-to-end
 - Supports **live parameter changes** without restart
 - Log persists in `/tmp/waybeam.log` for post-mortem analysis
 - Binary stays deployed in `/usr/bin/waybeam` for manual re-runs
-
-The `make remote-test` workflow (below) is still useful for automated sensor
-mode sweeps and CI, but JSON config deploy-and-test is the preferred method
-for interactive development and feature validation.
 
 ## Error Recovery Loop
 
@@ -333,7 +312,7 @@ Read the **full** error output. Do not skim. Key patterns:
 | Linker error | `undefined reference to` → missing source file in Makefile `SRC`, or missing `-l` flag. `multiple definition` → duplicate symbol across translation units. |
 | Binary missing | `make verify` says `FAIL ... not found` → the build target did not produce output. Check the compiler invocation succeeded. |
 | Runtime crash | `dmesg` kernel messages, segfault address, signal number. Cross-reference with `documentation/CRASH_LOG.md`. |
-| Timeout | `remote_test.sh` timed out → possible board hang. Check SSH liveness before retrying. |
+| Timeout | The HTTP API did not come up within `--wait-secs`, or a `remote_test.sh` probe timed out → possible board hang. Check SSH liveness before retrying. |
 
 ### 2. Diagnose
 
@@ -370,7 +349,7 @@ Re-verify → Document cycle, but with hardware-specific recovery steps:
 
 | Failure | Recovery |
 |---------|----------|
-| **exit 1** (binary error) | Read error output. Fix code. Rebuild with `make build`. Re-deploy (default, or use `--skip-build` if already rebuilt). Re-run. |
+| **exit 1** (binary error) | Read error output. Fix code. Rebuild with `make build`. Re-deploy and re-run. |
 | **exit 124** (timeout) | Collect dmesg output from the test run. Check if device is still reachable. If yes, reboot with `--reboot-before-run` and re-test. If no, treat as device_unresponsive. |
 | **exit 2** (device unresponsive) | **Do not retry.** Log the incident in CRASH_LOG.md with exact command, circumstances, and dmesg (if available). Inform the user that a power cycle is needed. After power cycle, re-establish connectivity, then re-deploy from scratch (full deploy, not binary-only — `/tmp` is wiped on reboot). |
 | **dmesg panic/fault** | Even if the run "succeeded", a kernel fault means the driver state is corrupted. Reboot before any further testing. Log the fault. |
@@ -415,18 +394,17 @@ Each row is a testable SoC/sensor combination. Fill in the **Host** column
 with the device IP to include it in verification deployments. Leave it blank
 to skip that combination.
 
-| Backend | SoC | Sensor | Sensor Index | Host | ISP Bin | Extra Args |
-|---------|-----|--------|--------------|------|---------|------------|
-| Star6E | ssc30kq | imx415 | 0 | | | |
-| Star6E | ssc30kq | imx335 | 0 | | | |
-| Star6E | ssc338q | imx415 | 0 | | `/etc/sensors/imx415_greg_fpvVII-gpt200.bin` | `--verbose` |
-| Star6E | ssc338q | imx335 | 0 | 192.168.1.13 | `/etc/sensors/imx335_greg_fpvVII-gpt200.bin` | `--verbose` |
-| Maruko | ssc378qe | imx415 | 0 | 192.168.2.12 | `/etc/sensors/imx415.bin` | |
-| Maruko | ssc378qe | imx335 | 0 | | `/etc/sensors/imx335.bin` | |
+| Backend | SoC | Sensor | Sensor Index | Host | ISP Bin |
+|---------|-----|--------|--------------|------|---------|
+| Star6E | ssc30kq | imx415 | 0 | | |
+| Star6E | ssc30kq | imx335 | 0 | | |
+| Star6E | ssc338q | imx415 | 0 | | `/etc/sensors/imx415_greg_fpvVII-gpt200.bin` |
+| Star6E | ssc338q | imx335 | 0 | 192.168.1.13 | `/etc/sensors/imx335_greg_fpvVII-gpt200.bin` |
+| Maruko | ssc378qe | imx415 | 0 | 192.168.2.12 | `/etc/sensors/imx415.bin` |
+| Maruko | ssc378qe | imx335 | 0 | | `/etc/sensors/imx335.bin` |
 
 - Stream destination host for 192.168.1.X network: `192.168.1.2`
 - Stream destination host for 192.168.2.X network: `192.168.2.2`
-- **Extra Args** are passed to the binary in deployment test invocations.
 
 ## Key Documentation
 
@@ -435,25 +413,21 @@ Read these before working on related areas:
 | Area | Document |
 |------|----------|
 | Sensor unlock / high-FPS | `documentation/SENSOR_UNLOCK_IMX415_IMX335.md` |
-| Current priorities | `documentation/CURRENT_STATUS_AND_NEXT_STEPS.md` |
-| Implementation timeline | `documentation/IMPLEMENTATION_PHASES.md` |
+| CV610 backend | `docs/CV610_BACKEND.md` |
+| Known issues / hardware limits | `documentation/KNOWN_ISSUES.md` |
 | Star6E direct deploy helper | `scripts/star6e_direct_deploy.sh` |
 | Maruko direct deploy helper | `scripts/maruko_direct_deploy.sh` |
 | Maruko artifact pull (libs/.ko/.bin) | `scripts/maruko_pull_artifacts.sh` |
 | Star6E CPU profile / `top` artifact | `documentation/STAR6E_CPU_PROFILE.md` |
 | System CPU profiler (all procs) | `scripts/cpu_profile.sh` |
 | Per-thread CPU watcher (one binary) | `scripts/waybeam_thread_watch.sh` |
-| Remote testing | `documentation/REMOTE_TEST_WORKFLOW.md` |
 | HTTP API contract | `documentation/HTTP_API_CONTRACT.md` |
 | Precrop / aspect ratio | `documentation/PRECROP_ASPECT_RATIO.md` |
 | SigmaStar SDK reference | `documentation/PROC_MI_MODULES_REFERENCE.md` |
 | Crash log / incidents | `documentation/CRASH_LOG.md` |
-| Target agent design (future) | `documentation/TARGET_AGENT_ARCHITECTURE.md` |
 | SD card recording | `documentation/SD_CARD_RECORDING.md` |
 | Coding conventions | `documentation/CONVENTIONS.md` |
-| Code structure prestudy | `documentation/CODE_STRUCTURE_PRESTUDY.md` |
-| Refactoring plan | `documentation/REFACTORING_PLAN.md` |
-| Stabilization on-device tests | `documentation/STABILIZATION_TEST_PLAN.md` |
+| RTP sidecar wire protocol | `documentation/RTP_SIDECAR_PROTOCOL.md` |
 
 ## Config / WebUI / API Sync Rules
 
@@ -566,7 +540,7 @@ reference). Key rules summarized here:
 | `make clean` | Clean build outputs |
 | `make verify` | Build both backends + verify binaries (Maruko first, Star6E last) |
 | `make pre-pr` | Full pre-PR checklist |
-| `make remote-test ARGS='...'` | Run bounded remote CLI/test-binary workflow |
+| `make remote-test ARGS='...'` | Run a short-lived probe on a device (not `waybeam`) |
 | `scripts/star6e_direct_deploy.sh cycle` | Preferred Star6E `waybeam` deploy + HTTP smoke test |
 
 ### Output Layout

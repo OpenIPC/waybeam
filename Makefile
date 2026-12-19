@@ -65,6 +65,8 @@ TIMING_PROBE_TARGET := rtp_timing_probe
 TIMING_PROBE_SRC := tools/rtp_timing_probe.c
 UNIX_CONSUMER_TARGET := $(OUT_DIR)/unix_dgram_consumer
 UNIX_CONSUMER_SRC := tools/unix_dgram_consumer.c
+VENC_CTL_TARGET := $(OUT_DIR)/venc_ctl
+VENC_CTL_SRC := tools/venc_ctl.c
 # The live view in a browser: a program beside venc (tools/liveview/).
 LIVEVIEW_TARGET := $(OUT_DIR)/waybeam_liveview
 LIVEVIEW_HOST_TARGET := out/host/waybeam_liveview
@@ -212,7 +214,7 @@ LDFLAGS += $(COMMON_LDFLAGS) $(SOC_LDFLAGS)
         drivers-maruko ksrc-star6e drivers-star6e drivers-cv610 maruko-pull maruko-deploy maruko-full json_cli regscan \
         remote-test verify pre-pr \
         check check-soc-stamp print-config test test-werror test-asan test-tsan test-ci \
-        unix-dgram-consumer liveview liveview-host webui webui-check
+        unix-dgram-consumer venc-ctl liveview liveview-host webui webui-check
 
 help:
 	@echo "Targets:"
@@ -221,6 +223,7 @@ help:
 	@echo "  make build SOC_BUILD=cv610 CV610_CC=... CV610_SDK_INC=... CV610_SDK_LIB=..."
 	@echo "  make lint        Fast warning check (-Wall -Werror, compile only)"
 	@echo "  make unix-dgram-consumer Build the target-local unix:// RTP test consumer"
+	@echo "  make venc-ctl    Build the control socket client (system.ctlSocket)"
 	@echo "  make liveview      Build waybeam_liveview (video in a browser) for SOC_BUILD"
 	@echo "  make liveview-host Build waybeam_liveview for this machine (out/host/)"
 	@echo "  make lint SOC_BUILD=maruko"
@@ -243,7 +246,7 @@ help:
 	@echo "  make maruko-pull HOST=root@<ip>  Pull libs/drivers/isp-bins from a device"
 	@echo "  make maruko-deploy HOST=root@<ip>  Build + deploy venc (binary only) cycle"
 	@echo "  make maruko-full   HOST=root@<ip>  Full bring-up: binary + libs + drivers + ISP bins"
-	@echo "  make remote-test Run bounded remote CLI/test-binary workflow (pass ARGS='...')"
+	@echo "  make remote-test Run a short-lived probe on a device (pass ARGS='...')"
 	@echo "  scripts/star6e_direct_deploy.sh cycle  Preferred Star6E venc deploy+HTTP smoke test"
 	@echo "  scripts/maruko_direct_deploy.sh cycle  Preferred Maruko venc deploy+HTTP smoke test"
 	@echo "  make verify      Build the production SigmaStar backends and run host checks"
@@ -321,6 +324,14 @@ $(UNIX_CONSUMER_TARGET): $(UNIX_CONSUMER_SRC)
 	@mkdir -p $(@D)
 	$(CC) -Os -s -Wall -Wextra -Werror -std=c99 -D_GNU_SOURCE -o $@ $<
 
+# Client for the control socket, and its bench.  Not part of the runtime image.
+venc-ctl: $(TOOLCHAIN_TARGET) | $(OUT_DIR)
+venc-ctl: $(VENC_CTL_TARGET)
+
+$(VENC_CTL_TARGET): $(VENC_CTL_SRC)
+	@mkdir -p $(@D)
+	$(CC) -Os -s -Wall -Wextra -Werror -std=c99 -D_GNU_SOURCE -o $@ $<
+
 # waybeam_liveview: the camera's video in a browser, from the RTP venc sends.
 # Not part of venc and not built by default: `make liveview SOC_BUILD=...` for
 # a camera, `make liveview-host` for a PC or a ground station.
@@ -345,7 +356,7 @@ $(LIVEVIEW_HOST_TARGET): $(LIVEVIEW_DEPS)
 
 # json_cli — vendored from waybeam-hub (tools/json_cli/{json_cli.c,jsmn.h}).
 # Cross-compiled with the SOC's toolchain so the same binary that runs venc
-# can also read/patch /etc/venc.json on the target.
+# can also read/patch /etc/waybeam.json on the target.
 json_cli: $(TOOLCHAIN_TARGET) | $(OUT_DIR)
 json_cli: $(JSON_CLI_TARGET)
 
@@ -702,8 +713,8 @@ remote-test:
 
 # ── Verification targets ──────────────────────────────────────────────
 
-STAR6E_BINS := out/star6e/waybeam out/star6e/unix_dgram_consumer
-MARUKO_BINS := out/maruko/waybeam out/maruko/unix_dgram_consumer
+STAR6E_BINS := out/star6e/waybeam out/star6e/unix_dgram_consumer out/star6e/venc_ctl
+MARUKO_BINS := out/maruko/waybeam out/maruko/unix_dgram_consumer out/maruko/venc_ctl
 
 webui:
 	python3 tools/build_webui.py
@@ -714,7 +725,7 @@ webui-check:
 verify: webui-check
 	@echo "=== Building Maruko backend ==="
 	$(MAKE) build SOC_BUILD=maruko
-	$(MAKE) unix-dgram-consumer SOC_BUILD=maruko
+	$(MAKE) unix-dgram-consumer venc-ctl SOC_BUILD=maruko
 	@echo ""
 	@echo "=== Verifying Maruko binaries ==="
 	@for f in $(MARUKO_BINS); do \
@@ -724,7 +735,7 @@ verify: webui-check
 	@echo ""
 	@echo "=== Building Star6E backend ==="
 	$(MAKE) build SOC_BUILD=star6e
-	$(MAKE) unix-dgram-consumer SOC_BUILD=star6e
+	$(MAKE) unix-dgram-consumer venc-ctl SOC_BUILD=star6e
 	@echo ""
 	@echo "=== Verifying Star6E binaries ==="
 	@for f in $(STAR6E_BINS); do \

@@ -1,6 +1,6 @@
 # History
 
-## [0.96.37] - 2026-12-15
+## [0.97.1] - 2026-12-19
 
 - **Star6E and Maruko: a live frame-rate change keeps the intra-refresh
   sweep's duration.** The stripe is sized in rows per frame for a sweep of
@@ -14,6 +14,126 @@
   position and wraps it when the cycle shrinks. The GOP was already re-derived on a live write.
   CV610 has no live frame-rate path (a change restarts venc). Not yet
   verified on hardware.
+
+## [0.97.0] - 2026-12-19
+
+- **Control socket (all backends):** `system.ctlSocket` names an optional Unix
+  datagram socket that serves the JSON API to programs on the camera, with the
+  same handlers and bodies as HTTP: `17 /api/v1/live/set?video0.bitrate=4000`
+  gets `17 200 {...}`. A writer no longer opens a TCP connection per request,
+  nor waits behind an HTTP client that is slow to send its request. Off by
+  default; HTTP is unchanged. Wire format and rules:
+  `documentation/HTTP_API_CONTRACT.md`, "Control Socket Transport" (contract
+  0.51.0).
+  - Both transports dispatch under one lock, so handlers still never run
+    concurrently, a pipeline pause covers both, and a recording download or a
+    JPEG snapshot in progress delays both.
+  - A bad path, a path in use or one that is not a socket is logged and venc
+    runs without it. At stop, the file is removed only if it is still the one
+    venc made.
+  - The field is in the default configs but has no dashboard control: it is
+    set by whoever installs the client.
+- **`tools/venc_ctl.c`** (`make venc-ctl`): the client, and a bench that times
+  the same requests over the socket and HTTP. Measured on CV610 only, live
+  bitrate writes, p50/p99: 0.4/3.4 ms over the socket and 1.4/5.9 over HTTP with
+  no other load; 0.5/3.5 and 1966/8127 with a client that keeps connecting to
+  port 80 and sends nothing. A running `snapshot.jpg` delays both alike.
+
+## [0.96.38] - 2026-12-19
+
+Docs and bench scripts: what they say about running, configuring and recording
+matches the program again. No code (comments only), config, API or wire change.
+
+- **`AGENTS.md`:** the sensor-mode sweep used `--list-sensor-modes`,
+  `--sensor-mode` and `-f`, which `waybeam` ignores (`src/main.c`). It now goes
+  through `/api/v1/modes` and the direct-deploy helpers' `config-set` and
+  `reload`. `make remote-test` is described as what it still is: a runner for the
+  `tools/snr_*.c` probes.
+- **`scripts/remote_test.sh`:** runs `waybeam` by default, not `venc`, a name no
+  build has produced since the rename; no longer adds `--isp-bin`, which nothing
+  reads.
+- **Scripts stop `waybeam` as `init.d/S95waybeam` does**, with its respawn and
+  watchdog helpers, by SIGTERM, and wait up to 30 s (`remote_test.sh`,
+  `api_test_suite.sh`, `verify_record_status_and_ae_precrop.sh`,
+  `maruko_sensor_init_diff.sh`). The first three sent `kill -9` to `venc`,
+  which matched nothing; the same signal to the real process leaves the MI/ISP
+  driver state held until a reboot. If it does not stop, they
+  fail (the sensor comparison warns).
+- **`/etc/venc.json` is `/etc/waybeam.json`** in the docs, scripts and comments
+  that still had the old path, with the binary, log and init script names beside
+  it. `verify_record_status_and_ae_precrop.sh` expects 200, not 501, from
+  `/api/v1/record/start` and `/stop` on Maruko.
+  It touches the camera only once the local binary is there, will not overwrite
+  a config backup left by an interrupted run, and fails if the config was not
+  restored.
+- **Removed:** `scripts/fps_sweep_test.sh`, which drove `waybeam` through the
+  ignored arguments and stopped at "No sensor modes discovered", and
+  `scripts/test_pidfile_lock.sh`, whose pidfile lock is gone (`src/main.c` finds
+  a second instance through `/proc`).
+- **`SD_CARD_RECORDING.md`:** recording works on all three backends, audio is
+  Opus or SMPTE 302M PCM, mirror mode writes through a queue and drops recording
+  frames rather than stalling the stream, and the status reply has
+  `elapsed_ms`, `droppedFrames` and `writerPeakDepth`.
+- **`AUDIO_UDP_OUTPUT_FEASIBILITY.md`:** defaults are Opus at 48 kHz on port
+  5601, Opus is PT 98, PCM is network byte order on PT 110, G.711 at 48 kHz is
+  384 kbps, Maruko and CV610 are supported, and the removed compact mode is gone.
+
+## [0.96.37] - 2026-12-19
+
+Documentation only: stale plans, worklogs and investigations are removed.
+Agents read `documentation/` and acted on facts that were no longer true.
+No code, config, API or wire change.
+
+- **Removed (38 files):** 37 from `documentation/` plus the root `GOAL.md`.
+  Plans and roadmaps whose work shipped or was dropped
+  (`ADAPTIVE_FRAME_GATE_PLAN`, `CONFIG_HTTP_API_ROADMAP`,
+  `CV610_RESILIENCE_SLICES_PLAN`, `DUAL_BACKEND_SPLIT_PLAN`,
+  `FRAMING_MODULE_REGISTRY_SPEC`, `FULL_TEARDOWN_REINIT_PLAN`,
+  `MARUKO_PARITY_PLAN`, `MARUKO_PIPELINE_HARDENING`, `REFACTORING_PLAN`,
+  `STAR6E_IMX335_LOWLAT_60FPS_MODE_PLAN`, `TARGET_AGENT_ARCHITECTURE`,
+  `VENC_MODULARIZATION_FEASIBILITY`); docs for features already removed
+  (`EIS_INTEGRATION_PLAN`, `GYROGLIDE_LITE_DESIGN`, `OPTFLOW_FUSION_ROADMAP`,
+  `Sigmastar_EIS_Research`, the custom-AE notes `AE_PORTING_MINIMAL_DELTA_FROM_99301FE`,
+  `MAJESTIC_CUS3A_REVERSE_NOTES`, `MARUKO_AE_IMPROVEMENT_BRAINSTORM`,
+  `MARUKO_CPU_PROFILE`, `MARUKO_CUS3A_INJECT_MIGRATION`); closed
+  investigations and worklogs (`AWB_INVESTIGATION`, `LOW_DELAY_PIPELINE`,
+  `REALTIME_PIPELINE_INVESTIGATION`, `MARUKO_FIRSTBOOT_DARK_IMAGE_TEST`,
+  `MARUKO_IMX335_FRAMEBASE_49FPS`, `MARUKO_IMX335_HIGHFPS_WORKLOG`,
+  `STABILIZATION_TEST_PLAN`, `REVIEW_FIX_VERIFICATION`,
+  `UNIX_SOCKET_HANDOVER`, `VIF_VPE_SYNC_ERROR_POSTMORTEM`,
+  `TIMING_INVESTIGATION`); and status snapshots
+  (`CURRENT_STATUS_AND_NEXT_STEPS`, `IMPLEMENTATION_PHASES`,
+  `CODE_STRUCTURE_PRESTUDY`, `JSON_CONFIG_ROLLBACK_NOTES`,
+  `REMOTE_TEST_WORKFLOW`). Git keeps them.
+- **Moved, each checked against the code first:** the still-true facts from
+  12 of them now live in a kept doc, each with a "from the former ..." note:
+  the CV610 slice geometry and confirmed device matrix (the release gate) in
+  `docs/CV610_BACKEND.md`; Star6E latency limits (VENC input is FRAME_BASE
+  only, 5.9 ms baseline) and stabilization limits in `KNOWN_ISSUES.md`;
+  Maruko paced-3A dead ends in `AE_AWB_CPU_TUNING.md`; the IMX335 FRAME_BASE
+  and "not an ISP wall" findings in `MARUKO_IMX335_MODES.md`; Star6E
+  VSYNC-quantized delivery in `STAR6E_IMX335_MODES.md`; the i6e VPE struct
+  rule in `MI_STRUCT_SIZES.md`; how to log a crash and the three-strike rule
+  in `CRASH_LOG.md`.
+- **Corrected where the move showed a kept doc wrong:**
+  `AE_AWB_CPU_TUNING.md` described the Star6E handoff as `(1,1,1)` ->
+  `(0,0,0)` with ISP-internal AWB, and Maruko CUS3A as `(1,1,1)` permanently.
+  The code hands off to `{0, awb_userspace, 0}` (AWB is the userspace loop in
+  `auto`) and Maruko runs `(1,1,0)` with a paced `RunOnce`.
+  `AWB_INVESTIGATION`'s "AWB is running" was wrong (0.56.0), so nothing
+  moved from it. `docs/CV610_BACKEND.md`: GDR is column refresh since 0.68.0,
+  and the loss-recovery result was the recovery IDR removed in 0.69.0.
+- **Index and pointers:** `documentation/README.md` now lists every kept doc
+  by area; the `AGENTS.md` doc table drops eight dead rows and gains
+  `docs/CV610_BACKEND.md`, `KNOWN_ISSUES.md` and `RTP_SIDECAR_PROTOCOL.md`.
+  Pointers fixed in `MAJESTIC_MI_IOCTL_MAP.md`,
+  `SSC338Q_CV610_ENCODER_CAPABILITIES.md`, `libs/star6e/README.md`,
+  `tools/regscan/NOTICE`, a `scripts/api_test_suite.sh` failure message and
+  two comments (`include/frame_gate.h`, `src/maruko_pipeline.c`, which named
+  a doc that never existed).
+- **Added, in review:** `documentation/CTL_SOCKET_SPEC.md`, the spec for an
+  optional Unix datagram control socket (`system.ctlSocket`). Not
+  implemented; the file goes when the feature merges.
 
 ## [0.96.36] - 2026-12-14
 

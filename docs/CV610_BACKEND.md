@@ -22,7 +22,7 @@ large control surface.
   then ignores it, so the field is not advertised for this backend and
   `normal_p.ip_qp_delta` is left at 0. The I-frame lever here is
   `video0.intraRefreshQp`.
-- Shared resilience presets drive row GDR and reference cadence with strict
+- Shared resilience presets drive column GDR (since 0.68.0) and reference cadence with strict
   vendor readback; frame-SHM carries GDR/ENHANCE metadata and copied droppable
   NALs are marked TRAIL_N.
 - `video0.sliceCount` enables whole-access-unit H.265 slicing. CV610 uses
@@ -90,14 +90,45 @@ are still unexposed.) SSC338Q currently has the broader device-proven Waybeam in
 The evidence levels, live-device readback, exact comparison and deliberately
 deferred controls are documented in
 `documentation/SSC338Q_CV610_ENCODER_CAPABILITIES.md`. The resilience and
-whole-access-unit slice port is tracked in
-`documentation/CV610_RESILIENCE_SLICES_PLAN.md`.
+whole-access-unit slice port is described below, under "Resilience and
+slices".
 
 The port is confirmed on device at 1080p30/60/100. Requests for 1, 3, 4, 6, 9,
 12 and 17 slices delivered the requested VCL NAL census, reference cadences and
 TRAIL_N counts matched, and an IDR-started 1080p60 capture decoded cleanly
 under FFmpeg `-xerror`. Native SVC, extra RC/GOP modes and encoder-side loss
 policies remain deliberately deferred.
+
+### Resilience and slices
+
+A CV610 slice unit is one 32-pixel LCU row; Star6E's is a 64-pixel CTU. A
+1080p picture is 34 rows, so a request for 12 slices gives a split size of 3
+rows and 12 slices, and a request for 17 gives a split size of 2 and 17 slices
+(`cv610_encoder_config_derive()`). The shared contract is the requested count;
+each backend logs the geometry it delivered. With `video0.lowLatency` off (the
+default) `slice_output_en` stays off and every slice of a frame is delivered
+in one whole access unit, one frame-ring slot per frame.
+
+The focused device matrix, run on the IMX662 bench on 2026-08-22 (0.65.x),
+is the release gate for this backend:
+
+| Test | Result |
+|---|---|
+| Resilience presets | `off`, `sprint`, `racing`, `endurance`, `patrol`, `quality`, `rescue`, `fpv`, `rally`, `range`, `ltr` and `ltr:4` applied and read back |
+| Sensor rates | GDR + 12 slices passed at 1080p30, 1080p60 and 1080p100 |
+| Slice requests | 1, 3, 4, 6, 9, 12 and 17 delivered exactly the requested VCL NAL count |
+| Slice geometry | request 12 -> split size 3, 12 slices; request 17 -> split size 2, 17 slices |
+| Ref cadence | `rally` 1/1, `range`/`fpv` 1/4, `ltr` 1/1 and `ltr:4` 1/4 matched the requested cadence and prediction mode |
+| TRAIL_N rewrite | with 12 slices, 31 non-reference frames gave 372 rewritten NALs for `rally`; the 1/4 presets gave 144 for 12 non-reference frames |
+| Frame-SHM metadata | 60 fps run: 454 frames, 450 GDR, 227 ENHANCE, no metadata, start-code or PTS errors |
+| Decoder | an IDR-started 1080p60 capture decoded 380/380 frames under FFmpeg `-xerror`, no warnings or errors |
+
+Every applied setting was read back from the vendor getter. Two things
+changed after the run: GDR refreshes by column, not row, since 0.68.0, so the
+recovery frame keeps the row split; and the ring-full recovery IDR that the
+run also passed was removed in 0.69.0 (venc no longer requests an IDR on its
+own egress).
+(from the former CV610_RESILIENCE_SLICES_PLAN.md; HISTORY 0.68.0, 0.69.0)
 
 ## Build
 
@@ -417,8 +448,8 @@ mutation. This keeps the shared dashboard honest while the CV610 control
 surface grows feature by feature.
 
 Pull-request verification cross-builds this backend. Release promotion remains
-gated on the CV610 build plus the focused device matrix documented in
-`documentation/CV610_RESILIENCE_SLICES_PLAN.md`.
+gated on the CV610 build plus the focused device matrix in "Resilience and
+slices" above.
 
 ## Hardware verification
 
@@ -443,8 +474,9 @@ content is explicitly not operator-verified.
 On 2026-08-22 the resilience/slice branch was also confirmed through
 frame-SHM at 1080p30/60/100. Slice requests 1, 3, 4, 6, 9, 12 and 17 produced
 the requested VCL census; a 380-frame IDR-started 1080p60 capture decoded
-cleanly with FFmpeg `-xerror`; and GDR/ENHANCE metadata, TRAIL_N rewriting and
-one-second loss recovery passed. Only a longer-duration soak remains pending.
+cleanly with FFmpeg `-xerror`; and GDR/ENHANCE metadata and TRAIL_N rewriting
+passed. (The one-second loss recovery also passed then; it was the recovery
+IDR, removed in 0.69.0.) Only a longer-duration soak remains pending.
 
 On 2026-11-21 the `imx335_2l` row was run on a Hi3516CV613 + IMX335 module
 whose board routes PHY lanes 0 and 2, on a stock OpenIPC image's modules (no

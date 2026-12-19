@@ -229,8 +229,8 @@ static int maruko_config_dev_ring_pool(i6c_sys_mod module, MI_U32 device,
 
 /* Paced native 3A (the only AE mode on Maruko, HISTORY 0.22.0).
  *
- * Mechanism — every step device-verified on I6C (see
- * documentation/MARUKO_CUS3A_INJECT_HANDOFF.md for the full investigation):
+ * Mechanism — every step device-verified on I6C (the dead ends are in
+ * documentation/AE_AWB_CPU_TUNING.md, Maruko section):
  *   1. Pipeline init runs the stock userspace-3A stack
  *      (MI_ISP_EnableUserspace3A = CUS3A framework + native vendor algos +
  *      the ISP-API agent).  The agent is the algo's CONFIG FEED — IQ bin
@@ -2613,7 +2613,7 @@ static int bind_maruko_pipeline(MarukoBackendContext *ctx)
 	 * bound to SCL chn 0 port 1 in FRAMEBASE mode (see src/maruko_jpeg.c).
 	 * If SCL port-1 setup failed earlier (warning logged), backend_init
 	 * detects no source registered and returns -ENODEV → snapshot endpoint
-	 * cleanly serves 503.  Config from venc.json snapshot.* section;
+	 * cleanly serves 503.  Config from waybeam.json snapshot.* section;
 	 * width=0/height=0 inherits main stream dims; quality/channel/enabled
 	 * round-trip through /api/v1/get|set. */
 	if (g_mi_scl_port1_enabled)

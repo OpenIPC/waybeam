@@ -1,6 +1,7 @@
 {
   "system": {
     "webPort": 80,
+    "ctlSocket": "",
     "verbose": false
   },
   "video0": {

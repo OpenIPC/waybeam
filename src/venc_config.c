@@ -281,6 +281,8 @@ static void load_system(const cJSON *root, VencConfigSystem *s)
 	const cJSON *obj = cJSON_GetObjectItemCaseSensitive(root, "system");
 	if (!obj) return;
 	s->web_port = (uint16_t)json_get_int(obj, "webPort", s->web_port);
+	safe_strcpy(s->ctl_socket, sizeof(s->ctl_socket),
+		json_get_string(obj, "ctlSocket", s->ctl_socket));
 	s->overclock_level = json_get_int(obj, "overclockLevel", s->overclock_level);
 	if (s->overclock_level < 0) s->overclock_level = 0;
 	if (s->overclock_level > 2) s->overclock_level = 2;
@@ -1050,7 +1052,7 @@ int venc_config_parse_output_uri(const char *uri, VencOutputUri *out)
 
 /* ── Hand-rolled pretty printer (used by venc_config_save) ──────────────
  *
- * Produces a deterministic, unified layout for /etc/venc.json so WebUI
+ * Produces a deterministic, unified layout for /etc/waybeam.json so WebUI
  * saves diff cleanly against the canonical default and stay byte-stable
  * across writes.  cJSON_Print's tab-indented one-key-per-line output is
  * not used for disk writes; cJSON is still used for parsing and for
@@ -1279,6 +1281,7 @@ static void render_system(PrettyBuf *p, const VencConfig *cfg, int is_last)
 {
 	pp_section_open(p, 1, "system");
 	pp_field_uint(p,   2, "webPort",         cfg->system.web_port,         0);
+	pp_field_string(p, 2, "ctlSocket",       cfg->system.ctl_socket,       0);
 	pp_field_int(p,    2, "overclockLevel",  cfg->system.overclock_level,  0);
 	pp_field_bool(p,   2, "verbose",         cfg->system.verbose,          1);
 	pp_section_close(p, 1, is_last);
@@ -1502,6 +1505,7 @@ static cJSON *config_to_cjson(const VencConfig *cfg)
 	cJSON *sys = cJSON_AddObjectToObject(root, "system");
 	if (sys) {
 		cJSON_AddNumberToObject(sys, "webPort", cfg->system.web_port);
+		cJSON_AddStringToObject(sys, "ctlSocket", cfg->system.ctl_socket);
 		cJSON_AddNumberToObject(sys, "overclockLevel", cfg->system.overclock_level);
 		cJSON_AddBoolToObject(sys, "verbose", cfg->system.verbose);
 	}

@@ -297,6 +297,12 @@ wait_http() {
 	return 1
 }
 
+# As init.d/S95waybeam stops it: the respawn and watchdog helpers too, or a
+# restart in flight brings up a second encoder.  SIGTERM and wait, never
+# SIGKILL, which leaves the MI/ISP driver state held until a reboot.  Fails if
+# any of them is still there.
+REMOTE_STOP='rm -f /var/run/waybeam.pid; killall waybeam waybeam-resp waybeam-wd 2>/dev/null; n=0; while pidof waybeam waybeam-resp waybeam-wd >/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam waybeam-resp waybeam-wd >/dev/null'
+
 transport_restore_baseline() {
 	local resp
 
@@ -304,11 +310,12 @@ transport_restore_baseline() {
 		return 0
 	fi
 
-	remote_ssh "json_cli -s .audio.enabled ${TRANSPORT_ORIG_AUDIO_ENABLED} -i /etc/venc.json" >/dev/null
-	remote_ssh "json_cli -s .outgoing.audioPort ${TRANSPORT_ORIG_AUDIO_PORT} -i /etc/venc.json" >/dev/null
-	remote_ssh "json_cli -s .system.verbose ${TRANSPORT_ORIG_VERBOSE} -i /etc/venc.json" >/dev/null
-	remote_ssh "json_cli -s .outgoing.server '\"${TRANSPORT_ORIG_SERVER}\"' -i /etc/venc.json" >/dev/null
-	remote_ssh "killall -9 venc >/dev/null 2>&1 || true; sleep 5; nohup /usr/bin/venc >/tmp/venc.log 2>&1 </dev/null &" >/dev/null
+	remote_ssh "json_cli -s .audio.enabled ${TRANSPORT_ORIG_AUDIO_ENABLED} -i /etc/waybeam.json" >/dev/null
+	remote_ssh "json_cli -s .outgoing.audioPort ${TRANSPORT_ORIG_AUDIO_PORT} -i /etc/waybeam.json" >/dev/null
+	remote_ssh "json_cli -s .system.verbose ${TRANSPORT_ORIG_VERBOSE} -i /etc/waybeam.json" >/dev/null
+	remote_ssh "json_cli -s .outgoing.server '\"${TRANSPORT_ORIG_SERVER}\"' -i /etc/waybeam.json" >/dev/null
+	remote_ssh "${REMOTE_STOP}" || return 1
+	remote_ssh "nohup /usr/bin/waybeam >/tmp/waybeam.log 2>&1 </dev/null &" >/dev/null
 	if ! wait_http 30; then
 		return 1
 	fi
@@ -345,10 +352,10 @@ prepare_transport_checks() {
 		return 1
 	fi
 
-	TRANSPORT_ORIG_AUDIO_ENABLED="$(remote_ssh "json_cli -g .audio.enabled --raw -i /etc/venc.json")"
-	TRANSPORT_ORIG_SERVER="$(remote_ssh "json_cli -g .outgoing.server --raw -i /etc/venc.json")"
-	TRANSPORT_ORIG_AUDIO_PORT="$(remote_ssh "json_cli -g .outgoing.audioPort --raw -i /etc/venc.json")"
-	TRANSPORT_ORIG_VERBOSE="$(remote_ssh "json_cli -g .system.verbose --raw -i /etc/venc.json")"
+	TRANSPORT_ORIG_AUDIO_ENABLED="$(remote_ssh "json_cli -g .audio.enabled --raw -i /etc/waybeam.json")"
+	TRANSPORT_ORIG_SERVER="$(remote_ssh "json_cli -g .outgoing.server --raw -i /etc/waybeam.json")"
+	TRANSPORT_ORIG_AUDIO_PORT="$(remote_ssh "json_cli -g .outgoing.audioPort --raw -i /etc/waybeam.json")"
+	TRANSPORT_ORIG_VERBOSE="$(remote_ssh "json_cli -g .system.verbose --raw -i /etc/waybeam.json")"
 	TRANSPORT_RESTORE_NEEDED=1
 	return 0
 }
@@ -397,25 +404,24 @@ run_transport_checks() {
 
 	unix_name="api_suite_unix_audio_$$"
 	out="$(remote_ssh "
-		{ json_cli -s .audio.enabled true -i /etc/venc.json >/dev/null &&
-		  json_cli -s .outgoing.server '\"unix://${unix_name}\"' -i /etc/venc.json >/dev/null &&
-		  json_cli -s .outgoing.audioPort 5601 -i /etc/venc.json >/dev/null; } || true;
-		killall -9 venc >/dev/null 2>&1 || true;
-		sleep 5;
+		{ json_cli -s .audio.enabled true -i /etc/waybeam.json >/dev/null &&
+		  json_cli -s .outgoing.server '\"unix://${unix_name}\"' -i /etc/waybeam.json >/dev/null &&
+		  json_cli -s .outgoing.audioPort 5601 -i /etc/waybeam.json >/dev/null; } || true;
+		{ ${REMOTE_STOP}; } || exit 11;
 		rm -f /tmp/api_suite_unix_audio_video.bin /tmp/api_suite_unix_audio_udp.bin;
 		(timeout 30 socat -u ABSTRACT-RECV:${unix_name} - 2>/dev/null | dd bs=4096 count=256 of=/tmp/api_suite_unix_audio_video.bin 2>/dev/null) &
 		video_listener=\$!;
 		(timeout 30 socat -u UDP-RECV:5601,reuseaddr - 2>/dev/null | dd bs=4096 count=64 of=/tmp/api_suite_unix_audio_udp.bin 2>/dev/null) &
 		audio_listener=\$!;
 		sleep 1;
-		nohup /usr/bin/venc >/tmp/venc.log 2>&1 </dev/null &
+		nohup /usr/bin/waybeam >/tmp/waybeam.log 2>&1 </dev/null &
 		sleep 25;
 		kill \$video_listener \$audio_listener 2>/dev/null || true;
 		wait \$video_listener 2>/dev/null || true;
 		wait \$audio_listener 2>/dev/null || true;
 		video_bytes=\$(wc -c </tmp/api_suite_unix_audio_video.bin 2>/dev/null || echo 0);
 		audio_bytes=\$(wc -c </tmp/api_suite_unix_audio_udp.bin 2>/dev/null || echo 0);
-		rm -f /tmp/api_suite_unix_audio_video.bin /tmp/api_suite_unix_audio_udp.bin /tmp/venc.log;
+		rm -f /tmp/api_suite_unix_audio_video.bin /tmp/api_suite_unix_audio_udp.bin /tmp/waybeam.log;
 		printf '%s %s\n' \"\$video_bytes\" \"\$audio_bytes\"
 	")" || out=""
 	audio_video_bytes="$(echo "${out}" | awk '{print $1}')"
@@ -433,7 +439,7 @@ run_transport_checks() {
 	if transport_restore_baseline; then
 		pass "TRANSPORT restore baseline"
 	else
-		fail "TRANSPORT restore baseline" "failed to restore /etc/venc.json runtime"
+		fail "TRANSPORT restore baseline" "failed to restore /etc/waybeam.json runtime"
 	fi
 }
 
@@ -486,7 +492,7 @@ if [[ "${BACKEND_NAME}" == "cv610" ]] && ok_field "${resp}"; then
 			pass "capabilities: ${gate_key} supported on cv610"
 		else
 			fail "capabilities: ${gate_key} supported on cv610" \
-				"supported=${gate_sup}; see documentation/REVIEW_FIX_VERIFICATION.md"
+				"supported=${gate_sup}; cv610 reads both keys (src/venc_api.c CV610 list)"
 		fi
 	done
 fi
