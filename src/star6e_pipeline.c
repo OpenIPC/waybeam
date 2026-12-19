@@ -2093,6 +2093,9 @@ int star6e_pipeline_load_isp_bin_live(const char *configured_path,
 	 * On a live reload we accept the extra logging — passing NULL keeps
 	 * the wrapper free of cross-module quiet-state plumbing. */
 	ret = star6e_pipeline_load_isp_bin(resolved, NULL);
+	/* The load puts AE and AWB in CUS3A, also when it fails, and nothing
+	 * runs AE there: have the next tick hand them back. */
+	star6e_pipeline_cus3a_reset();
 	if (ret != 0)
 		return ret;
 
@@ -2126,7 +2129,9 @@ int star6e_pipeline_load_isp_bin_live(const char *configured_path,
 				(uint8_t)(vcfg->image.flip   ? 1 : 0));
 	}
 
-	return 0;
+	/* The limit enforcer writes only on a change: have it put the user's
+	 * limits back over the new bin's. */
+	return star6e_cus3a_restart();
 }
 
 /* Phase 3: assign port structs, issue all MI_SYS bind calls, init output,

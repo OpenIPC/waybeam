@@ -577,6 +577,20 @@ void star6e_cus3a_stop(void)
 	star6e_cus3a_join();
 }
 
+int star6e_cus3a_restart(void)
+{
+	Star6eCus3aConfig cfg = g_cus3a.cfg;
+
+	if (!g_cus3a.running)
+		return 0;
+	cfg.shutter_max_us = g_cus3a.shutter_max_us;
+	cfg.gain_max = g_cus3a.gain_max;
+	cfg.shutter_min_us = g_cus3a.shutter_min_us;
+	cfg.gain_min = g_cus3a.gain_min;
+	star6e_cus3a_stop();
+	return star6e_cus3a_start(&cfg);
+}
+
 void star6e_cus3a_request_stop(void)
 {
 	if (!g_cus3a.running)

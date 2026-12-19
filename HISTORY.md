@@ -1,5 +1,19 @@
 # History
 
+## [0.97.6] - 2026-12-19
+
+- **Star6E: exposure no longer freezes after a live `isp.sensorBin` change.** The
+  load left auto exposure assigned to CUS3A, where nothing drives it, so the
+  picture kept the exposure it had. AE and white balance are now handed back as
+  after a start.
+- The same change also dropped `isp.awbMode: ct_manual` (back to auto) and the
+  exposure limits (`shutterMaxUs`, `shutterMinUs`, `gainMax`, `gainMin`) until
+  they were written again. All are applied again after the load.
+- **Measured on Star6E** (SSC338Q, IMX335, two files for the same sensor). After
+  the change, lowering `shutterMaxUs` from 4000 to 1000: the shutter stayed at
+  3997 us in 0.97.5 and goes to 998 us now. `ct_manual` 2800 K gives the same
+  gains as a rebuild with the new file, 1148/5100.
+
 ## [0.97.5] - 2026-12-19
 
 - **Star6E: a saved `isp.awbMode: ct_manual` is applied at startup.** Until now
