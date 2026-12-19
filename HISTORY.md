@@ -24,6 +24,9 @@ matches the program again. No code (comments only), config, API or wire change.
   that still had the old path, with the binary, log and init script names beside
   it. `verify_record_status_and_ae_precrop.sh` expects 200, not 501, from
   `/api/v1/record/start` and `/stop` on Maruko.
+  It touches the camera only once the local binary is there, will not overwrite
+  a config backup left by an interrupted run, and fails if the config was not
+  restored.
 - **Removed:** `scripts/fps_sweep_test.sh`, which drove `waybeam` through the
   ignored arguments and stopped at "No sensor modes discovered", and
   `scripts/test_pidfile_lock.sh`, whose pidfile lock is gone (`src/main.c` finds

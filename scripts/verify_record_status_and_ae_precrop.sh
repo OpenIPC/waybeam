@@ -44,11 +44,13 @@ cleanup() {
 		log "ERROR: waybeam did not stop on ${HOST}; it still runs the test config"
 		rc=1
 	fi
-	rsh "[ -f ${BAK} ] && cp ${BAK} ${CFG} && rm -f ${BAK}; \
-	     rm -f /tmp/rec_*.ts; true" || true
+	if ! rsh "[ ! -f ${BAK} ] || { cp ${BAK} ${CFG} && rm -f ${BAK}; }"; then
+		log "ERROR: ${CFG} on ${HOST} not restored; the original is ${BAK}"
+		rc=1
+	fi
+	rsh "rm -f /tmp/rec_*.ts" || true
 	exit "${rc}"
 }
-trap cleanup EXIT
 
 check() {
 	local name="$1" expected="$2" actual="$3"
@@ -60,13 +62,16 @@ check() {
 }
 
 [[ -x "${LOCAL_BIN}" ]] || { log "missing ${LOCAL_BIN} — run: make build SOC_BUILD=maruko"; exit 1; }
+# A backup left by an interrupted run is the only copy of the real config.
+rsh "[ ! -e ${BAK} ]" || { log "${HOST} unreachable, or ${BAK} exists: restore it to ${CFG} first"; exit 1; }
+trap cleanup EXIT
 
 log "deploying ${LOCAL_BIN} to ${HOST}"
 rsh "${REMOTE_STOP}" || { log "waybeam did not stop on ${HOST}"; exit 1; }
 scp -O -q "${SSH_OPTS[@]}" "${LOCAL_BIN}" "${HOST}:/usr/bin/waybeam"
 
 log "patching ${CFG} (record on, bitrate 4 Mbps, rotation maxMB=10)"
-rsh "cp ${CFG} ${BAK}"
+rsh "cp ${CFG} ${BAK}.new && mv ${BAK}.new ${BAK}"
 rsh "json_cli -s .record.enabled true       -i ${CFG}; \
      json_cli -s .record.mode    '\"mirror\"' -i ${CFG}; \
      json_cli -s .record.format  '\"ts\"'     -i ${CFG}; \

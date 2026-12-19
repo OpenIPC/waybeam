@@ -1935,10 +1935,10 @@ In addition to the `/api/v1/restart` endpoint, the pipeline can be reinited by s
 
 ```bash
 # From the device shell
-killall -HUP venc
+killall -HUP waybeam
 
 # Remotely via SSH
-ssh root@<device-ip> "killall -HUP venc"
+ssh root@<device-ip> "killall -HUP waybeam"
 ```
 
 Behavior:
