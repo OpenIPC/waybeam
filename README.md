@@ -245,7 +245,9 @@ omitted fields keep their compiled-in defaults.
 
 ```json
 {
-  "system":   { "webPort": 80, "overclockLevel": 1, "verbose": false },
+  "system":   {
+    "webPort": 80, "ctlSocket": "", "overclockLevel": 1, "verbose": false
+  },
   "sensor":   { "index": -1, "mode": -1 },
   "isp":      {
     "sensorBin": "",
@@ -294,7 +296,8 @@ omitted fields keep their compiled-in defaults.
 
 ### Section reference
 
-- **`system`** — HTTP API port, CPU overclock level, verbose logging
+- **`system`** — HTTP API port, control socket path (`ctlSocket`, "" = off;
+  the JSON API for programs on the camera), CPU overclock level, verbose logging
   toggle.
 - **`sensor`** — pad/mode selection (-1 = auto).
 - **`isp`** — ISP tuning bin path, AE limits-thread rate, gain
@@ -378,7 +381,7 @@ curl http://<device-ip>:<port>/api/v1/version
 ```
 
 ```json
-{"ok":true,"data":{"app_version":"0.96.38","backend":"star6e","contract_version":"0.50.0","config_schema_version":"1.0.0"}}
+{"ok":true,"data":{"app_version":"0.97.0","backend":"star6e","contract_version":"0.51.0","config_schema_version":"1.0.0"}}
 ```
 
 #### GET /api/v1/config
@@ -605,6 +608,7 @@ the video stream. Fields marked **restart** trigger a pipeline reinit.
 | Field | Type | Mutability | Description |
 |-------|------|------------|-------------|
 | `system.web_port` | uint16 | restart | HTTP API port |
+| `system.ctl_socket` | string | restart | Unix datagram socket serving the JSON API to local programs ("" = off; see `documentation/HTTP_API_CONTRACT.md`, "Control Socket Transport") |
 | `system.overclock_level` | int | restart | CPU overclock level |
 | `system.verbose` | bool | live | Enable verbose logging |
 

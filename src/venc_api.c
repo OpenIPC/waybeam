@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 /* Guard the live max_payload_size ceiling against future tightenings:
@@ -563,6 +564,7 @@ static const FieldUi ui_outgoing_fec_percent = {
 
 static const FieldDesc g_fields[] = {
 	FIELD(system, web_port,        FT_UINT16, MUT_RESTART),
+	FIELD(system, ctl_socket,      FT_STRING, MUT_RESTART),
 	FIELD(system, overclock_level, FT_INT,    MUT_RESTART),
 	FIELD(system, verbose,         FT_BOOL,   MUT_LIVE),
 
@@ -727,6 +729,7 @@ typedef struct {
 
 static const FieldAlias g_field_aliases[] = {
 	{ "system.webPort", "system.web_port" },
+	{ "system.ctlSocket", "system.ctl_socket" },
 	{ "system.overclockLevel", "system.overclock_level" },
 	{ "isp.sensorBin", "isp.sensor_bin" },
 	{ "isp.gainMax", "isp.gain_max" },
@@ -867,7 +870,7 @@ int venc_api_field_supported_for_backend(const char *backend_name,
 	 * accept a value the encoder never reads. */
 	if (backend_name && strcmp(backend_name, "cv610") == 0) {
 		static const char *const supported[] = {
-			"system.web_port", "system.verbose",
+			"system.web_port", "system.ctl_socket", "system.verbose",
 			"sensor.index", "sensor.mode",
 			"isp.keep_aspect",
 			/* The two portable AE ceilings, mapped onto the exposure
@@ -1238,6 +1241,14 @@ static const char *validate_field_cfg(const VencConfig *cfg, const char *key)
 	if (!cfg || !key)
 		return "invalid config state";
 
+	if (strcmp(key, "system.ctl_socket") == 0) {
+		const char *path = cfg->system.ctl_socket;
+
+		if (path[0] && (path[0] != '/' || strlen(path) >=
+		    sizeof(((struct sockaddr_un *)0)->sun_path)))
+			return "system.ctl_socket must be empty or an absolute "
+				"path of at most 107 bytes";
+	}
 	if (strcmp(key, "isp.awb_mode") == 0) {
 		if (strcmp(cfg->isp.awb_mode, "auto") != 0 &&
 		    strcmp(cfg->isp.awb_mode, "ct_manual") != 0)

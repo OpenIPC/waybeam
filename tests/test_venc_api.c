@@ -8,10 +8,14 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "venc_config.h"
@@ -206,19 +210,13 @@ static int read_http_response(int fd, int *http_status, char *response_buf,
 	return 0;
 }
 
-static int apply_query_http_path(VencConfig *cfg, const char *backend_name,
-	const VencApplyCallbacks *cb, const char *path, const char *query,
-	int *http_status, char *response_buf, size_t response_buf_size)
+static int http_get(const char *path, const char *query, int *http_status,
+	char *response_buf, size_t response_buf_size)
 {
 	char request[1024];
 	int fd;
 	size_t sent = 0;
 	size_t req_len;
-
-	if (venc_api_register(cfg, backend_name, cb) != 0)
-		return -1;
-	if (ensure_api_test_server() != 0)
-		return -1;
 
 	fd = connect_api_test_socket();
 	if (fd < 0)
@@ -254,6 +252,18 @@ static int apply_query_http_path(VencConfig *cfg, const char *backend_name,
 
 	close(fd);
 	return 0;
+}
+
+static int apply_query_http_path(VencConfig *cfg, const char *backend_name,
+	const VencApplyCallbacks *cb, const char *path, const char *query,
+	int *http_status, char *response_buf, size_t response_buf_size)
+{
+	if (venc_api_register(cfg, backend_name, cb) != 0)
+		return -1;
+	if (ensure_api_test_server() != 0)
+		return -1;
+	return http_get(path, query, http_status, response_buf,
+		response_buf_size);
 }
 
 static int apply_set_query_http(VencConfig *cfg, const char *backend_name,
@@ -3100,6 +3110,437 @@ static int test_dual_awake_contract(void)
 	return failures;
 }
 
+/* ── Control socket (system.ctlSocket) ───────────────────────────────── */
+
+static char g_ctl_dir[] = "/tmp/venc_ctl_XXXXXX";
+static char g_ctl_path[64];
+static char g_ctl_reply[65536 + 1];
+
+/* A client socket connected to the control socket; autobound unless the test
+ * wants one venc cannot answer. */
+static int ctl_client(int bound)
+{
+	struct sockaddr_un addr;
+	struct timeval tv = { .tv_sec = 5 };
+	int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+
+	if (fd < 0)
+		return -1;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (bound && bind(fd, (struct sockaddr *)&addr,
+	    sizeof(sa_family_t)) != 0) {
+		close(fd);
+		return -1;
+	}
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_ctl_path);
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* One round trip; the reply, or "" when there is none. */
+static const char *ctl_ask_n(const char *request, size_t len)
+{
+	int fd = ctl_client(1);
+	ssize_t n = -1;
+
+	if (fd >= 0 && send(fd, request, len, 0) == (ssize_t)len)
+		n = recv(fd, g_ctl_reply, sizeof(g_ctl_reply) - 1, 0);
+	if (fd >= 0)
+		close(fd);
+	g_ctl_reply[n > 0 ? n : 0] = '\0';
+	return g_ctl_reply;
+}
+
+static const char *ctl_ask(const char *request)
+{
+	return ctl_ask_n(request, strlen(request));
+}
+
+static int starts_with(const char *s, const char *prefix)
+{
+	return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+static int ctl_test_big_handler(int fd, const HttpRequest *req, void *ctx)
+{
+	static char body[65536 + 1];
+
+	(void)req; (void)ctx;
+	memset(body, 'x', sizeof(body) - 1);
+	return httpd_send_json(fd, 200, body);
+}
+
+static int g_ctl_max_served;
+
+/* The largest body that still fits: "200 " and 65532 bytes. */
+static int ctl_test_max_handler(int fd, const HttpRequest *req, void *ctx)
+{
+	static char body[65532 + 1];
+	int rc;
+
+	(void)req; (void)ctx;
+	memset(body, 'x', sizeof(body) - 1);
+	rc = httpd_send_json(fd, 200, body);
+	__atomic_add_fetch(&g_ctl_max_served, 1, __ATOMIC_RELEASE);
+	return rc;
+}
+
+static char *ctl_test_isp_metrics(void)
+{
+	return strdup("isp_fps 60\n");
+}
+
+/* The same status and body as over HTTP. */
+static int ctl_same_as_http(const char *path, const char *query)
+{
+	static char http_body[65536];
+	char request[512];
+	char status_text[8];
+	int status = 0;
+
+	if (http_get(path, query, &status, http_body, sizeof(http_body)) != 0)
+		return 0;
+	snprintf(request, sizeof(request), "%s%s%s", path, query[0] ? "?" : "",
+		query);
+	snprintf(status_text, sizeof(status_text), "%d ", status);
+	ctl_ask(request);
+	return starts_with(g_ctl_reply, status_text) &&
+		strcmp(g_ctl_reply + strlen(status_text), http_body) == 0;
+}
+
+static void *ctl_test_http_writer(void *arg)
+{
+	int *bad = arg;
+
+	for (int i = 0; i < 50; i++) {
+		char query[64], body[1024];
+		int status = 0;
+
+		snprintf(query, sizeof(query), "video0.bitrate=%d", 5000 + i);
+		if (http_get("/api/v1/live/set", query, &status, body,
+		    sizeof(body)) != 0 || status != 200)
+			(*bad)++;
+	}
+	return NULL;
+}
+
+/* As an in-process rebuild does it: with the workers paused. */
+static void ctl_test_reregister(VencConfig *cfg, const char *backend,
+	const VencApplyCallbacks *cb)
+{
+	venc_httpd_pause();
+	venc_api_register(cfg, backend, cb);
+	venc_httpd_resume();
+}
+
+static int test_ctl_requests(void)
+{
+	int failures = 0;
+	static const char *const backends[] = { "star6e", "maruko", "cv610" };
+	VencConfig cfg;
+	VencApplyCallbacks cb;
+	char request[1200];
+	struct stat st;
+	int fd;
+
+	reset_api_cb_state();
+	venc_config_defaults(&cfg);
+	memset(&cb, 0, sizeof(cb));
+	cb.apply_bitrate = test_apply_bitrate;
+	cb.query_isp_metrics = ctl_test_isp_metrics;
+	CHECK("ctl register", venc_api_register(&cfg, "star6e", &cb) == 0);
+	CHECK("ctl http server", ensure_api_test_server() == 0);
+	CHECK("ctl test routes",
+		venc_httpd_route("GET", "/test/big", ctl_test_big_handler,
+			NULL) == 0 &&
+		venc_httpd_route("GET", "/test/max", ctl_test_max_handler,
+			NULL) == 0);
+	CHECK("ctl start", venc_httpd_ctl_start(g_ctl_path) == 0);
+	CHECK("ctl file is a 0660 socket", lstat(g_ctl_path, &st) == 0 &&
+		S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0660);
+	CHECK("ctl second start refused", venc_httpd_ctl_start(g_ctl_path) != 0);
+
+	CHECK("ctl get = http",
+		ctl_same_as_http("/api/v1/get", "video0.bitrate"));
+	CHECK("ctl live/set = http",
+		ctl_same_as_http("/api/v1/live/set", "video0.bitrate=4000"));
+	/* A value HTTP did not send. */
+	CHECK("ctl live/set reached the encoder",
+		starts_with(ctl_ask("/api/v1/live/set?video0.bitrate=4100"),
+			"200 {") && g_api_cb_state.last_bitrate == 4100);
+	CHECK("ctl unknown field = http",
+		ctl_same_as_http("/api/v1/get", "video0.nonsense"));
+	CHECK("ctl percent-encoding = http",
+		ctl_same_as_http("/api/v1/get", "video0%2Ebitrate"));
+	for (size_t i = 0; i < 3; i++) {
+		ctl_test_reregister(&cfg, backends[i], &cb);
+		CHECK("ctl config = http",
+			ctl_same_as_http("/api/v1/config", ""));
+		printf("        %s config reply %zu bytes\n", backends[i],
+			strlen(g_ctl_reply));
+		CHECK("ctl capabilities = http",
+			ctl_same_as_http("/api/v1/capabilities", ""));
+		printf("        %s capabilities reply %zu bytes\n", backends[i],
+			strlen(g_ctl_reply));
+	}
+	ctl_test_reregister(&cfg, "star6e", &cb);
+
+	CHECK("ctl id echoed", starts_with(
+		ctl_ask("a_Z-9 /api/v1/version"), "a_Z-9 200 {"));
+	CHECK("ctl 16-char id echoed", starts_with(
+		ctl_ask("0123456789abcdef /api/v1/version"),
+		"0123456789abcdef 200 {"));
+	CHECK("ctl no id", starts_with(ctl_ask("/api/v1/version"), "200 {"));
+	CHECK("ctl 17-char id refused without id", starts_with(
+		ctl_ask("0123456789abcdefg /api/v1/version"), "400 {"));
+	CHECK("ctl bad id refused without id", starts_with(
+		ctl_ask("a.b /api/v1/version"), "400 {"));
+
+	CHECK("ctl unknown path", starts_with(ctl_ask("7 /nope"), "7 404 {"));
+	CHECK("ctl empty", starts_with(ctl_ask_n("", 0), "400 {"));
+	CHECK("ctl no path", starts_with(ctl_ask("7 x"), "7 400 {"));
+	CHECK("ctl newline refused",
+		starts_with(ctl_ask("/api/v1/version\n"), "400 {"));
+	CHECK("ctl NUL refused",
+		starts_with(ctl_ask_n("/api/v1/version\0x", 17), "400 {"));
+	memset(request, 'p', sizeof(request));
+	request[0] = '/';
+	CHECK("ctl 255-byte path accepted",
+		starts_with(ctl_ask_n(request, 255), "404 {"));
+	CHECK("ctl 256-byte path refused",
+		starts_with(ctl_ask_n(request, 256), "400 {"));
+	memcpy(request, "/api/v1/get?", 12);
+	CHECK("ctl 511-byte query accepted",
+		!starts_with(ctl_ask_n(request, 12 + 511), "400 {\"ok\":false,"
+			"\"error\":{\"code\":\"invalid_request\",\"message\":"
+			"\"expected") && g_ctl_reply[0]);
+	CHECK("ctl 512-byte query refused", strstr(
+		ctl_ask_n(request, 12 + 512), "expected [<id> ]") != NULL);
+	CHECK("ctl oversize datagram refused",
+		starts_with(ctl_ask_n(request, sizeof(request)), "400 {"));
+	memcpy(request, "9 /", 3);
+	CHECK("ctl oversize datagram keeps its id",
+		starts_with(ctl_ask_n(request, sizeof(request)), "9 400 {"));
+
+	CHECK("ctl html is 415", starts_with(ctl_ask("/"), "415 {") &&
+		strstr(g_ctl_reply, "not_json") != NULL);
+	CHECK("ctl text is 415",
+		starts_with(ctl_ask("3 /metrics/isp"), "3 415 {"));
+	CHECK("ctl 64 KiB reply fits",
+		strlen(ctl_ask("/test/max")) == 65536 &&
+		starts_with(g_ctl_reply, "200 x"));
+	CHECK("ctl larger reply is 413",
+		starts_with(ctl_ask("5 /test/big"), "5 413 {") &&
+		strstr(g_ctl_reply, "too_large") != NULL);
+	CHECK("ctl id counts towards the 64 KiB",
+		starts_with(ctl_ask("5 /test/max"), "5 413 {"));
+
+	venc_httpd_pause();
+	CHECK("ctl paused", starts_with(ctl_ask("8 /api/v1/version"),
+		"8 503 {") && strstr(g_ctl_reply, "\"paused\"") != NULL);
+	venc_httpd_resume();
+	CHECK("ctl resumed",
+		starts_with(ctl_ask("/api/v1/version"), "200 {"));
+
+	fd = ctl_client(0);
+	CHECK("ctl unbound client sends", fd >= 0 &&
+		send(fd, "/api/v1/live/set?video0.bitrate=4321", 36, 0) == 36);
+	CHECK("ctl unbound client's write took effect", strstr(
+		ctl_ask("/api/v1/get?video0.bitrate"), "4321") != NULL);
+	close(fd);
+
+	/* A client that never reads: more replies than the send buffer holds,
+	 * and venc still gets through every request. */
+	{
+		struct timeval tv = { .tv_sec = 5 };
+		int sent = 0;
+
+		__atomic_store_n(&g_ctl_max_served, 0, __ATOMIC_RELEASE);
+		fd = ctl_client(1);
+		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		while (sent < 100 && send(fd, "/test/max", 9, 0) == 9)
+			sent++;
+		for (int i = 0; i < 500 && __atomic_load_n(&g_ctl_max_served,
+		    __ATOMIC_ACQUIRE) < 100; i++)
+			usleep(10000);
+		CHECK("ctl does not wait for a client that does not read",
+			sent == 100 && __atomic_load_n(&g_ctl_max_served,
+			__ATOMIC_ACQUIRE) == 100);
+		close(fd);
+		CHECK("ctl replies again once that client is gone",
+			starts_with(ctl_ask("/api/v1/version"), "200 {"));
+	}
+
+	/* A client path that fills sun_path, without a NUL. */
+	{
+		struct sockaddr_un addr = { .sun_family = AF_UNIX };
+		char path[sizeof(addr.sun_path) + 1];
+		size_t dir_len = strlen(g_ctl_dir);
+		ssize_t n = -1;
+
+		memset(path, 'c', sizeof(path) - 1);
+		path[sizeof(path) - 1] = '\0';
+		memcpy(path, g_ctl_dir, dir_len);
+		path[dir_len] = '/';
+		memcpy(addr.sun_path, path, sizeof(addr.sun_path));
+		fd = ctl_client(0);
+		CHECK("ctl 108-byte client path binds", bind(fd,
+			(struct sockaddr *)&addr, sizeof(addr)) == 0);
+		if (send(fd, "/api/v1/version", 15, 0) == 15)
+			n = recv(fd, g_ctl_reply, sizeof(g_ctl_reply) - 1, 0);
+		g_ctl_reply[n > 0 ? n : 0] = '\0';
+		CHECK("ctl 108-byte client path gets its reply",
+			starts_with(g_ctl_reply, "200 {"));
+		close(fd);
+		unlink(path);
+	}
+
+	{
+		pthread_t thread;
+		int http_bad = 0, ctl_bad = 0;
+
+		CHECK("ctl http writer starts", pthread_create(&thread, NULL,
+			ctl_test_http_writer, &http_bad) == 0);
+		for (int i = 0; i < 50; i++) {
+			snprintf(request, sizeof(request),
+				"%d /api/v1/live/set?video0.bitrate=%d", i,
+				6000 + i);
+			ctl_ask(request);
+			snprintf(request, sizeof(request), "%d 200 {", i);
+			ctl_bad += !starts_with(g_ctl_reply, request);
+		}
+		pthread_join(thread, NULL);
+		CHECK("ctl and http write side by side",
+			http_bad == 0 && ctl_bad == 0);
+	}
+
+	stop_api_test_server();
+	CHECK("ctl stopped with httpd, file removed",
+		lstat(g_ctl_path, &st) != 0 && errno == ENOENT);
+	return failures;
+}
+
+static int test_ctl_path(void)
+{
+	int failures = 0;
+	struct sockaddr_un addr;
+	char long_path[256];
+	struct stat st;
+	FILE *f;
+	int fd;
+
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_ctl_path);
+
+	CHECK("ctl empty path is off", venc_httpd_ctl_start("") == 0 &&
+		lstat(g_ctl_path, &st) != 0);
+	CHECK("ctl relative path refused", venc_httpd_ctl_start("x.ctl") != 0);
+	memset(long_path, 'a', sizeof(long_path));
+	long_path[0] = '/';
+	long_path[108] = '\0';
+	CHECK("ctl 108-byte path refused", venc_httpd_ctl_start(long_path) != 0);
+
+	/* Live: somebody else's socket. */
+	fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+	CHECK("ctl other socket bound", fd >= 0 &&
+		bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+	CHECK("ctl live socket refused", venc_httpd_ctl_start(g_ctl_path) != 0);
+	CHECK("ctl live socket left alone", lstat(g_ctl_path, &st) == 0);
+
+	/* Stale: its owner is gone. */
+	close(fd);
+	CHECK("ctl stale socket replaced",
+		venc_httpd_ctl_start(g_ctl_path) == 0 &&
+		starts_with(ctl_ask("/api/v1/version"), "200 {"));
+
+	/* Replaced under us: not ours to remove. */
+	unlink(g_ctl_path);
+	f = fopen(g_ctl_path, "w");
+	CHECK("ctl path replaced by a file", f != NULL);
+	if (f)
+		fclose(f);
+	venc_httpd_stop();
+	CHECK("ctl stop leaves a replaced path",
+		lstat(g_ctl_path, &st) == 0 && S_ISREG(st.st_mode));
+
+	CHECK("ctl regular file refused",
+		venc_httpd_ctl_start(g_ctl_path) != 0);
+	CHECK("ctl regular file left alone",
+		lstat(g_ctl_path, &st) == 0 && S_ISREG(st.st_mode));
+	unlink(g_ctl_path);
+	return failures;
+}
+
+static int test_ctl_socket_field(void)
+{
+	int failures = 0;
+	VencConfig cfg;
+	VencApplyCallbacks cb;
+	char query[256], path[128], response[1024];
+	int status = 0;
+	FILE *f;
+
+	venc_config_defaults(&cfg);
+	memset(&cb, 0, sizeof(cb));
+	CHECK("ctl field off by default", cfg.system.ctl_socket[0] == '\0');
+	CHECK("ctl relative path set", apply_set_query_http(&cfg, "cv610", &cb,
+		"system.ctlSocket=waybeam.ctl", &status, response,
+		sizeof(response)) == 0 && status == 409);
+	memset(path, 'a', sizeof(path));
+	path[0] = '/';
+	path[108] = '\0';
+	snprintf(query, sizeof(query), "system.ctlSocket=%s", path);
+	CHECK("ctl 108-byte path set", apply_set_query_http(&cfg, "cv610", &cb,
+		query, &status, response, sizeof(response)) == 0 &&
+		status == 409);
+	CHECK("ctl refused paths change nothing",
+		cfg.system.ctl_socket[0] == '\0');
+	path[107] = '\0';
+	snprintf(query, sizeof(query), "system.ctlSocket=%s", path);
+	CHECK("ctl 107-byte path set", apply_set_query_http(&cfg, "cv610", &cb,
+		query, &status, response, sizeof(response)) == 0 &&
+		status == 200 && strcmp(cfg.system.ctl_socket, path) == 0);
+
+	/* A bad value in the file must not keep venc from starting. */
+	f = fopen(g_ctl_path, "w");
+	CHECK("ctl config file", f != NULL);
+	if (f) {
+		fputs("{\"system\":{\"ctlSocket\":\"waybeam.ctl\"}}", f);
+		fclose(f);
+	}
+	/* The load check applies the registered backend's rules, and the shared
+	 * defaults are Star6E's. */
+	venc_api_register(&cfg, "star6e", &cb);
+	venc_config_defaults(&cfg);
+	CHECK("ctl bad path still loads",
+		venc_config_load(g_ctl_path, &cfg) == 0 &&
+		strcmp(cfg.system.ctl_socket, "waybeam.ctl") == 0);
+	unlink(g_ctl_path);
+	return failures;
+}
+
+static int test_ctl_socket(void)
+{
+	int failures = 0;
+
+	CHECK("ctl test dir", mkdtemp(g_ctl_dir) != NULL);
+	if (failures)
+		return failures;
+	snprintf(g_ctl_path, sizeof(g_ctl_path), "%s/ctl", g_ctl_dir);
+	failures += test_ctl_socket_field();
+	/* Stops the HTTP server, so last. */
+	failures += test_ctl_requests();
+	failures += test_ctl_path();
+	rmdir(g_ctl_dir);
+	return failures;
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int test_venc_api(void)
@@ -3151,6 +3592,7 @@ int test_venc_api(void)
 	failures += test_capabilities_routes_track_callbacks();
 	failures += test_iq_export_bin_route();
 	failures += test_snapshot_routes();
+	failures += test_ctl_socket();
 	stop_api_test_server();
 	return failures;
 }

@@ -41,7 +41,21 @@ int venc_httpd_start(uint16_t port);
 /* The same, on one IPv4 address (network byte order). */
 int venc_httpd_start_on(uint32_t addr, uint16_t port);
 
-/* Stop the HTTP server.  Closes socket and detaches the listener thread. */
+/* Serve the JSON GET routes on a Unix datagram socket too (system.ctlSocket).
+ * Request "[<id> ]<path>[?<query>]", reply "[<id> ]<status> <json>", one
+ * datagram each; a route that does not answer JSON gets 415.  The wire format
+ * is in documentation/HTTP_API_CONTRACT.md, "Control Socket Transport".
+ *
+ * Runs a thread that dispatches under the same lock as HTTP, so handlers never
+ * run concurrently and venc_httpd_pause() covers both (503 while paused).
+ * An empty path is off and returns 0.  Returns -1, with the reason logged, for
+ * a bad path, a path in use or one that is not a socket; a stale socket is
+ * replaced.  venc runs on without it. */
+int venc_httpd_ctl_start(const char *path);
+
+/* Stop the HTTP server: closes the socket and detaches the listener thread.
+ * Stops the control socket first, joining its thread, so do not call this from
+ * a route handler; pause first, or it waits for the handler in flight. */
 void venc_httpd_stop(void);
 
 /* Pause request dispatch.

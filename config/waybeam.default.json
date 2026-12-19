@@ -1,6 +1,7 @@
 {
   "system": {
     "webPort": 80,
+    "ctlSocket": "",
     "overclockLevel": 1,
     "verbose": false
   },
