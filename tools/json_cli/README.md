@@ -2,7 +2,7 @@
 
 `json_cli` is a style-preserving JSON config get/set/del tool. We vendor it
 here (rather than reaching across submodule boundaries during a `cycle`)
-because the Maruko deploy scripts use it to read and patch `/etc/venc.json`
+because the Maruko deploy scripts use it to read and patch `/etc/waybeam.json`
 on the target device.
 
 ## Source of truth

@@ -243,7 +243,7 @@ help:
 	@echo "  make maruko-pull HOST=root@<ip>  Pull libs/drivers/isp-bins from a device"
 	@echo "  make maruko-deploy HOST=root@<ip>  Build + deploy venc (binary only) cycle"
 	@echo "  make maruko-full   HOST=root@<ip>  Full bring-up: binary + libs + drivers + ISP bins"
-	@echo "  make remote-test Run bounded remote CLI/test-binary workflow (pass ARGS='...')"
+	@echo "  make remote-test Run a short-lived probe on a device (pass ARGS='...')"
 	@echo "  scripts/star6e_direct_deploy.sh cycle  Preferred Star6E venc deploy+HTTP smoke test"
 	@echo "  scripts/maruko_direct_deploy.sh cycle  Preferred Maruko venc deploy+HTTP smoke test"
 	@echo "  make verify      Build the production SigmaStar backends and run host checks"
@@ -345,7 +345,7 @@ $(LIVEVIEW_HOST_TARGET): $(LIVEVIEW_DEPS)
 
 # json_cli — vendored from waybeam-hub (tools/json_cli/{json_cli.c,jsmn.h}).
 # Cross-compiled with the SOC's toolchain so the same binary that runs venc
-# can also read/patch /etc/venc.json on the target.
+# can also read/patch /etc/waybeam.json on the target.
 json_cli: $(TOOLCHAIN_TARGET) | $(OUT_DIR)
 json_cli: $(JSON_CLI_TARGET)
 

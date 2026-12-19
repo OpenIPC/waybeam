@@ -2,8 +2,8 @@
 
 ## Overview
 
-venc can record HEVC video with PCM audio to SD card while simultaneously
-streaming via RTP. The recording uses MPEG-TS (.ts) as the container format.
+venc can record HEVC video with Opus or PCM audio to SD card while
+simultaneously streaming. The recording uses MPEG-TS (.ts) as the container format.
 
 MPEG-TS was chosen because:
 - **Power-loss safe** — no finalization step required. If power is cut
@@ -28,7 +28,7 @@ If not mounted, the `scripts/S99mountSD` init script can be installed to
 
 ### 2. Enable recording in config
 
-Edit `/etc/venc.json` on the device:
+Edit `/etc/waybeam.json` on the device:
 
 ```json
 {
@@ -67,10 +67,13 @@ Status response:
   "data": {
     "active": true,
     "format": "ts",
-    "path": "/mnt/mmcblk0p1/rec_01h23m45s_abcd.ts",
+    "path": "/mnt/mmcblk0p1/rec_01h23m45s_abcd_opus.ts",
     "frames": 1500,
     "bytes": 12345678,
+    "elapsed_ms": 50000,
     "segments": 1,
+    "droppedFrames": 0,
+    "writerPeakDepth": 2,
     "stop_reason": "none"
   }
 }
@@ -170,9 +173,12 @@ frame rates.
 
 ### MPEG-TS (`"ts"`) — recommended
 
-- Container: `.ts` files with PAT/PMT, HEVC video (PID 0x100), PCM audio (PID 0x101)
-- Audio: raw 16-bit PCM from the AI capture device (same source as RTP audio)
-- Each segment starts with PAT + PMT + IDR keyframe — playable independently
+- Container: `.ts` files with PAT/PMT, HEVC video (PID 0x100), audio (PID 0x101)
+- Audio follows `audio.codec`: `opus` (the default) is muxed as Opus-in-MPEG-TS,
+  `pcm` as SMPTE 302M, which is defined for 48 kHz only. `g711a` / `g711u` are
+  not recorded: the file is video only
+- Each segment starts with PAT + PMT and a point a decoder can start from (see
+  "File Rotation"), so it plays on its own
 - PCR embedded in video adaptation field for decoder timing
 - HEVC registration descriptor in PMT for player compatibility
 
@@ -202,8 +208,8 @@ When `maxSeconds` or `maxMB` thresholds are reached, the recorder:
    parameter sets in-band
 4. Resets continuity counters (each `.ts` segment is self-contained)
 
-File naming: `rec_<HH>h<MM>m<SS>s_<rand>.ts` (or `.hevc`) based on system
-uptime. Each rotation draws a fresh name.
+File naming: `rec_<HH>h<MM>m<SS>s_<rand>_opus.ts`, `..._pcm.ts`, `....ts` (no
+audio) or `....hevc`, based on system uptime. Each rotation draws a fresh name.
 
 Both `maxSeconds` and `maxMB` can be active simultaneously, and rotation
 happens on whichever is reached first.
@@ -254,8 +260,9 @@ write. That is unlimited on every shipped target (all of them are built with
   space drops below 50 MB.
 - **ENOSPC handling**: if `write()` returns ENOSPC, recording stops immediately
   with `stop_reason: "disk_full"`.
-- **Periodic fsync**: `fdatasync()` every 900 frames (~30s at 30fps) to flush
-  kernel buffers to SD card.
+- **Write-back**: `sync_file_range()` every 900 frames (~30s at 30fps) starts
+  writing dirty pages without blocking. `fdatasync()` runs when a segment is
+  closed (rotation or stop).
 - **Short write handling**: the write loop retries on partial writes and EINTR.
 
 `stop_reason` values: `none` (recording), `manual`, `disk_full`,
@@ -267,14 +274,19 @@ count and segment count of the recording that ended, so `GET
 
 ## Concurrent Streaming + Recording
 
-RTP streaming and SD card recording operate on the same encoded video frames
-independently. The audio thread pushes raw PCM to both the RTP encoder (after
-G.711 encoding) and the recording ring buffer (before codec encoding)
-simultaneously.
+How a slow card is kept away from the live stream:
 
-There is no mutex contention between the streaming and recording paths — the
-audio ring buffer is the only shared structure, protected by a lightweight
-mutex with sub-microsecond hold times.
+- **mirror**: the encode loop hands a copy of each access unit to a writer
+  thread through a queue capped at 4 MB (`venc_rec_writer.c`). When the card
+  cannot keep up, recording frames are dropped and counted in
+  `droppedFrames`; `writerPeakDepth` is the deepest the queue got. The live
+  stream does not wait for the card.
+- **dual**: ch1 has its own thread and a deep output buffer (see "Recording
+  Thread" below). On Star6E a stall longer than that buffer, about 533 ms at
+  120 fps, backs up into the VPE that also feeds the live channel.
+
+Audio reaches the recorder through a ring buffer that the audio encode thread
+fills with what the file stores: Opus packets or raw PCM.
 
 ## Performance (HW Measured)
 
@@ -299,10 +311,8 @@ Recording overhead is 0-4% CPU across all tested configurations.
 
 ## Limitations
 
-- **Audio codec**: only raw PCM (16-bit signed, mono/stereo) is muxed into the
-  TS container. G.711 encoded audio is not recorded — the ring buffer captures
-  PCM before the software codec. ffmpeg identifies the audio stream as private
-  data; custom playback tools may need configuration to decode it as PCM.
+- **Audio codec**: Opus and PCM are recorded, G.711 is not (there is no TS
+  framing for it that players decode without hints).
 - **Audio disabled**: when `audio.enabled` is `false` in config, the TS file
   contains video only (no audio PID in PMT). This is fully supported.
 - **Maximum frame size**: the NAL extraction buffer is 512 KB, supporting
@@ -318,14 +328,13 @@ Recording overhead is 0-4% CPU across all tested configurations.
 - **No in-stream seeking**: TS files can be seeked by frame/time in players,
   but the recorder does not write an index. Players seek by scanning PTS values,
   which is fast for files under ~1 GB.
-- **Segment rotation latency**: rotation only occurs at IDR boundaries. With
-  the default 1-second GOP, the actual segment duration may exceed `maxSeconds`
-  by up to one GOP interval.
+- **Segment rotation latency**: a segment is cut at an IRAP or a refresh-wave
+  head, so it may exceed `maxSeconds` by up to one GOP.
 - **32-bit byte counters in status**: `bytes_written` is `uint64_t` internally
   but the JSON status endpoint formats it as an integer. Values above 2^53
   (~9 PB) lose precision in JSON. Not a practical concern.
-- **Star6E only**: the TS recording feature is wired into the Star6E runtime.
-  Maruko backend does not currently have recording support.
+- **Backends**: Star6E and Maruko support every `record.mode`. CV610 supports
+  `off`, `mirror` and (from 0.96.33) `dual-stream`, not `dual`.
 - **Dual mode encoder limit**: at 1080p, the HW encoder caps at ~150 total
   fps across both channels. At 90/120fps sensor modes with dual full-rate
   encode, each channel gets ~74-76 fps. Use asymmetric fps (e.g., stream
@@ -335,8 +344,8 @@ Recording overhead is 0-4% CPU across all tested configurations.
 - **Dual mode teardown**: a dedicated recording thread keeps ch1 frames
   drained during pipeline teardown to prevent VPE backpressure. Intermittent
   D-state hangs are possible if the SD card blocks a write for >500ms during
-  shutdown — a 10s SIGALRM safety net writes the VPE SCL preset before
-  forced exit.
+  shutdown; the teardown watchdog then reboots the board (see
+  `documentation/SIGHUP_REINIT.md`).
 
 ## Recording Thread (Dual Mode)
 
@@ -348,7 +357,7 @@ Key properties:
 - Thread runs through entire `pipeline_stop()` teardown, keeping ch1
   buffer empty while `StopRecvPic` flushes VENC state
 - Checks `g_running` to skip SD writes during shutdown (fast drain)
-- ch1 output buffer depth is 64 frames (533ms at 120fps) for SD card
+- ch1 output port depth is 8 user + 56 buffer frames (about 533ms at 120fps) for SD card
   latency tolerance
 
 ### Adaptive Bitrate
@@ -369,7 +378,8 @@ Maruko; `udp://` never blocks, so it is never cut):
 
 ## Dual Channel HTTP API
 
-The secondary VENC channel can be controlled at runtime in dual-stream mode:
+The secondary VENC channel can be read and controlled at runtime (`dual/set`
+on Star6E and CV610; Maruko answers 501):
 
 ```bash
 # Query ch1 status (bitrate, fps, gop, active state)
@@ -394,7 +404,8 @@ nothing; waking it produces an IDR. This is meant for a ch1 that feeds an
 occasional viewer: the viewer wakes it when someone watches and puts it to
 sleep afterwards. ch1 starts awake on every pipeline start.
 
-All endpoints return 404 when dual VENC is not active. See
+When dual VENC is not active, `dual/status` answers `{"active":false}` and the
+other two return 404. See
 `documentation/HTTP_API_CONTRACT.md` for the full specification.
 
 ## Verification
@@ -418,39 +429,32 @@ ffplay recording.ts
 Expected ffprobe output:
 ```
 Stream #0:0[0x100]: Video: hevc (Main) (HEVC / 0x43564548), yuv420p(tv), 1280x720, 30 fps
-Stream #0:1[0x101]: Data: bin_data (LPCM / 0x4D43504C)
 ```
+
+The audio stream on PID 0x101 is `opus` or `s302m`, after `audio.codec`.
 
 ## Architecture
 
 ```
-Audio Thread                    Main Loop
+Audio encode thread             Encode loop (mirror) / ch1 thread (dual)
     |                               |
-    | MI_AI_GetFrame()              | MI_VENC_GetStream()
-    |                               |
+    | Opus packet or PCM            | MI_VENC_GetStream()
     v                               v
-[raw PCM] --push--> AudioRing   [HEVC NALs]
-                       |            |
-                       |     ts_mux_write_video()
-                       |            |
-                 audio_ring_pop()   |
-                       |            |
-                ts_mux_write_audio()|
-                       |            |
-                       v            v
-                    [TS packets in buffer]
-                           |
-                      write_all(fd)
-                           |
-                           v
-                      [.ts file on SD]
-
-Concurrent:
-  star6e_video_send_frame() ──> RTP stream (UDP)
+ AudioRing                     [HEVC access unit] ──> live output (mirror)
+    |                               |
+    |                          writer queue (mirror only)
+    |                               |
+    +-------------------> ts_mux_write_video() / ts_mux_write_audio()
+                                    |
+                                write_all(fd)
+                                    |
+                                    v
+                             [.ts file on SD]
 ```
 
 Files:
 - `ts_mux.h` / `ts_mux.c` — stateless 188-byte TS packet emitter
 - `audio_ring.h` — SPSC mutex ring for PCM frames (header-only)
-- `star6e_ts_recorder.h` / `star6e_ts_recorder.c` — orchestrates mux + I/O + rotation
-- `star6e_recorder.h` / `star6e_recorder.c` — raw HEVC recorder (original)
+- `venc_rec_writer.h` / `venc_rec_writer.c` — writer thread and queue (mirror mode)
+- `star6e_ts_recorder.h` / `star6e_ts_recorder.c` — mux + I/O + rotation, all backends
+- `star6e_recorder.h` / `star6e_recorder.c` — raw HEVC recorder, all backends

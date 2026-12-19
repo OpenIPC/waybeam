@@ -2,15 +2,18 @@
 
 ## Overview
 
-venc supports optional audio capture via the SigmaStar MI_AI hardware audio
-input interface. Audio is captured in a dedicated thread, optionally encoded
-in software, and sent as UDP/RTP packets alongside (or separate from) the
-video stream. The MI_AI library (`libmi_ai.so`) is loaded at runtime via
-`dlopen`; if the library is absent, audio is silently disabled.
+venc supports optional audio capture on all three backends. Audio is captured
+in a dedicated thread, optionally encoded in software, and sent as RTP packets
+alongside (or separate from) the video stream.
+
+Star6E and Maruko capture through the SigmaStar MI_AI library (`libmi_ai.so`,
+loaded with `dlopen`); without it venc prints a warning and runs without
+audio. This document describes Star6E; the differences on Maruko and CV610 are
+under "Backend differences".
 
 ## Configuration
 
-Audio is configured via the `audio` section in `venc.json`, plus the
+Audio is configured via the `audio` section in `/etc/waybeam.json`, plus the
 `audioPort` field in the `outgoing` section.
 
 ### Example
@@ -37,9 +40,9 @@ Audio is configured via the `audio` section in `venc.json`, plus the
 | Field | Type | Default | Valid values | Description |
 |-------|------|---------|-------------|-------------|
 | `enabled` | bool | `false` | `true`, `false` | Master enable for audio capture |
-| `sampleRate` | int | `16000` | `8000`, `16000`, `32000`, `48000` | Sample rate in Hz. Hardware-validated on SSC338Q at 8/16/48 kHz. |
+| `sampleRate` | int | `48000` | `8000`, `16000`, `32000`, `48000` | Sample rate in Hz. Hardware-validated on SSC338Q at 8/16/48 kHz. |
 | `channels` | int | `1` | `1`, `2` | 1 = mono, 2 = stereo. |
-| `codec` | string | `"pcm"` | `"pcm"`, `"g711a"`, `"g711u"`, `"opus"` | Audio codec (see below). Unknown values fall back to PCM with a warning. |
+| `codec` | string | `"opus"` | `"pcm"`, `"g711a"`, `"g711u"`, `"opus"` | Audio codec (see below). Unknown values fall back to PCM with a warning. |
 | `volume` | int | `80` | `0`-`100` | Capture volume. Mapped to MI_AI dB scale (-60 to +30 dB). |
 | `mute` | bool | `false` | `true`, `false` | Mute audio output (capture still runs). |
 
@@ -47,7 +50,7 @@ Audio is configured via the `audio` section in `venc.json`, plus the
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `audioPort` | int | `5601` | UDP port for audio. `>0` = dedicated audio port. `0` = same destination as video (demux by RTP payload type). `<0` (e.g. `-1`) = record-only: audio is captured and muxed into recordings but never streamed. |
+| `audioPort` | int | `5601` | UDP port for audio. `>0` = dedicated audio port. `0` = same destination as video (demux by RTP payload type); a `frame-shm://` server has no audio destination, so audio is then record-only. `<0` (e.g. `-1`) = record-only: audio is captured and muxed into recordings but never streamed. |
 
 ## Codecs
 
@@ -57,12 +60,13 @@ vendor library when encoding is enabled.
 
 ### pcm — Raw PCM
 
-- No encoding. 16-bit signed little-endian samples sent directly.
+- No encoding. 16-bit signed samples in network byte order (RFC 3551 L16).
+- RTP payload type: PT=110 (dynamic)
 - Bandwidth: `sampleRate * channels * 2` bytes/sec
   - 8 kHz mono: 128 kbps
   - 16 kHz mono: 256 kbps
   - 48 kHz mono: 768 kbps
-- CPU overhead: none (memcpy only)
+- CPU overhead: ~0% (byte swap only)
 
 ### g711a — G.711 A-law
 
@@ -84,7 +88,7 @@ vendor library when encoding is enabled.
 - If `libopus.so` is unavailable, falls back to raw PCM with a warning.
 - Bandwidth: ~16–64 kbps depending on encoder bitrate (Opus default for VoIP quality)
 - CPU overhead: small (~1–2% on SSC338Q at 48kHz mono)
-- RTP payload type: PT=120 (dynamic, per RFC 7587)
+- RTP payload type: PT=98 (dynamic)
 - RTP clock: **always 48kHz** per RFC 7587 §4.2, regardless of encoder sample rate
   - Timestamp increments by 960 per 20ms frame (48000/50 = 960)
 - Recommended: `sampleRate: 48000` — native Opus rate, no resampling
@@ -94,8 +98,8 @@ vendor library when encoding is enabled.
 | Codec | Bandwidth (48kHz mono) | CPU | Quality | Library required |
 |-------|----------------------|-----|---------|-----------------|
 | pcm | 768 kbps | 0% | Lossless | none |
-| g711a | 48 kbps | ~0% | Good (telephony) | none |
-| g711u | 48 kbps | ~0% | Good (μ-law) | none |
+| g711a | 384 kbps | ~0% | Good (telephony) | none |
+| g711u | 384 kbps | ~0% | Good (μ-law) | none |
 | opus | ~32 kbps | ~1% | Excellent | `libopus.so` |
 
 ## Transport modes
@@ -115,33 +119,19 @@ Standard RTP packetization with 12-byte header:
 | Timestamp | +960 per frame for Opus (48kHz nominal); +`sampleRate/50` for others |
 | Clock rate | 48kHz for Opus (RFC 7587); `sampleRate` for PCM/G.711 |
 
-### Compact mode (removed)
-
-> Historical: compact mode and the 0xAA framing were removed in 0.96.3/0.96.7.
-
-4-byte header followed by audio payload:
-
-```
-[0] = 0xAA (magic byte — video NALUs never start with 0xAA)
-[1] = 0x01 (audio packet type)
-[2] = length high byte
-[3] = length low byte
-[4..] = audio payload
-```
-
 ## Port behavior
 
-- **`audioPort: 0`** (default): Audio packets share the video UDP socket and
-  destination. Receivers demux by RTP payload type (RTP mode) or magic byte
-  (compact mode).
-- **`audioPort: N`** (N > 0): Audio is sent to a dedicated UDP port on the
+- **`audioPort: 0`**: Audio packets go to the video destination, `udp://` or
+  `unix://`. Receivers demux by RTP payload type.
+- **`audioPort: N`** (N > 0, default `5601`): Audio is sent to a dedicated UDP port on the
   same destination host as video. Clean separation; receivers bind two ports.
 - **`audioPort: -1`** (any negative): Record-only. The capture/encode thread
   still runs and feeds the recording ring (so audio lands in TS-format
-  recordings), but no output socket is created and no RTP/compact packets are
+  recordings), but no output socket is created and no RTP packets are
   ever sent. Use this to keep audio off the air link while still recording it
-  on the vehicle. Requires `audio.enabled` and a TS-family `record.format`
-  (HEVC recordings carry no audio track).
+  on the vehicle. Requires `audio.enabled`, `record.format: "ts"`
+  (HEVC recordings carry no audio track) and the `opus` or `pcm` codec (G.711
+  is not recorded). CV610 refuses a negative `audioPort`.
 
 ## Architecture
 
@@ -244,6 +234,15 @@ gst-launch-1.0 udpsrc port=5601 ! \
   rtpL16depay ! autoaudiosink
 ```
 
+## Backend differences
+
+- **Maruko**: same codecs, payload types and port rules, through the I6C MI_AI
+  API (`src/maruko_audio.c`). `audio.volume` has no effect: the capture gain is
+  fixed.
+- **CV610**: 48000 Hz, mono, `opus` only; any other combination is refused with
+  audio enabled (`src/cv610_validation.c`). Capture goes through the on-chip
+  codec (`/dev/acodec`). See `docs/CV610_BACKEND.md`.
+
 ## Hardware requirements
 
 Audio requires an I2S audio source connected to the SoC's I2S pins. The
@@ -263,8 +262,6 @@ unaffected.
 
 - **No G.726 codec**: G.726 (ADPCM) requires per-sample state tracking
   (~200 LOC). Not implemented; use G.711 instead.
-
-- **Maruko backend**: Audio is not supported on the Maruko backend.
 
 - **Single audio source**: Only device 0, channel 0 is used.
 

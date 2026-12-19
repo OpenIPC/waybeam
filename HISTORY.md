@@ -1,5 +1,35 @@
 # History
 
+## [0.96.38] - 2026-12-19
+
+Docs and bench scripts: what they say about running, configuring and recording
+matches the program again. No code (comments only), config, API or wire change.
+
+- **`AGENTS.md`:** the sensor-mode sweep used `--list-sensor-modes`,
+  `--sensor-mode` and `-f`, which `waybeam` ignores (`src/main.c`). It now goes
+  through `/api/v1/modes` and the direct-deploy helpers' `config-set` and
+  `reload`. `make remote-test` is described as what it still is: a runner for the
+  `tools/snr_*.c` probes.
+- **`scripts/remote_test.sh`:** runs `waybeam` by default, not `venc`, a name no
+  build has produced since the rename; no longer adds `--isp-bin`, which nothing
+  reads.
+- **Scripts stop `waybeam` with SIGTERM and wait up to 20 s**
+  (`remote_test.sh`, `api_test_suite.sh`,
+  `verify_record_status_and_ae_precrop.sh`). They sent `kill -9` to `venc`,
+  which matched nothing; the same signal to the real process leaves the MI/ISP
+  driver state held until a reboot. If it does not stop, they fail.
+- **`/etc/venc.json` is `/etc/waybeam.json`** in the docs, scripts and comments
+  that still had the old path, with the binary, log and init script names beside
+  it. `verify_record_status_and_ae_precrop.sh` expects 200, not 501, from
+  `/api/v1/record/start` and `/stop` on Maruko.
+- **`SD_CARD_RECORDING.md`:** recording works on all three backends, audio is
+  Opus or SMPTE 302M PCM, mirror mode writes through a queue and drops recording
+  frames rather than stalling the stream, and the status reply has
+  `elapsed_ms`, `droppedFrames` and `writerPeakDepth`.
+- **`AUDIO_UDP_OUTPUT_FEASIBILITY.md`:** defaults are Opus at 48 kHz on port
+  5601, Opus is PT 98, PCM is network byte order on PT 110, G.711 at 48 kHz is
+  384 kbps, Maruko and CV610 are supported, and the removed compact mode is gone.
+
 ## [0.96.37] - 2026-12-19
 
 Documentation only: stale plans, worklogs and investigations are removed.

@@ -4,8 +4,8 @@
 # Maruko on-device verification for two REST parity fixes:
 #   1. /api/v1/record/status reports live counters when daemon-config-driven
 #      TS recording is active.
-#   2. /api/v1/record/start and /stop still return 501 (the gating split
-#      did not silently re-enable HTTP-driven control).
+#   2. /api/v1/record/start and /stop answer 200 (Maruko takes HTTP record
+#      control, src/maruko_runtime.c).
 #   3. /api/v1/ae includes runtime.active_precrop.
 #
 # Star6E is verified by direct curl in the PR description, not by this
@@ -23,18 +23,21 @@ set -euo pipefail
 
 HOST="${1:-root@192.168.2.12}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOCAL_BIN="${ROOT_DIR}/out/maruko/venc"
-CFG="/etc/venc.json"
-BAK="/etc/venc.json.verify_bak"
+LOCAL_BIN="${ROOT_DIR}/out/maruko/waybeam"
+CFG="/etc/waybeam.json"
+BAK="/etc/waybeam.json.verify_bak"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
+# SIGTERM and wait, never SIGKILL: a killed encoder leaves the MI/ISP driver
+# state held until a reboot.  Fails if waybeam is still there.
+REMOTE_STOP='killall -q waybeam 2>/dev/null; n=0; while pidof waybeam >/dev/null && [ $n -lt 20 ]; do sleep 1; n=$((n+1)); done; ! pidof waybeam >/dev/null'
 PASS=0; FAIL=0
 HOST_IP="${HOST#*@}"
 
 log()    { printf '[verify] %s\n' "$*"; }
 rsh()    { ssh "${SSH_OPTS[@]}" "${HOST}" "$@"; }
 cleanup() {
-	log "restoring config and stopping venc"
-	rsh "killall -q venc 2>/dev/null; sleep 1; killall -q -9 venc 2>/dev/null; \
+	log "restoring config and stopping waybeam"
+	rsh "${REMOTE_STOP}; \
 	     [ -f ${BAK} ] && cp ${BAK} ${CFG} && rm -f ${BAK}; \
 	     rm -f /tmp/rec_*.ts; true" || true
 }
@@ -52,8 +55,8 @@ check() {
 [[ -x "${LOCAL_BIN}" ]] || { log "missing ${LOCAL_BIN} — run: make build SOC_BUILD=maruko"; exit 1; }
 
 log "deploying ${LOCAL_BIN} to ${HOST}"
-rsh "killall -q venc 2>/dev/null; sleep 1; killall -q -9 venc 2>/dev/null; true" || true
-scp -O -q "${SSH_OPTS[@]}" "${LOCAL_BIN}" "${HOST}:/usr/bin/venc"
+rsh "${REMOTE_STOP}" || { log "waybeam did not stop on ${HOST}"; exit 1; }
+scp -O -q "${SSH_OPTS[@]}" "${LOCAL_BIN}" "${HOST}:/usr/bin/waybeam"
 
 log "patching ${CFG} (record on, bitrate 4 Mbps, rotation maxMB=10)"
 rsh "cp ${CFG} ${BAK}"
@@ -64,8 +67,8 @@ rsh "json_cli -s .record.enabled true       -i ${CFG}; \
      json_cli -s .record.maxMB     10        -i ${CFG}; \
      json_cli -s .video0.bitrate   4000      -i ${CFG}"
 
-log "starting venc"
-rsh "(setsid /usr/bin/venc >/tmp/venc.verify.log 2>&1 </dev/null &); sleep 1"
+log "starting waybeam"
+rsh "(setsid /usr/bin/waybeam >/tmp/waybeam.verify.log 2>&1 </dev/null &); sleep 1"
 for _ in $(seq 1 20); do
 	curl -sf --max-time 2 "http://${HOST_IP}/api/v1/version" >/dev/null && break
 	sleep 1
@@ -81,10 +84,10 @@ check "format"  "ts"    "$(echo "${body}" | python3 -c 'import sys,json;print(js
 frames="$(echo "${body}" | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["frames"])')"
 [[ "${frames}" -gt 0 ]] && { printf '  PASS  frames > 0 (%s)\n' "${frames}"; PASS=$((PASS+1)); } || { printf '  FAIL  frames == 0\n'; FAIL=$((FAIL+1)); }
 
-log "=== /api/v1/record/{start,stop} (Maruko: expect 501) ==="
+log "=== /api/v1/record/{start,stop} (expect 200) ==="
 for ep in start stop; do
 	code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://${HOST_IP}/api/v1/record/${ep}")"
-	check "record/${ep}" "501" "${code}"
+	check "record/${ep}" "200" "${code}"
 done
 
 log "=== /api/v1/ae runtime.active_precrop ==="
