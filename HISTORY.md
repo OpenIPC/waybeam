@@ -1,5 +1,36 @@
 # History
 
+## [0.98.0] - 2026-12-24
+
+- **CV610, IMX335 on four lanes: three faster capture windows.** The chip's ISP
+  takes the full 2592x1944 picture at 49 fps at most, so a faster rate needs a
+  smaller picture. Three centred windows are added to the `imx335` sensor, at
+  indices 5 to 7 after the five existing modes:
+
+  | Index | Capture | Rate | Picked by `video0.fps` |
+  |---|---|---|---|
+  | 5 | 2512x1884 (4:3) | 50 | 41 to 50 |
+  | 6 | 2288x1716 (4:3) | 60 | 51 to 60, at an encode up to 2288x1716 |
+  | 7 | 2560x1440 (16:9) | 61 | 61, or 51 to 60 at a wider encode |
+
+- **They need a sensor library that has them**: OpenIPC/openhisilicon's
+  `sony_imx335` with its modes 10 to 12. Such a library exports the number of
+  modes it has, and waybeam reads it before it selects a mode.
+- **With an older library nothing changes.** The three windows are passed over
+  when the mode is picked by rate, so a 1080p60 config keeps running on the
+  1080p90 crop. Naming one with `sensor.mode` is still tried, with a warning,
+  and fails in the ISP.
+- **With the new library a 1080p config at 41 to 61 fps changes capture.** It
+  used to run on the 1080p90 crop (74% of the sensor's width) and now runs on
+  the window for its rate, which shows more of the scene.
+- `/api/v1/modes` lists the three windows, and each CV610 entry gains
+  `"available"`, false for a window the fitted library does not have.
+- Vertical flip is not implemented for a window; mirror works.
+- **Measured** on a Hi3516CV610 + IMX335 board with four lanes (H5SVX-V2) at
+  1080p H.265: 50.02, 60.01 and 61.00 fps for 3 minutes each, no frame lost.
+  Against the image's own library a 1080p60 config ran on the crop as before.
+  Not measured: daylight, native-size encoding, temperature, other boards.
+
 ## [0.97.8] - 2026-12-19
 
 - **Star6E: every slice of a non-reference frame is labelled TRAIL_N.** With

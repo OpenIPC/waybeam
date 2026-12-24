@@ -44,6 +44,12 @@ typedef struct {
 	 * the part's: the same sensor on a board that routes fewer lanes is its
 	 * own row, with the modes that many lanes can carry. */
 	int8_t lane_id[CV610_SENSOR_LANES_MAX];
+	/* The plugin's exported count of image modes (a uint32_t), or NULL when
+	 * every row runs on any build of the plugin.  base_modes is what a
+	 * plugin without the symbol has: a row naming a mode from there on needs
+	 * the symbol to say the plugin has it. */
+	const char *count_symbol;
+	uint8_t base_modes;
 } Cv610Sensor;
 
 /* The sensor with this name, ignoring case, or NULL. */
@@ -63,6 +69,23 @@ const Cv610Sensor *cv610_sensor_find(const char *name);
  * environment, so every call answers the same. */
 const Cv610Sensor *cv610_sensor_current(void);
 
+/* Whether the fitted plugin has the mode this row names.  A row that leaves
+ * the choice to the plugin (sns_mode 0) always is; one that names a mode past
+ * sensor->base_modes is only when the plugin's count_symbol covers it.  The
+ * plugin is asked once, on the first call.  An automatic selection passes
+ * over rows that are not available; a forced sensor.mode still returns one,
+ * and bring-up then fails in the ISP unless the plugin has the mode after
+ * all. */
+int cv610_mode_available(const Cv610Sensor *sensor,
+	const Cv610SensorMode *mode);
+
+/* The mode count the plugin reported (0: it has no such symbol, or could not
+ * be opened), asking it on the first call. */
+uint32_t cv610_plugin_mode_count(const Cv610Sensor *sensor);
+
+/* Replace what the plugin reported, for tests: the host has no plugin. */
+void cv610_plugin_mode_count_set(uint32_t count);
+
 /* Resolve sensor.mode + video0.fps to one mode, the way SigmaStar's
  * sensor_select() resolves sensor.mode + video0.fps against MI_SNR_GetRes():
  * an explicit index wins and must exist, otherwise the frame rate is a TARGET
@@ -73,9 +96,10 @@ const Cv610Sensor *cv610_sensor_current(void);
  * the mode the rate picked.
  *
  *   forced_mode >= 0   that index, or NULL when the table has no such index
- *   forced_mode <  0   exact rate if a mode has it (the first row wins); else
- *                      the slowest mode still faster than the target; else
- *                      the fastest mode
+ *   forced_mode <  0   among the rows cv610_mode_available() passes: exact
+ *                      rate if a mode has it (the first row wins); else the
+ *                      slowest mode still faster than the target; else the
+ *                      fastest mode
  *   target_fps == 0    NULL — nothing to select against
  *
  * Three deliberate divergences from SigmaStar's scoring (sensor_select.c):

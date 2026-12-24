@@ -4386,6 +4386,10 @@ static int handle_modes(int fd, const HttpRequest *req, void *ctx)
 		cJSON_AddNumberToObject(m, "min_fps", modes[i].fps);
 		cJSON_AddNumberToObject(m, "max_fps", modes[i].fps);
 		cJSON_AddStringToObject(m, "desc", modes[i].desc);
+		/* false: the fitted sensor plugin lacks this row's mode, so
+		 * video0.fps never selects it. */
+		cJSON_AddBoolToObject(m, "available",
+			cv610_mode_available(sensor, &modes[i]));
 		cJSON_AddBoolToObject(m, "selected", (int)i == selected);
 	}
 	str = cJSON_PrintUnformatted(root);

@@ -237,7 +237,7 @@ A missing or unknown name comes up as IMX662, with a `WARNING` quoting what
 | `$SENSOR` | plugin | from | modes |
 |---|---|---|---|
 | `imx662` | `/usr/lib/cv610/libsns_imx662.so` | this tree (`sensors/cv610/imx662`) | 1080p30/60 RAW12, 1080p90/100 RAW10 |
-| `imx335` | `/usr/lib/sensors/libsns_imx335.so` | the image (OpenIPC/openhisilicon `sony_imx335`) | 2592x1944p30 RAW12, 1296x972p60 binned, 1080p90 crop, 2592x1944p40, 2592x1520p30 crop |
+| `imx335` | `/usr/lib/sensors/libsns_imx335.so` | the image (OpenIPC/openhisilicon `sony_imx335`) | 2592x1944p30 RAW12, 1296x972p60 binned, 1080p90 crop, 2592x1944p40, 2592x1520p30 crop, and three centred windows: 2512x1884p50, 2288x1716p60, 2560x1440p61 (plugin modes 10 to 12) |
 | `imx335_2l` | the same plugin | the image, with the plugin's modes 6 to 9 | 2592x1944p30, p40 and p45 and a 2560x1440p60 window, RAW10, on two lanes |
 
 IMX662 stays waybeam's own because 1080p100 needs the daemon's clock switch
@@ -272,10 +272,48 @@ and rate, so each row passes the mode's number in `pub.sns_mode`:
 limits behind each setting, and what was not measured.
 
 IMX335 needs no workaround in the plugin: every mode runs on 37.125 MHz and
-`pub.sns_mode` stays 0 ("auto"), the plugin picking its mode from the exact
-capture size and a rate inside the mode's range, which tells the five rows
-apart. Its flexible window crop has no fixed size and is not listed. What it
-needs from the craft:
+`pub.sns_mode` stays 0 ("auto") for the five vendor rows, the plugin picking
+its mode from the exact capture size and a rate inside the mode's range, which
+tells them apart. Its flexible window crop has no fixed size and is not listed.
+
+The last three rows are centred windows on the 40 fps mode's sensor clocks,
+for rates the full picture cannot reach on this chip (its ISP takes 2592x1944
+at 49 fps at most). The plugin never picks them from size and rate, so each
+row names its mode in `pub.sns_mode`. They need all four lanes and a
+`libsns_imx335.so` that has the modes:
+
+| Row | Window | Rate | Plugin mode | Selected by |
+|---|---|---|---|---|
+| 5 | 2512x1884 (4:3) | 50 | 10 | `video0.fps` 41 to 50 |
+| 6 | 2288x1716 (4:3) | 60 | 11 | `video0.fps` 51 to 60 at up to 2288x1716 |
+| 7 | 2560x1440 (16:9) | 61 | 12 | `video0.fps` 61, or 51 to 60 at an encode wider than 2288 |
+
+**Whether the plugin has them is asked first.** A plugin with the windows
+exports `g_sns_imx335_mode_count`, the number of modes it has. The daemon
+reads it once, before it selects a mode, and a row is available only when the
+count covers the mode it names. A plugin without the symbol has none of the
+three.
+
+- **With the modes**, `video0.fps` selects the rows as the table says. A
+  1080p60 config, which used to take the 1080p90 crop row, takes row 6 and
+  shows 88.3% of the sensor each way instead of 74% of its width. A 1080p
+  config at 41 to 50 fps moves from the crop row to row 5 in the same way,
+  and runs at 50.
+- **Without them**, the rate rule passes over the three rows and every config
+  runs what it ran before. `/api/v1/modes` lists them with
+  `"available": false`.
+- **`sensor.mode` naming an unavailable row** is still tried, with a
+  `WARNING` that names the mode and the count. Bring-up then fails at
+  `ss_mpi_isp_init` (`0xa01c8040`) unless the plugin has the mode after all.
+- For a 16:9 encode at 60 fps row 7 shows more than row 6 does after the
+  aspect crop: ask for 61, or name the row with `sensor.mode: 7`.
+- A 720p60 config still takes the binned row, and 62 fps and above the
+  1080p90 crop. A 60 fps request at a size only the full frame covers still
+  clamps to 40.
+- Vertical flip is not implemented for a window: the picture stays upright
+  and the plugin logs it. Mirror works.
+
+What the IMX335 needs from the craft:
 
 - **An image that ships the plugin**: OpenIPC hi3516cv6xx `ultimate` (the
   `lite` image filters it out), with OpenIPC/openhisilicon#284/#288 for
@@ -488,3 +526,40 @@ ISP and the encoder on modes 6 to 9, no MIPI error, snapshots clean; 60 fps
 held for 3 minutes; mirror+flip at 45 fps; a flip request at 60 fps left the
 picture upright with the plugin's log line; 21.9 MiB of MMZ in use. The
 `imx335` row on the same board delivered no frame.
+
+On 2026-12-23 and 24 the `imx335` row was run on a Hi3516CV610 + IMX335 board
+that routes all four lanes (H5SVX-V2), again on a stock OpenIPC image's
+modules with the daemon started by hand. At 1920x1080 with
+`isp.keepAspect=false`, in room light, the five vendor rows measured 30.04,
+59.98, 88.28, 39.62 and 30.05 fps at VI for modes 0 to 4 (the 40 and 90 fps
+tables give 39.66 and 88.36 themselves), with no MIPI error on the picture's
+channel and no VPSS frame error.
+
+**The full picture does not reach 60 fps on this chip.** A trial row on
+Sony's 60 fps setting (four lanes at 1188 Mbps) brought 60.00 fps into VI
+with no MIPI error, and VPSS counted a frame error for every frame and
+passed none on. A row has to last about 2690 cycles of the ISP clock, 264 MHz
+is the fastest the ISP runs on (the three faster selections each stop VPSS),
+and 60 fps would need 322 MHz. Written into the running sensor at full size,
+the line could shrink to HMAX 378 before VPSS dropped every frame (377
+fails), and the frame to VMAX 3990 before the picture went black with every
+counter still clean. On both floors together the full picture held 49.23 fps
+for 3 minutes, 8894 frames with none lost, which is the ceiling and leaves no
+margin. For 60 fps with the whole field of view use the binned 1296x972 row.
+Running VI offline with a faster capture clock does not lift the ceiling on
+the stock kernel modules.
+
+The three window rows were run on the same board, each from a clean start:
+9036, 10842 and 11021 frames over 3 minutes at 50.02, 60.01 and 61.00 fps,
+none lost and no MIPI or VPSS error, pictures intact in room light. A
+mirror and flip request on a window mirrored and stayed upright. The two 4:3
+sizes are the largest that hold their rate under majestic as well, which
+needs a longer line than waybeam does because its VI pipe runs 3DNR:
+2560x1920 at 50 fps and 2320x1740 at 60 fps ran here and gave majestic no
+frames. The limits behind the three sizes are in openhisilicon's
+`docs/high-framerate-modes.md`.
+
+Against the image's own plugin, which has neither the windows nor the count,
+the same daemon ran a 1080p60 config on the 1080p90 crop row as before
+(88.39 fps, none lost) and listed the three rows as unavailable; with
+`sensor.mode: 6` it warned and failed at `ss_mpi_isp_init`.

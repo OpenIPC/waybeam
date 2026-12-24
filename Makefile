@@ -532,7 +532,7 @@ $(CV610_VALIDATION_TEST): tests/test_cv610_validation.c src/cv610_validation.c \
 		src/cv610_modes.c \
 		src/cv610_encoder_config.c src/intra_refresh.c src/frame_gate.c \
 		src/venc_config.c src/codec_config.c lib/cJSON.c $(TEST_HEADERS)
-	$(HOST_CC) $(HOST_CFLAGS) -Werror $(filter %.c,$^) -lm -o $@
+	$(HOST_CC) $(HOST_CFLAGS) -Werror $(filter %.c,$^) -ldl -lm -o $@
 
 test: $(TEST_RUNNER) $(CV610_VALIDATION_TEST)
 	./$(TEST_RUNNER)
