@@ -1,5 +1,6 @@
 #include "cv610_modes.h"
 
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <strings.h>
 
@@ -38,24 +39,37 @@ static const Cv610SensorMode g_imx662_modes[] = {
 	{ 1920, 1080,  50, 10, 27000000u, "1080p50 RAW10 fast readout", 3 },
 };
 
-/* ---- IMX335: 2592x1944 and crops, five fixed modes -----------------------
+/* ---- IMX335: 2592x1944 and crops, eight fixed modes ----------------------
  *
  * The plugin is OpenIPC/openhisilicon's sony_imx335 as the firmware image
- * installs it; nothing about it needs a workaround here.  These rows are the
- * fixed modes of its mode_tbl[], in the same order, at the rates #127 brought
- * them up at (binning can reach 76), and every one runs on 37.125 MHz.
- * pub.sns_mode stays 0 ("auto"): the plugin then picks its mode from the exact
- * capture size and a rate inside that mode's range, which keeps rows 0 and 3
- * (same size, 30 vs 40) and 0 and 4 (same rate, different size) apart.  Its
- * flexible window crop (mode 5) has no fixed size and is not listed.  The
+ * installs it; nothing about it needs a workaround here.  The first five rows
+ * are the fixed modes of its mode_tbl[], in the same order, at the rates #127
+ * brought them up at (binning can reach 76), and every one runs on 37.125 MHz.
+ * pub.sns_mode stays 0 ("auto") for them: the plugin then picks its mode from
+ * the exact capture size and a rate inside that mode's range, which keeps rows
+ * 0 and 3 (same size, 30 vs 40) and 0 and 4 (same rate, different size) apart.
+ * Its flexible window crop (mode 5) has no fixed size and is not listed.  The
  * plugin refuses vertical flip in the two crop windows and logs why; their
- * labels say so, since /api/v1/modes is where an operator reads them. */
+ * labels say so, since /api/v1/modes is where an operator reads them.
+ *
+ * The last three rows are centred windows on the 40 fps mode's clocks (plugin
+ * modes 10 to 12), which the plugin never picks from size and rate, so each
+ * row names its mode.  They need four lanes and a plugin that has the modes.
+ * This chip's ISP takes the full picture at 49 fps at most, so a faster rate
+ * costs picture: 2512x1884 and 2288x1716 are the largest 4:3 sizes that
+ * hold 50 and 60 under majestic as well as here, and 2560x1440 is the 16:9
+ * one, at 61 so that a rate picks it apart from the 4:3 row.  Appended last:
+ * sensor.mode indices are config and must not move. */
 static const Cv610SensorMode g_imx335_modes[] = {
 	{ 2592, 1944, 30, 12, 37125000u, "2592x1944p30 RAW12", 0 },
 	{ 1296,  972, 60, 10, 37125000u, "1296x972p60 RAW10 binned", 0 },
 	{ 1920, 1080, 90, 10, 37125000u, "1080p90 RAW10 crop, no V-flip", 0 },
 	{ 2592, 1944, 40, 10, 37125000u, "2592x1944p40 RAW10", 0 },
 	{ 2592, 1520, 30, 10, 37125000u, "2592x1520p30 RAW10 crop, no V-flip", 0 },
+	/* 10 to 12: the plugin's four-lane windows, centred on the sensor */
+	{ 2512, 1884, 50, 10, 37125000u, "2512x1884p50 RAW10 crop, no V-flip", 10 },
+	{ 2288, 1716, 60, 10, 37125000u, "2288x1716p60 RAW10 crop, no V-flip", 11 },
+	{ 2560, 1440, 61, 10, 37125000u, "2560x1440p61 RAW10 crop, no V-flip", 12 },
 };
 
 /* ---- IMX335 on two CSI-2 lanes ------------------------------------------
@@ -82,13 +96,16 @@ static const Cv610SensorMode g_imx335_2l_modes[] = {
  * can never stand in for it.  IMX335 is the image's. */
 static const Cv610Sensor g_sensors[] = {
 	{ "imx662", "/usr/lib/cv610/libsns_imx662.so", "g_sns_imx662_obj", 662,
-	  TABLE(g_imx662_modes), LANES_4 },
+	  TABLE(g_imx662_modes), LANES_4, NULL, 0 },
+	/* The image's plugin grew its four-lane windows (modes 10 to 12) with a
+	 * count of its modes; one without the count stops at mode 9. */
 	{ "imx335", "/usr/lib/sensors/libsns_imx335.so", "g_sns_imx335_obj", 335,
-	  TABLE(g_imx335_modes), LANES_4 },
+	  TABLE(g_imx335_modes), LANES_4, "g_sns_imx335_mode_count", 10 },
 	/* Lanes 0 and 2, not 0 and 1: where the measured board's data arrives,
 	 * with PHY lanes 1 and 3 idle. */
 	{ "imx335_2l", "/usr/lib/sensors/libsns_imx335.so", "g_sns_imx335_obj",
-	  335, TABLE(g_imx335_2l_modes), { 0, 2, -1, -1 } },
+	  335, TABLE(g_imx335_2l_modes), { 0, 2, -1, -1 },
+	  "g_sns_imx335_mode_count", 10 },
 };
 
 const Cv610Sensor *cv610_sensor_find(const char *name)
@@ -111,17 +128,54 @@ const Cv610Sensor *cv610_sensor_current(void)
 	return s ? s : &g_sensors[0];
 }
 
+/* What the plugin's count_symbol held; -1 until it has been asked.  One
+ * value serves the process: it drives one sensor, and $SENSOR never changes. */
+static long g_plugin_modes = -1;
+
+uint32_t cv610_plugin_mode_count(const Cv610Sensor *sensor)
+{
+	if (g_plugin_modes < 0) {
+		/* The flags sensor_setup() opens the plugin with, so that open
+		 * finds it as this one left it. */
+		void *lib = sensor->count_symbol ?
+			dlopen(sensor->plugin_path, RTLD_NOW | RTLD_GLOBAL) : NULL;
+		const uint32_t *count = lib ?
+			(const uint32_t *)dlsym(lib, sensor->count_symbol) : NULL;
+
+		g_plugin_modes = count ? (long)*count : 0;
+		if (lib)
+			dlclose(lib);
+	}
+	return (uint32_t)g_plugin_modes;
+}
+
+void cv610_plugin_mode_count_set(uint32_t count)
+{
+	g_plugin_modes = (long)count;
+}
+
+int cv610_mode_available(const Cv610Sensor *sensor,
+	const Cv610SensorMode *mode)
+{
+	if (sensor->count_symbol == NULL || mode->sns_mode < sensor->base_modes)
+		return 1;
+	return mode->sns_mode < cv610_plugin_mode_count(sensor);
+}
+
 /* VPSS scales, it does not invent detail: upscaling past the captured size
  * costs encoder bandwidth for no information.  Refuse it rather than let a
  * config quietly waste the link. */
 #define CV610_OUT_ALIGN 8u
 #define CV610_OUT_MIN   128u
 
-/* Whether a mode captures at least the requested encode size, so VPSS can
- * produce it without upscaling.  An unset size (0x0) fits every mode. */
-static int mode_fits(const Cv610SensorMode *m, uint32_t width,
-	uint32_t height)
+/* Whether the rate rule may pick a mode: the plugin has it, and it captures
+ * at least the requested encode size, so VPSS can produce that without
+ * upscaling.  An unset size (0x0) fits every mode. */
+static int mode_fits(const Cv610Sensor *sensor, const Cv610SensorMode *m,
+	uint32_t width, uint32_t height)
 {
+	if (!cv610_mode_available(sensor, m))
+		return 0;
 	return (width == 0 && height == 0) ||
 		(m->width >= width && m->height >= height);
 }
@@ -139,7 +193,7 @@ static const Cv610SensorMode *select_by_rate(const Cv610Sensor *sensor,
 	for (i = 0; i < sensor->mode_count; ++i) {
 		const Cv610SensorMode *m = &sensor->modes[i];
 
-		if (mode_fits(m, width, height) && m->fps == target_fps) {
+		if (mode_fits(sensor, m, width, height) && m->fps == target_fps) {
 			*pick_i = i;
 			return m;
 		}
@@ -147,7 +201,7 @@ static const Cv610SensorMode *select_by_rate(const Cv610Sensor *sensor,
 	for (i = 0; i < sensor->mode_count; ++i) {
 		const Cv610SensorMode *m = &sensor->modes[i];
 
-		if (mode_fits(m, width, height) && m->fps > target_fps &&
+		if (mode_fits(sensor, m, width, height) && m->fps > target_fps &&
 			(pick == NULL || m->fps < pick->fps)) {
 			pick = m;
 			*pick_i = i;
@@ -159,7 +213,7 @@ static const Cv610SensorMode *select_by_rate(const Cv610Sensor *sensor,
 	for (i = 0; i < sensor->mode_count; ++i) {
 		const Cv610SensorMode *m = &sensor->modes[i];
 
-		if (mode_fits(m, width, height) &&
+		if (mode_fits(sensor, m, width, height) &&
 			(pick == NULL || m->fps > pick->fps)) {
 			pick = m;
 			*pick_i = i;

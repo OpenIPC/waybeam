@@ -18,7 +18,7 @@
   - `read_only` — cannot be changed via API.
 
 ## Contract Version
-- `contract_version`: `0.51.0`
+- `contract_version`: `0.52.0`
 - `status`: `active`
 
 ## Per-Backend Field Support
@@ -167,8 +167,8 @@ Response `200`:
 {
   "ok": true,
   "data": {
-    "app_version": "0.97.8",
-    "contract_version": "0.51.0",
+    "app_version": "0.98.0",
+    "contract_version": "0.52.0",
     "config_schema_version": "1.0.0",
     "backend": "star6e"
   }
@@ -1945,10 +1945,20 @@ selection"); each entry has equal `min_fps` and `max_fps`. IMX662 lists seven,
 not in rate order: 1080p30/60 RAW12, 1080p90/100 RAW10, then 1080p95 RAW10 at
 index 4 (0.92.0), 1080p94 RAW10 at index 5 (0.93.0) and "1080p50 RAW10 fast
 readout" at index 6 (0.94.0), appended so the earlier indices kept their
-meaning; IMX335 lists five (2592x1944p30
-RAW12, 1296x972p60 binned, 1080p90 crop, 2592x1944p40, 2592x1520p30 crop);
+meaning; IMX335 lists eight (2592x1944p30
+RAW12, 1296x972p60 binned, 1080p90 crop, 2592x1944p40, 2592x1520p30 crop,
+and from 0.98.0 three centred windows at indices 5 to 7: 2512x1884p50,
+2288x1716p60 and 2560x1440p61);
 its two-lane row `imx335_2l` lists four (2592x1944p30, p40 and p45 and a
 2560x1440p60 window, RAW10).
+
+From 0.98.0 each CV610 entry also carries `"available"` (boolean). It is
+`false` when the entry needs a mode the fitted sensor library does not have:
+the three IMX335 windows on a `libsns_imx335.so` that does not export
+`g_sns_imx335_mode_count`, or exports a count that stops short of the mode.
+`video0.fps` never selects such an entry; `sensor.mode` naming it is accepted
+and bring-up then fails in the ISP. Every other entry is `true`. The SigmaStar
+backends do not send the field.
 
 `selected_pad` / `selected_mode` are what bring-up **actually selected**, not
 what the config asks for — the backend publishes them once the pipeline is
@@ -2071,6 +2081,10 @@ in Notes. As of `contract_version: 0.29.0`:
 | `fpv.roi_enabled` / `roi_qp` / `roi_steps` / `roi_center` | live | live | Centre-priority horizontal delta-QP bands. **CV610 from 0.76.0** (`ss_mpi_venc_set_roi_attr`); before that the fields were accepted by a config parse, reported `supported:false` and never reached the encoder. All three backends share one band geometry (`pipeline_common_roi_band`), programmed through `pipeline_common_roi_region`. `roi_qp == 0` clears every region regardless of `roi_enabled` — a zero delta is not a region worth programming — and the disabled log line names which of the two caused it. **A negative `roi_qp` only ever raises QP (from 0.96.12).** The whole map is lifted by `|roi_qp|`: the innermost band is programmed at delta 0, the outer bands at `|roi_qp|` minus their taper, and a full-frame region at index 0 puts everything outside the bands at `+|roi_qp|` (so `roi_steps + 1` regions, at most 5). The centre is still `|roi_qp|` sharper than the edges, but CBR now pays for it by *lowering* the frame QP instead of raising it. Before 0.96.12 the delta was subtracted from the frame QP, CBR raised the base QP roughly 1:1 to compensate and pinned at the RC ceiling once `base_qp + |roi_qp|` passed it, and the target was missed by multiples: on CV610 (OS02K10 1080p100, `roiQp -20`) **25x** a 1000 kbps target with every frame at QP 51, and 1.4x / 5.8x / 12.0x with `max_qp` 45/40/35. With the lift the same bench held 98-100% of target at 1000, 4000, 10000 and 20000 kbps while the frame QP fell by 2-3 (45.5 -> 42.7 at 1000 kbps). `video0.max_qp` no longer interacts with `roi_qp` that way: a frame QP already at the ceiling only leaves the edges no room to get coarser. Since 0.80.0 a sustained overrun from any cause is reported in the log rather than left silent. The shipped pair is `roiEnabled:false, roiQp:-20` (**-25 in 0.76.0-0.78.0**), so the flag reads true only when ROI is really running; it previously shipped `true`/`0`, which read as on while every region was cleared. **Maruko applied it only on a live write until 0.76.0** — a value already in the config file was never programmed at boot. |
 
 ## Change Log (Contract)
+- `0.52.0` (additive; from venc 0.98.0): on CV610 each `/api/v1/modes` entry
+  gains `"available"` (boolean), false for a mode the fitted sensor library
+  does not have, and the `imx335` sensor lists three more modes at indices 5
+  to 7. No existing index or key changed.
 - `0.51.0` (additive; from venc 0.97.0): the control socket, an optional Unix
   datagram transport for the JSON GET routes ("Control Socket Transport"), and
   its restart-only config field `system.ctlSocket` (default `""`, off) on every

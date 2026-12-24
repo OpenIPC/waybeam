@@ -238,7 +238,7 @@ static int test_sensor_table(void)
 	failures += expect("sns_find_imx662", g_imx662 != NULL &&
 		strcmp(g_imx662->name, "imx662") == 0 && g_imx662->sns_id == 662);
 	failures += expect("sns_find_imx335", imx335 != NULL &&
-		imx335->sns_id == 335 && imx335->mode_count == 5);
+		imx335->sns_id == 335 && imx335->mode_count == 8);
 	failures += expect("sns_find_ignores_case",
 		cv610_sensor_find("IMX335") == imx335);
 	failures += expect("sns_find_unknown",
@@ -292,15 +292,68 @@ static int test_sensor_table(void)
 			&imx335->modes[4] &&
 		idx == 4 && imx335->modes[4].height == 1520);
 
+	/* The three windows are modes 10 to 12 of the plugin, which a plugin
+	 * that reports no mode count does not have.  The rate rule then passes
+	 * over them, and a 1080p60 config runs on the 90 fps crop as it did
+	 * before the windows existed.  Naming the row still returns it. */
+	cv610_plugin_mode_count_set(0);
+	failures += expect("sns_imx335_old_plugin_vendor_rows_available",
+		cv610_mode_available(imx335, &imx335->modes[0]) &&
+		cv610_mode_available(imx335, &imx335->modes[4]));
+	failures += expect("sns_imx335_old_plugin_windows_unavailable",
+		!cv610_mode_available(imx335, &imx335->modes[5]) &&
+		!cv610_mode_available(imx335, &imx335->modes[6]) &&
+		!cv610_mode_available(imx335, &imx335->modes[7]));
+	failures += expect("sns_imx335_old_plugin_1080p60_uses_crop90",
+		cv610_mode_select(imx335, -1, 60, 1920, 1080, &idx) ==
+			&imx335->modes[2] && idx == 2);
+	failures += expect("sns_imx335_old_plugin_1080p50_uses_crop90",
+		cv610_mode_select(imx335, -1, 50, 1920, 1080, &idx) ==
+			&imx335->modes[2] && idx == 2);
+	failures += expect("sns_imx335_old_plugin_forced_window_returned",
+		cv610_mode_select(imx335, 6, 60, 1920, 1080, &idx) ==
+			&imx335->modes[6] && idx == 6);
+	/* A count that stops short of a mode leaves that row out, too. */
+	cv610_plugin_mode_count_set(11);
+	failures += expect("sns_imx335_count_11_has_only_the_first_window",
+		cv610_mode_available(imx335, &imx335->modes[5]) &&
+		!cv610_mode_available(imx335, &imx335->modes[6]));
+	cv610_plugin_mode_count_set(13);
+	failures += expect("sns_imx335_new_plugin_windows_available",
+		cv610_mode_available(imx335, &imx335->modes[7]));
+
 	/* The rate is matched among modes that capture the encode size, as on
 	 * SigmaStar: 60 fps at 720p is the binned row, at 1080p the binned row
-	 * would be an upscale, so the 90 fps crop -- the slowest that fits and
-	 * keeps up -- runs instead. */
+	 * would be an upscale, so the 60 fps window runs instead. */
 	failures += expect("sns_imx335_720p60_binned",
 		cv610_mode_select(imx335, -1, 60, 1280, 720, &idx) ==
 			&imx335->modes[1] && idx == 1);
-	failures += expect("sns_imx335_1080p60_uses_crop90",
+	failures += expect("sns_imx335_1080p60_uses_window60",
 		cv610_mode_select(imx335, -1, 60, 1920, 1080, &idx) ==
+			&imx335->modes[6] && idx == 6 &&
+		imx335->modes[6].sns_mode == 11 &&
+		imx335->modes[6].width == 2288 && imx335->modes[6].height == 1716);
+	/* The windows are told apart by rate: 50 is 2512x1884, 61 the 16:9
+	 * 2560x1440, which is also where 60 fps lands once the encode is wider
+	 * than the 4:3 window.  Past 61 only the 1080p crop keeps up. */
+	failures += expect("sns_imx335_1080p50_uses_window50",
+		cv610_mode_select(imx335, -1, 50, 1920, 1080, &idx) ==
+			&imx335->modes[5] && idx == 5 &&
+		imx335->modes[5].sns_mode == 10 &&
+		imx335->modes[5].width == 2512 && imx335->modes[5].height == 1884);
+	failures += expect("sns_imx335_1080p45_uses_window50",
+		cv610_mode_select(imx335, -1, 45, 1920, 1080, &idx) ==
+			&imx335->modes[5] && idx == 5);
+	failures += expect("sns_imx335_1080p61_uses_window61",
+		cv610_mode_select(imx335, -1, 61, 1920, 1080, &idx) ==
+			&imx335->modes[7] && idx == 7 &&
+		imx335->modes[7].sns_mode == 12 &&
+		imx335->modes[7].width == 2560 && imx335->modes[7].height == 1440);
+	failures += expect("sns_imx335_1440p60_uses_window61",
+		cv610_mode_select(imx335, -1, 60, 2560, 1440, &idx) ==
+			&imx335->modes[7] && idx == 7);
+	failures += expect("sns_imx335_1080p62_uses_crop90",
+		cv610_mode_select(imx335, -1, 62, 1920, 1080, &idx) ==
 			&imx335->modes[2] && idx == 2);
 	failures += expect("sns_imx335_5mp60_clamps_to_40",
 		cv610_mode_select(imx335, -1, 60, 2592, 1944, &idx) ==
@@ -376,11 +429,26 @@ static int test_sensor_table(void)
 		failures += expect("sns_current_imx335_2l",
 			cv610_sensor_current() == two);
 	}
+	/* Rows that name a mode every build of the plugin has do not wait for
+	 * a count: the two-lane rows (modes 6 to 9) and IMX662's 50. */
+	cv610_plugin_mode_count_set(0);
+	{
+		const Cv610Sensor *two = cv610_sensor_find("imx335_2l");
+
+		for (j = 0; two != NULL && j < two->mode_count; j++)
+			failures += expect("sns_imx335_2l_row_available",
+				cv610_mode_available(two, &two->modes[j]));
+	}
+	for (j = 0; j < g_imx662->mode_count; j++)
+		failures += expect("sns_imx662_row_available",
+			cv610_mode_available(g_imx662, &g_imx662->modes[j]));
+	cv610_plugin_mode_count_set(13);
 	/* Every other row is matched by size and rate, on all four lanes; on
-	 * IMX662 all but the 50, which names its setup. */
+	 * IMX335 all but the three windows and on IMX662 all but the 50, which
+	 * name their setups. */
 	for (j = 0; j < imx335->mode_count; j++)
 		failures += expect("sns_imx335_auto_mode",
-			imx335->modes[j].sns_mode == 0);
+			imx335->modes[j].sns_mode == 0 || j >= 5);
 	for (j = 0; j < g_imx662->mode_count; j++)
 		failures += expect("sns_imx662_auto_mode",
 			g_imx662->modes[j].sns_mode == 0 || j == 6);
@@ -425,15 +493,17 @@ static int test_validate_imx335(void)
 	failures += expect_valid("mode4_rejected_on_imx335_2l", &cfg, 0);
 	setenv("SENSOR", "imx335", 1);
 	failures += expect_valid("imx335_mode4_accepted", &cfg, 1);
-	cfg.sensor.mode = 5;
-	failures += expect_valid("imx335_mode5_rejected", &cfg, 0);
+	cfg.sensor.mode = 7;
+	failures += expect_valid("imx335_mode7_accepted", &cfg, 1);
+	cfg.sensor.mode = 8;
+	failures += expect_valid("imx335_mode8_rejected", &cfg, 0);
 	cfg.sensor.mode = -1;
 	cfg.video0.fps = 90;
 	failures += expect_valid("imx335_1080p90_crop", &cfg, 1);
-	/* 1080p60 resolves to the 1080p90 crop rather than to the binned mode,
+	/* 1080p60 resolves to the 60 fps window rather than to the binned mode,
 	 * which would be an upscale; past every capture it is still an error. */
 	cfg.video0.fps = 60;
-	failures += expect_valid("imx335_1080p60_via_crop", &cfg, 1);
+	failures += expect_valid("imx335_1080p60_via_window", &cfg, 1);
 	cfg.video0.width = 1280;
 	cfg.video0.height = 720;
 	failures += expect_valid("imx335_720p60_binned", &cfg, 1);

@@ -2882,6 +2882,15 @@ static int cv610_prepare(void *opaque)
 	if (mode->fps != cfg->video0.fps)
 		printf("> Requested %u fps, using %u fps (sensor mode %d: %s)\n",
 			cfg->video0.fps, mode->fps, mode_index, mode->desc);
+	/* Reached only by a forced sensor.mode: the rate rule passes over such
+	 * a row.  Tried all the same, since the count is the plugin's word and
+	 * the ISP's refusal a few lines on is the proof. */
+	if (!cv610_mode_available(sensor, mode))
+		fprintf(stderr, "WARNING: sensor mode %d needs mode %u of %s, "
+			"which reports %u modes (0: an older build that reports "
+			"none); bring-up fails unless it has the mode\n",
+			mode_index, (unsigned)mode->sns_mode, sensor->plugin_path,
+			(unsigned)cv610_plugin_mode_count(sensor));
 	/* Publish what was actually selected, so /api/v1/modes reports the
 	 * achieved mode rather than recomputing the configured one — the same
 	 * contract star6e_pipeline.c fulfils after sensor_select(). */
