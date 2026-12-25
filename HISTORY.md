@@ -13,6 +13,9 @@
   30.00 fps after a cold boot, 4 minutes at 60 with no ISP or VIF drop, seven
   mode switches, live fps, mirror and flip. The results and the notes on this
   board are in `documentation/MARUKO_SC450AI.md`.
+- **Frame-rate ceiling of the full readout, measured:** 64.6 fps with the stock
+  frame length (65.1 with 10 fewer blank rows), set by the ISP at 384 MHz. No
+  mode was added for it. Same document.
 - No code change: the binaries differ from 0.97.8 only in the version string.
 
 ## [0.97.8] - 2026-12-19

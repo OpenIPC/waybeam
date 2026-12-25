@@ -48,6 +48,49 @@ Which mode ran was read from the start-up log (`Sensor pad selected`) and from
 `/proc/mi_modules/mi_sensor/mi_sensor0`: on Maruko `/api/v1/modes` lists the
 modes but does not mark the selected one.
 
+## Frame-rate ceiling
+
+How far the full 2688x1520 readout goes on this chip. This is a measurement,
+not a mode: nothing of it is in this tree, and both stock modes stay as they
+are. The line length (HTS, registers `0x320c/0d`, 936 in the 60 fps mode) was
+shortened in the running sensor over I2C; the frame length (VTS) needed a test
+build of the driver, because the stock one writes it again at every exposure
+change.
+
+| HTS | VTS | Frame rate | Result |
+|---|---|---|---|
+| 936 | 1560 | 60.09 fps | stock mode 1, clean |
+| 870 | 1560 | 64.64 fps | clean for 5 minutes (20 097 frames) |
+| 870 | 1550 | 65.08 fps | clean for 3 minutes, snapshot is a whole frame |
+| 866 | 1560 | 64.84 fps | ISP stops finishing frames within seconds |
+| 870 | 1540 | 65.5 fps | ISP never finishes a frame |
+
+"Clean" is ISP `DropCnt` 0, `fifofullcnt` 0, VIF `DropCnt` 0, no MIPI error
+in `csi_ints`, and VIF, ISP and VENC at the same rate. 52-55 °C.
+
+- **The ISP sets the ceiling.** It needs about 9.9 µs for a 2688-pixel line
+  (3.7 ns per pixel) and 30 or more blank rows between frames. Its clock is
+  384 MHz, the highest the kernel offers (`isp_clk` refuses more). The limit
+  was the same under majestic, with `fpv.noiseLevel` 0 and 2, and with
+  `video0.size` 1920x1080, so it is not the encoder. The sensor and its MIPI
+  link (720 Mbit/s a lane) showed no error up to that point.
+- **Against the model in `MARUKO_IMX335_MODES.md`.** `1.7 ms + 3.65 ns/px`
+  gives 60.2 fps for this pixel count. The per-pixel part matches; the fixed
+  part here was the 0.3-0.4 ms of blank rows, not 1.7 ms.
+- **Scaler clock.** With the clock venc sets (`mscl/clk` index 1, 533 MHz) the
+  ISP input overflowed earlier: clean to HTS 905 (62.2 fps), `ISP P0 FIFO
+  FULL` at HTS 900. A test build that set index 4 (384 MHz, what majestic
+  uses), 0 (320 MHz) or 5 (288 MHz) reached HTS 870 each time. The stock
+  60 fps mode is about 3 % under that earlier limit and ran clean. Measured on this
+  board only.
+- **Stopping a stalled pipeline resets the board.** Once the ISP has stopped
+  finishing frames, the unbind at shutdown waits for ever and the camera does
+  a hard reset. Both runs at VTS 1540 ended that way; one earlier reset, after
+  an overflow at the 533 MHz scaler clock, was probably the same. Putting HTS
+  and VTS back over I2C first lets the pipeline stop normally.
+- The 64.64 fps point is 0.5 % in line time from the failing one. A mode this
+  close to the limit was not built.
+
 ## Tuning files
 
 OpenIPC has no measured tuning for this sensor (its `sc450ai.ini` is the
