@@ -20,7 +20,7 @@ zero-restart HTTP API and a built-in web dashboard.
 Three build-time SoC backends share one source tree:
 
 - **Star6E** — SigmaStar Infinity6E (SSC30KQ, SSC338Q).
-- **Maruko** — SigmaStar Infinity6C (SSC378QE).
+- **Maruko** — SigmaStar Infinity6C (SSC378QE, SSC377D).
 - **CV610** — HiSilicon Hi3516CV610 with Sony IMX662 or IMX335, picked from
   the u-boot `sensor` env (initial streaming backend; advanced controls are
   being added in phases under #220).

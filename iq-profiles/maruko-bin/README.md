@@ -13,6 +13,8 @@ profiles).  Loaded into the ISP at pipeline start via
 | `imx335.bin`            | IMX335 5 MP   | 135 KB | pulled from working SSC378QE bench `/etc/sensors/` |
 | `imx415.bin`            | IMX415 8 MP   | 141 KB | pulled from working SSC378QE bench `/etc/sensors/` |
 | `imx415_fpv_api.bin`    | IMX415 8 MP   | 146 KB | FPV-tuned variant from the same bench |
+| `sc450ai.bin`           | SC450AI 4 MP  | 135 KB | stock firmware of an SSC377D camera, day tuning |
+| `sc450ai_night.bin`     | SC450AI 4 MP  | 109 KB | same firmware, night tuning (black-and-white) |
 
 MD5s are recorded in `MD5SUMS`.
 
@@ -23,6 +25,15 @@ Pulled 2026-05-11 from a known-good Maruko (SSC378QE) bench at
 that shipped in stock OpenIPC firmware for this bench at that date —
 the `_fpv_api` variant is a derivative used for the FPV pipeline
 (`isp.sensorBin=/etc/sensors/imx415_fpv_api.bin`).
+
+The two SC450AI files are not from OpenIPC, which has no measured tuning
+for this sensor.  They are `/config/iqfile/gc4023_day.bin` and
+`gc4023_night.bin` from the stock firmware (`_TF V3.3.2.0`, built
+2024-07-22) of an Anjoy MTJ40D camera (SSC377D + SC450AI), copied
+unchanged on 2026-12-25; the names are the vendor's, the content is its
+SC450AI tuning.  `sc450ai.bin` is the one venc finds by itself; the night
+file is used only when `isp.sensorBin` names it.  See
+`documentation/MARUKO_SC450AI.md`.
 
 ## Why these are vendored
 
@@ -51,7 +62,7 @@ Pull again from a known-good device whenever vendor SDK is refreshed:
 scripts/maruko_pull_artifacts.sh isp-bins        # default host root@192.168.2.12
 # or finer:
 scripts/maruko_pull_artifacts.sh --host root@<ip> isp-bins
-( cd iq-profiles/maruko-bin && md5sum imx*.bin > MD5SUMS )
+( cd iq-profiles/maruko-bin && md5sum *.bin > MD5SUMS )
 ```
 
 Verify on bench before committing (`scripts/maruko_direct_deploy.sh
