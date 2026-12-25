@@ -1,5 +1,23 @@
 # History
 
+## [0.97.9] - 2026-12-25
+
+- **Maruko: SC450AI on SSC377D.** The sensor runs on the stock OpenIPC driver
+  (`sensor_sc450ai_mipi.ko`), 2688x1520 at 30 and at 60 fps, with no change to
+  venc and no driver of ours. This release adds its ISP tuning files:
+  `iq-profiles/maruko-bin/sc450ai.bin`, found by itself at
+  `/etc/sensors/sc450ai.bin`, and `sc450ai_night.bin` (black-and-white, through
+  `isp.sensorBin`). Both are the camera vendor's, from its stock firmware;
+  OpenIPC has no measured tuning for this sensor.
+- **Measured on an SSC377D camera** (Anjoy MTJ40D, 128 MB RAM): 60.09 and
+  30.00 fps after a cold boot, 4 minutes at 60 with no ISP or VIF drop, seven
+  mode switches, live fps, mirror and flip. The results and the notes on this
+  board are in `documentation/MARUKO_SC450AI.md`.
+- **Frame-rate ceiling of the full readout, measured:** 64.6 fps with the stock
+  frame length (65.1 with 10 fewer blank rows), set by the ISP at 384 MHz. No
+  mode was added for it. Same document.
+- No code change: the binaries differ from 0.97.8 only in the version string.
+
 ## [0.97.8] - 2026-12-19
 
 - **Star6E: every slice of a non-reference frame is labelled TRAIL_N.** With

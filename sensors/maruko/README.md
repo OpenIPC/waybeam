@@ -65,4 +65,7 @@ scripts/maruko_direct_deploy.sh push-drivers --reboot-after
   shipped with their firmware unless our `_maruko.ko` replaces them.
 - `sensor_config.ko`, `sensor_gc4653_mipi.ko`, `sensor_os04a10_mipi.ko`,
   `sensor_sc*_mipi.ko` — non-IMX sensors; not currently supported by
-  `waybeam_venc` and not relevant to the FPV bench setup.
+  `waybeam_venc` and not relevant to the FPV bench setup.  The SC450AI
+  is the exception: it runs on the stock `sensor_sc450ai_mipi.ko`
+  unchanged, so there is nothing to vendor
+  (`documentation/MARUKO_SC450AI.md`).

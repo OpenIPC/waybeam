@@ -155,7 +155,7 @@ jobs:
             | File | Backend | SoC | Contents |
             |------|---------|-----|----------|
             | `waybeam-star6e.tar.gz` | Star6E | SSC30KQ / SSC338Q (Infinity6E) | `waybeam` + `json_cli` + `regscan` + `waybeam.json` |
-            | `waybeam-maruko.tar.gz` | Maruko | SSC378QE (Infinity6C)         | `waybeam` + `json_cli` + `regscan` + `waybeam.json` + `lib/` (MI libs) + `drivers/` (sensor .ko) + `isp-bins/` (IQ tuning) |
+            | `waybeam-maruko.tar.gz` | Maruko | SSC378QE / SSC377D (Infinity6C) | `waybeam` + `json_cli` + `regscan` + `waybeam.json` + `lib/` (MI libs) + `drivers/` (sensor .ko) + `isp-bins/` (IQ tuning) |
 
             **Bundled tools:**
 
@@ -172,8 +172,9 @@ jobs:
               sensor drivers from `drivers/sensor_imx*_maruko.c`.  Drop-in
               replacement for stock OpenIPC `_mipi.ko` (already renamed in
               the tarball).
-            - `isp-bins/imx{335,415,415_fpv_api}.bin` — ISP tuning blobs,
-              loaded at startup via `isp.sensorBin`.
+            - `isp-bins/imx{335,415,415_fpv_api}.bin`,
+              `isp-bins/sc450ai{,_night}.bin` — ISP tuning blobs, loaded at
+              startup via `isp.sensorBin`.
 
             ## Install
 

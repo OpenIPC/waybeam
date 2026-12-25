@@ -38,6 +38,8 @@ Where a document and the code disagree, the code is right; fix the document.
   `documentation/STAR6E_IMX415_HEADROOM.md`: Star6E mode tables and timing.
 - `documentation/MARUKO_IMX335_MODES.md`, `documentation/MARUKO_IMX415_1485_MODES.md`:
   Maruko mode tables.
+- `documentation/MARUKO_SC450AI.md`: SC450AI on SSC377D with the stock driver,
+  its tuning files and what was measured.
 - `documentation/SENSOR_UNLOCK_IMX415_IMX335.md`: the cold-boot unlock for
   IMX415/IMX335 high-FPS modes.
 
